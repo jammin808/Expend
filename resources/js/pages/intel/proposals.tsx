@@ -43,7 +43,7 @@ interface Props {
 function Chip({ r }: { r: RefChip }) {
     const body = <span className="bg-muted rounded-full px-2 py-0.5 text-xs">{r.label}</span>;
     return r.href ? (
-        <a href={r.href} className="hover:underline">
+        <a href={r.href} className="inline-flex min-h-10 items-center hover:underline md:min-h-0">
             {body}
         </a>
     ) : (
@@ -106,7 +106,7 @@ export default function Proposals({ proposals, reasons }: Props) {
                                     <p className="text-muted-foreground text-[11px] tracking-wide uppercase">{p.about}</p>
                                     <p className="font-medium">
                                         {p.href ? (
-                                            <Link href={p.href} className="hover:underline">
+                                            <Link href={p.href} className="inline-flex min-h-10 items-center hover:underline md:min-h-0">
                                                 {p.claim}
                                             </Link>
                                         ) : (

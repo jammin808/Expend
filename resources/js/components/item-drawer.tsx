@@ -289,13 +289,21 @@ export function ItemDrawer({
                                     {detail.links.map((l, i) => (
                                         <li key={i} className="flex flex-wrap items-baseline gap-x-2">
                                             <span className="text-muted-foreground w-28 shrink-0 text-xs">{linkTypes[l.type] ?? l.type}</span>
-                                            {l.href ? (
+                                            {l.href && l.href.startsWith('/quick') ? (
+                                                // The quick screen is always a full page load (it works offline).
                                                 <a
                                                     href={l.href}
                                                     className="inline-flex min-h-10 items-center font-medium underline-offset-2 hover:underline"
                                                 >
                                                     {l.label}
                                                 </a>
+                                            ) : l.href ? (
+                                                <Link
+                                                    href={l.href}
+                                                    className="inline-flex min-h-10 items-center font-medium underline-offset-2 hover:underline"
+                                                >
+                                                    {l.label}
+                                                </Link>
                                             ) : (
                                                 <span className="font-medium">{l.label}</span>
                                             )}
@@ -476,7 +484,7 @@ export function ItemDrawer({
                                     onChange={setDecision}
                                     near={detail.jobs_near}
                                     merchant={item.merchant_key}
-                                    on={item.date}
+                                    on={item.posted_on ?? item.date}
                                     jobName={business?.job}
                                     clientName={business?.client}
                                     invoiceName={business?.invoice_number}
@@ -506,7 +514,7 @@ export function ItemDrawer({
                                 allocations={item.allocations}
                                 lookups={lookups}
                                 near={detail.jobs_near}
-                                on={item.date}
+                                on={item.posted_on ?? item.date}
                                 busy={busy}
                                 disabled={locked}
                                 deductionNote={detail.income?.deduction_note}

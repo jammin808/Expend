@@ -173,7 +173,7 @@ export default function Mileage({
                                         <span className="tabular-nums">{p.miles} mi</span>
                                         <button
                                             type="button"
-                                            className="text-muted-foreground hover:text-foreground text-xs underline underline-offset-2"
+                                            className="text-muted-foreground hover:text-foreground inline-flex min-h-10 items-center text-xs underline underline-offset-2 md:min-h-0"
                                             title="Not offered again until you put it back"
                                             onClick={(e) => {
                                                 e.preventDefault();
@@ -333,7 +333,7 @@ export default function Mileage({
                                 ))}
                             </NativeSelect>
                         </div>
-                        <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                        <label className="flex min-h-10 items-center gap-2 self-end pb-2 text-sm md:min-h-0">
                             <Checkbox checked={trip.data.return_trip} onCheckedChange={(v) => trip.setData('return_trip', !!v)} />
                             Return trip (doubles the miles)
                         </label>

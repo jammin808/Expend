@@ -166,7 +166,10 @@ export interface DraftSheet {
     second_invoice: { number: string } | null;
     /** Gmail is connected with permission to write drafts. */
     gmail: boolean;
+    /** The To chips: known addresses first, then the To of the client's Gmail drafts (deleted ones too). */
     addresses: string[];
+    /** The To the issue sheet starts with: a known address only (never a Gmail draft's To on its own), or null. */
+    default_to: string | null;
     threads: MailThread[];
     route: 'thread' | 'new' | 'none';
     client: {

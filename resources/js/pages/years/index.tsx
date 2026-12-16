@@ -46,7 +46,7 @@ function YearEditor({ year, statuses }: { year: YearRow; statuses: Record<string
             <label className="space-y-1 text-sm">
                 <span className="text-muted-foreground">Status</span>
                 <select
-                    className="border-input h-9 w-full rounded-md border bg-transparent px-2"
+                    className="border-input h-10 w-full rounded-md border bg-transparent px-2 md:h-9"
                     value={form.data.status}
                     onChange={(e) => form.setData('status', e.target.value)}
                 >
@@ -195,7 +195,10 @@ export default function YearsIndex({
                         <ul className="mt-2 divide-y">
                             {penalties.years.map((p) => (
                                 <li key={p.tax_year} className="flex flex-wrap items-baseline gap-x-3 py-1.5">
-                                    <Link href={`/years/${p.tax_year}`} className="w-16 font-medium hover:underline">
+                                    <Link
+                                        href={`/years/${p.tax_year}`}
+                                        className="inline-flex min-h-10 w-16 items-center font-medium hover:underline md:min-h-0"
+                                    >
                                         {p.tax_year}
                                     </Link>
                                     <span className="min-w-0 flex-1">
@@ -223,7 +226,10 @@ export default function YearsIndex({
                     {years.map((y) => (
                         <div key={y.label} className="rounded-xl border">
                             <div className="flex flex-wrap items-center gap-4 p-4">
-                                <Link href={`/years/${y.label}`} className="text-lg font-semibold hover:underline">
+                                <Link
+                                    href={`/years/${y.label}`}
+                                    className="inline-flex min-h-10 items-center text-lg font-semibold hover:underline md:min-h-0"
+                                >
                                     {y.label}
                                 </Link>
                                 <StatusPill status={y.status} />

@@ -1,4 +1,5 @@
-import { useToastsUp } from '@/lib/bottom-room';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { setToastRoom, useToastRoom, useToastsUp } from '@/lib/bottom-room';
 import {
     isButton,
     isHere,
@@ -174,7 +175,9 @@ function fromFlash(flash: Flash) {
 export function Toaster() {
     const { flash } = usePage<SharedData>().props;
     const up = useToastsUp();
+    const mobile = useIsMobile();
     const [toasts, setToasts] = useState<Toast[]>([]);
+    const stack = useRef<HTMLDivElement>(null);
     const showing = useRef<Toast[]>([]);
     const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 
@@ -237,6 +240,25 @@ export function Toaster() {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- show/remove only touch refs and state setters
     }, []);
 
+    // While toasts show at the bottom of a phone's screen, the page gets their height (and the gap under them) as room
+    // at its end (ToastRoom), so its last button can be scrolled clear of them.
+    const showingAtBottom = mobile && !up && toasts.length > 0;
+    useEffect(() => {
+        const el = stack.current;
+        if (!showingAtBottom || !el) {
+            setToastRoom(0);
+            return;
+        }
+        const measure = () => setToastRoom(Math.ceil(el.getBoundingClientRect().height) + 8);
+        measure();
+        const sizes = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+        sizes?.observe(el);
+        return () => {
+            sizes?.disconnect();
+            setToastRoom(0);
+        };
+    }, [showingAtBottom]);
+
     useEffect(() => {
         if (!flash?.success && !flash?.error && !flash?.rule_offer && !flash?.undo && !flash?.follow_up?.length) return;
         const said = flash;
@@ -252,6 +274,7 @@ export function Toaster() {
         // footer: lib/bottom-room), so a toast never covers them and they never cover it. While a plain dialog is open
         // (centred, its buttons anywhere), at the top of the screen instead.
         <div
+            ref={stack}
             data-toaster
             className={cn(
                 'pointer-events-none fixed inset-x-0 z-[100] flex flex-col items-center gap-2 px-4 md:top-auto md:bottom-4',
@@ -324,4 +347,36 @@ export function Toaster() {
             ))}
         </div>
     );
+}
+
+/**
+ * Room at the end of the page while a toast shows at the bottom of a phone's screen: as tall as the toasts, so the
+ * page's last button ("Void it…") can be scrolled up clear of them. It grows at once (nothing on screen moves), and
+ * shrinks only once it's scrolled out of view, so the page never jumps when a toast goes.
+ */
+export function ToastRoom() {
+    const wanted = useToastRoom();
+    const [room, setRoom] = useState(0);
+    const el = useRef<HTMLDivElement>(null);
+    const want = useRef(wanted);
+    want.current = wanted;
+
+    useEffect(() => {
+        if (wanted >= room) {
+            if (wanted !== room) setRoom(wanted);
+            return;
+        }
+        const box = el.current;
+        if (!box || typeof IntersectionObserver === 'undefined') {
+            setRoom(wanted);
+            return;
+        }
+        const seen = new IntersectionObserver(([e]) => {
+            if (!e.isIntersecting) setRoom(want.current);
+        });
+        seen.observe(box);
+        return () => seen.disconnect();
+    }, [wanted, room]);
+
+    return <div ref={el} data-toast-room className="shrink-0 md:hidden" style={{ height: room }} aria-hidden="true" />;
 }

@@ -1000,6 +1000,8 @@ Each entry carries a key made once at Save (`client_key`, unique in `quick_entri
 reply never adds it twice. The fields go first, then the photo; the phone drops the photo only when the server's
 sha256 matches its own. Undo always reaches Expend: an entry that was never sent is deleted on the phone; anything
 else is withdrawn on the server (`POST /quick/entries/{key}/withdraw`), even if the withdraw arrives before the entry.
+An entry being taken back like this isn't waiting to send: the phone counts it apart (`withdrawing`), so the pill, the
+round + button and the log out sheet never count it or offer to send it, and it goes through on its own.
 
 **Signed out.** Tick **Remember me** when you sign in on the phone (inside the iPhone home-screen app). If the phone
 is signed out anyway, entries still save on the phone and the screen says **Sign in to send**; signing in sends them at
@@ -1109,23 +1111,40 @@ changes; reminders only when you ask; Telegram's one-tap Send only when safe; bo
 in Gmail drafts"; income links are never confirmed by automation; a locked year changes nothing (unlock with a reason
 first); client-only income is done once the client is set. The domain code is in `app/Domain/{Clients,Charges,Income,
 Invoices,Jobs}`; the pages are `resources/js/pages/{clients,jobs,invoices}` and `todo.tsx`. Every screen is built for a
-360px phone first (16px margins, no sideways scrolling, one main button in a sticky bar, tap targets of at least 40px
-and 44px for main buttons; a button that names a client or a payer wraps onto a second line rather than being cut
-off), and no page uses the browser's own prompts and confirms: bottom sheets ask on the client, job, invoice, to-do,
+360px phone first (16px margins, no sideways scrolling, one main button in a sticky bar, tap targets of at least 40px,
+an icon-only button 44px square, and 44px for main buttons; a button that names a client or a payer wraps onto a second
+line rather than being cut off). The shared buttons, inputs and selects, the menu, the search box and every
+`<details>` heading have that minimum on a phone (a computer's may stay compact), and the screens' own links, chips,
+ticks and small buttons were swept page by page at 360px. No page uses the browser's own prompts and confirms:
+bottom sheets ask on the client, job, invoice, to-do,
 Inbox and year pages (the item drawer's "Remove this expense" asks with a second tap on the button itself), and every
 other "are you sure?" (Not a job on the job finder, I said no and Not work on an opportunity, undoing a rule, Starling's
 Import from a date, undoing, restoring, accepting or discarding an import, removing a trip, deleting a document, and
 log out with expenses still on the phone: send them now, keep them for next time or delete them, or stay logged in)
 is one shared sheet (`components/confirm-sheet.tsx`, `askFirst`) with any note, reason or date in a box checked
 before it's sent. It sends what the pop-up sent, waits for the answer, closes when it's done and stays open with the
-server's words when it's refused or there's no answer. No answer at all (no signal at a venue) is said in words on
+server's words when it's refused, or with its own when the answer has none of the server's (gone already, 404;
+changed since the page loaded, 409; open a long time, 419; signed out, 401 or 403; something wrong on Expend's side,
+5xx), or there's no answer. No answer at all (no signal at a venue) is said in words on
 every page, whatever was pressed, and the sheet stays open with what you typed. A note or reason is never cut off
 as you type or paste it: the box counts down near its limit and says when it's too long. The phone's Back closes
-that sheet (asking first when something's typed) rather than leaving the page (`lib/back-guard.ts`, imported first by
-`app.tsx` so it hears Back before Inertia does; on a page that was itself opened by a full load, such as the first
-in a tab or one reached from the Add expense screen, Back still leaves it, as the browser goes to another document), and focus goes back to the button that asked (for Log out, the
-menu's button, as its menu has gone). On a phone a toast sits just above whatever is held along the bottom of the screen (the round + button,
-a page's sticky bar, a sheet's footer: `lib/bottom-room.ts`), so neither covers the other; while a plain dialog is
+that sheet rather than leaving the page, on any page, also one opened by a full load (the first in a tab, or one
+reached from the Add expense screen): an open sheet puts an entry of its own on the browser's history, a copy of the
+page's, and Back takes it off (`lib/back-guard.ts`, imported first by `app.tsx` so it hears Back before Inertia does).
+With something typed, Back asks "Discard changes?" first and Back again is Keep editing. Closed any other way, its
+entry comes off unheard. While its main button's press is on its way the entry stays on, so Back then only closes the
+sheet and the answer shows on the page as a toast; the answer takes the entry's place, so one that goes to another
+page (a deleted document's list) leaves no copy of the page behind, and a refusal keeps the sheet open (a press that
+leaves for a full page load, Finish it first on Log out, takes the entry off first). The page's own entry is marked
+as the one under the sheet: Back held down for the list of pages, going further back than that, closes the sheet and
+goes where it was asked, and a press still on its way is no longer waited for. A copy of the page left ahead of it
+once a sheet has closed is stepped over by Back and Forward. Focus goes back to the
+button that asked (for Log out, the menu's button, as its menu has gone). A sheet's "Discard changes?" says what's
+lost: "What you changed here is lost." unless the sheet has its own words (the calendar's: "Your picked days are
+kept."). On a phone a toast sits just above whatever is held along the bottom of the screen (the round + button,
+a page's sticky bar, a sheet's footer: `lib/bottom-room.ts`), so neither covers the other, and the page gets as much
+room again at its end while it shows (`ToastRoom`), so its last button ("Void it…") can be scrolled clear of the
+toasts; that room goes only once it's out of view, so nothing jumps when a toast goes. While a plain dialog is
 open (centred, such as Add work or Add as a new job), toasts show at the top of the screen instead. Tapping a toast's
 Dismiss or Undo leaves an open sheet, drawer or dialog as it is, with what's typed in it; Dismiss is 44px square and
 a toast's other buttons 40px tall. The round + button keeps clear of the sticky bars
@@ -1174,7 +1193,10 @@ with a fee or costs still owes: the nightly sweep keeps its suggestions, and the
 
 - **The list:** search by any name a client goes by (on invoices, merged into them, or the name they pay you under),
   filter chips Owe you, To invoice and All, and each row's first fact: what they owe (red when overdue), else jobs to
-  invoice, else their latest work. Two clients that may be the same (`ClientIds::possibleDuplicates`) are offered as
+  invoice, else their latest work. "Jobs to invoice" counts exactly the jobs the client's page lists as not invoiced
+  yet: finished in the last year, not cancelled, nothing billed or paid, a job with only a draft counted
+  (`JobBilling::owedCounts`, one query for every client, a merged client's jobs counted as the client they went into);
+  none for a client who pays without an invoice from you. Two clients that may be the same (`ClientIds::possibleDuplicates`) are offered as
   [Compare] [Not the same]; Not the same is remembered. Merging (`POST clients/{id}/merge`) is tied to both clients as
   compared (`ClientMerge::fingerprint`), is refused while it would move a locked year's records
   (`ClientMerge::lockedYears`), rewrites nothing (`merged_into_id`; `client.merged`) and can be undone
@@ -1182,8 +1204,10 @@ with a fee or costs still owes: the nightly sweep keeps its suggestions, and the
   Events." [Use Acme Events] [It's a different client] (`POST clients`, which answers JSON `{id, name, existing}` and
   takes `different`).
 - **A client's page** (`/clients/{id}`), in sections: **Owed** (open invoices with their state, whatever their date;
-  jobs not invoiced yet with their stage, for jobs that finished in the last year (`JobBilling::OWED_DAYS`, 365 days);
-  older ones with nothing billed or paid only counted (a job with a draft is listed with its draft instead), "5 older
+  jobs not invoiced yet with their stage, for jobs that finished in the last year (`JobBilling::OWED_DAYS`, 365 days),
+  the latest 20, and when there are more, "4 more jobs not invoiced yet." [See them] (the count is the list's,
+  `JobBilling::owedWithCount`); for a client who pays without an invoice from you they're "not paid yet"; older ones
+  with nothing billed or paid only counted (a job with a draft is listed with its draft instead), "5 older
   jobs, finished before 16 Dec 2025, have nothing billed or paid." [See them] (`/jobs?client={id}&show=not_invoiced`,
   `JobBilling::olderOwed`); costs to charge, costs to claim on their form), **Jobs** ("They pay" and "They're the end client";
   the latest five, then all at `/jobs?client={id}`), **Money** by tax year (`Clients\ClientFigures`: made from them,
@@ -1245,7 +1269,7 @@ sending, reminders and the Telegram messages are in docs/mail-and-calendar.md, "
 **Income on bank lines (income design v3).** Money in is for a client, a job, an invoice, or several jobs and invoices.
 In the Inbox and every drawer, money in asks "What is this payment for?" (`IncomeAllocator`): the client (from the
 payment's lines, else who the payer usually pays for), what they still owe as rows to tick (`GET lookups/owed` with
-the payment's day as `on`: open invoices whatever their date, and jobs that finished by that day and within the year
+the day the money reached the bank as `on`, its `posted_on`, else its date: open invoices whatever their date, and jobs that finished by that day and within the year
 before it, `JobBilling::owed`, billed jobs left out in the query so any number of later ones never hide one; the
 "nothing billed" chip in the Inbox uses the same window from the payment's posted day, and a job from another year
 than the payment's shows its year, "Festival stage · 19 Jan 2025"; a job or invoice found by search, `lookups/jobs` and
@@ -1302,10 +1326,32 @@ now in `sheet.payment`). Accept on an Inbox card and the drawer's "Accept sugges
 send `shown`, the ids of the lines they showed: a suggestion replaced since is refused ("This changed since the page was
 shown"), never confirmed. Times on the invoice page (sent, reminded, the changes and email rows) are UK time.
 
+**When something changed meanwhile** (stage 6, 16 Dec 2026). A press on something that's gone or already decided
+(another tab, the to-do list, Telegram or the nightly sweep got there first) is answered in plain words, never an error
+page: "That import is no longer there. Reload the page to see your imports.", "That possible job is no longer there:
+the job finder dropped it when it looked again.", "That rule's already been removed.", "That piece of work is no
+longer there.", "That document's already been deleted." (back to the documents list), "That trip's already been
+removed.", "That link is no longer there: it may have been undone already."; a possible job already decided says how
+("That's already been decided: it was marked as not a job."), an opportunity "It's already marked as declined." or
+"It's already put away as not work.", and an import "This import has already been undone, so that can't be done.
+Reload the page to see how it stands now." (or discarded, held for its balance check, already counts, changed since the
+page loaded). Gone records are answered by the route (`->missing(Controller::gone(...))`, which survives `route:cache`)
+through `Controller::refuse`: JSON `{message}` to a sheet's JSON call, otherwise back (or to a named page) with the
+words as the error toast. Other refusals (already decided, an import in another state) go back with the words as the
+error toast. Inertia makes every redirect after a PUT, PATCH or DELETE a 303, so the browser never repeats a delete. A sheet keeps showing the words and stays open (the email sheet and "When did it go?" included). Pressing too
+often in a minute says "That's a lot of tries in a minute. Wait a moment, then try again." rather than a 429 page
+(the sign-in pages show it too).
+The Inbox says a refused save once, in the server's words, then "It's back in your queue.", with the card put back.
+Links within Expend to a part of a page (Connect Gmail and Turn on email to Settings › Integrations' `#gmail` and
+`#sending`, "Set it up…" to a client's `#terms`, Mileage, a job, a document, and the item drawer's "Connected to") move
+within the app without reloading it and scroll to that part. The demo statement records how many rows it holds and
+its dates, so its Undo sheet says "Its 7 transactions stop counting."
+
 **Not built** (owner decisions or later): credit notes and automatic credits; disbursements; VAT on invoices; a VAT
 watch on supplies made; the claim pack; Expend learning an arrangement by itself; converting costs into another
 currency for a foreign invoice (they're listed unpriced); receipts attached to invoice emails; statutory interest;
-"Record a past invoice"; per-row "costs to charge" on the client list; the price form with source chips, the PO
+"Record a past invoice"; per-row "costs to charge" on the client list (one batched figure per client); a "which
+client was this cost for?" button; server replies worded for Telegram (a refusal in Telegram can still carry a bare link); the price form with source chips, the PO
 prompts ("Ask for it", "Use its lines") and the "statements behind" warning on the check screen; and "Recharge to the
 client" on the quick add screen (§6.12).
 

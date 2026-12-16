@@ -3,6 +3,7 @@
 namespace App\Domain\Jobs;
 
 use App\Domain\Charges\CostUnits;
+use App\Domain\Clients\ClientIds;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Invoices\InvoicePayments;
 use App\Domain\Invoices\InvoiceService;
@@ -143,13 +144,55 @@ final class JobBilling
      */
     public static function owed(int $clientId, int $limit = 20, CarbonInterface|string|null $by = null): EloquentCollection
     {
+        return self::owedQuery($clientId, $by)->orderByDesc('ends_on')->orderByDesc('id')->limit(max(1, $limit))->get();
+    }
+
+    /**
+     * owed()'s first $limit jobs, and how many it would list with no limit: the client's page says "and 4 more" when it
+     * lists fewer than there are, so its count is the client list's. The query is built once (its clients looked up
+     * once), so the page makes the same number of queries however many jobs there are.
+     *
+     * @return array{jobs: EloquentCollection<int, WorkJob>, count: int}
+     */
+    public static function owedWithCount(int $clientId, int $limit = 20): array
+    {
+        $query = self::owedQuery($clientId, null);
+
+        return ['jobs' => (clone $query)->orderByDesc('ends_on')->orderByDesc('id')->limit(max(1, $limit))->get(), 'count' => $query->count()];
+    }
+
+    /** @return Builder<WorkJob> owed()'s jobs, in no order and with no limit */
+    private static function owedQuery(int $clientId, CarbonInterface|string|null $by): Builder
+    {
         $day = $by === null ? null : CarbonImmutable::parse($by instanceof CarbonInterface ? $by->format('Y-m-d') : $by)->startOfDay();
         $from = ($day ?? CarbonImmutable::parse(today()->format('Y-m-d')))->subDays(self::OWED_DAYS)->format('Y-m-d');
 
         return self::unbilled($clientId)
             ->whereDate('ends_on', '<', today()->format('Y-m-d'))->whereDate('ends_on', '>=', $from)
-            ->when($day !== null, fn ($q) => $q->whereDate('ends_on', '<=', $day->format('Y-m-d')))
-            ->orderByDesc('ends_on')->orderByDesc('id')->limit(max(1, $limit))->get();
+            ->when($day !== null, fn ($q) => $q->whereDate('ends_on', '<=', $day->format('Y-m-d')));
+    }
+
+    /**
+     * For every client at once (one query), how many jobs owed() lists for them with no day: finished in the year before
+     * today, not cancelled, nothing billed. A merged client's jobs count as the client they went into. The client list's
+     * "to invoice" count, so it says what the client's page lists.
+     *
+     * @return array<int, int> by client id (clients with none left out)
+     */
+    public static function owedCounts(): array
+    {
+        $from = today()->subDays(self::OWED_DAYS)->format('Y-m-d');
+        $counts = self::unbilled(null)->whereNotNull('client_id')
+            ->whereDate('ends_on', '<', today()->format('Y-m-d'))->whereDate('ends_on', '>=', $from)
+            ->groupBy('client_id')->selectRaw('client_id, COUNT(*) AS jobs')->pluck('jobs', 'client_id');
+        $into = ClientIds::resolveMany($counts->keys());
+        $out = [];
+        foreach ($counts as $client => $n) {
+            $id = $into[(int) $client] ?? (int) $client;
+            $out[$id] = ($out[$id] ?? 0) + (int) $n;
+        }
+
+        return $out;
     }
 
     /**
@@ -169,20 +212,20 @@ final class JobBilling
     }
 
     /**
-     * A client's jobs (a merged client's as theirs) not cancelled and with nothing billed, as billed() works it out, in
-     * the query: no issued (or legacy paid) invoice, and no confirmed business income on the job, net of money paid
-     * back, from active statements.
+     * A client's jobs (a merged client's as theirs; every client's for null) not cancelled and with nothing billed, as
+     * billed() works it out, in the query: no issued (or legacy paid) invoice, and no confirmed business income on the
+     * job, net of money paid back, from active statements.
      *
      * @return Builder<WorkJob>
      */
-    private static function unbilled(int $clientId): Builder
+    private static function unbilled(?int $clientId): Builder
     {
         // The jobs billed by income: a NOT IN list never holds a null (a null would hide every job).
         $paid = Allocation::query()->select('work_job_id')->where('kind', 'business_income')->whereNotNull('confirmed_at')->whereNotNull('work_job_id')
             ->where(fn ($q) => $q->whereNull('bank_transaction_id')->orWhereHas('transaction'))
             ->groupBy('work_job_id')->havingRaw('SUM(amount_pence) > 0');
 
-        return WorkJob::query()->whereIn('client_id', self::clientIds($clientId))->where('status', '!=', 'cancelled')
+        return WorkJob::query()->when($clientId !== null, fn ($q) => $q->whereIn('client_id', self::clientIds($clientId)))->where('status', '!=', 'cancelled')
             ->whereDoesntHave('invoices', fn ($q) => $q->whereIn('status', InvoicePayments::PAYABLE))
             ->whereNotIn('id', $paid);
     }

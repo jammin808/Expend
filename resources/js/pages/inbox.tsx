@@ -3,12 +3,13 @@ import { DecisionForm, decisionProblem, initialDecision } from '@/components/dec
 import { Explain } from '@/components/explain';
 import { ItemDrawer } from '@/components/item-drawer';
 import { Money } from '@/components/money';
-import { toast } from '@/components/toaster';
+import { toast, useFlashClaim } from '@/components/toaster';
 import { Button } from '@/components/ui/button';
 import { WhyPanel } from '@/components/why-panel';
 import AppLayout from '@/layouts/app-layout';
 import { day, decidedByLabels, kindLabels, paidIn, paidWith } from '@/lib/format';
 import { lockedWords, turnoverId, yearLocked } from '@/lib/income';
+import { isHere, openLink, openWords, withoutLinks } from '@/lib/todo';
 import { cn } from '@/lib/utils';
 import { type Decision, type IncomeTarget, type Item, type Lookups, type SharedData } from '@/types';
 import { Head, Link, router, usePage } from '@inertiajs/react';
@@ -139,6 +140,24 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
         [queue.length],
     );
 
+    // A save the server refused is said once, by this page, in the server's words with "It's back in your queue."
+    // after them: the toaster leaves that refusal alone (useFlashClaim).
+    const sending = useRef(0);
+    const refused = useRef<string | null>(null);
+    useFlashClaim((flash) => {
+        if (!flash.error || flash.success) return false;
+        if (flash.error === refused.current) {
+            refused.current = null;
+            return true;
+        }
+        return sending.current > 0;
+    });
+    const backInQueue = (words: string) => {
+        const { text, hrefs } = withoutLinks(words);
+        const href = hrefs.find((h) => !isHere(h));
+        toast(`${text} It’s back in your queue.`, 'error', href ? { label: openWords(href), run: () => openLink(href) } : undefined);
+    };
+
     const submit = useCallback(
         (d: Decision, mode: 'decide' | 'accept', chip: IncomeTarget | null = null) => {
             if (!item) return;
@@ -172,6 +191,8 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
             }
             advance(current.id);
 
+            refused.current = null;
+            sending.current++;
             router.post(url, payload as never, {
                 preserveScroll: true,
                 preserveState: true,
@@ -179,6 +200,8 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
                 onSuccess: (page) => {
                     const flash = (page.props as unknown as SharedData).flash;
                     if (flash?.error) {
+                        refused.current = flash.error;
+                        backInQueue(flash.error);
                         setQueue((q) => [current, ...q]);
                         setIndex(0);
                         // It changed since the card was shown: show it as it is now.
@@ -200,9 +223,12 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
                         });
                     }
                 },
-                onError: () => {
-                    toast("That didn't save. It's back in your queue.", 'error');
+                onError: (errors) => {
+                    backInQueue(Object.values(errors)[0] || 'That didn’t save.');
                     setQueue((q) => [current, ...q]);
+                },
+                onFinish: () => {
+                    sending.current = Math.max(0, sending.current - 1);
                 },
             });
         },
@@ -389,7 +415,7 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
                                     <span className="flex shrink-0 items-center">
                                         <button
                                             aria-label="Previous"
-                                            className="hover:bg-muted flex size-10 items-center justify-center rounded-full"
+                                            className="hover:bg-muted flex size-10 items-center justify-center rounded-full max-md:size-11"
                                             onClick={() => setIndex((i) => Math.max(i - 1, 0))}
                                         >
                                             <ChevronLeft className="size-4" />
@@ -399,7 +425,7 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
                                         </span>
                                         <button
                                             aria-label="Next"
-                                            className="hover:bg-muted flex size-10 items-center justify-center rounded-full"
+                                            className="hover:bg-muted flex size-10 items-center justify-center rounded-full max-md:size-11"
                                             onClick={() => setIndex((i) => Math.min(i + 1, queue.length - 1))}
                                         >
                                             <ChevronRight className="size-4" />
@@ -414,7 +440,7 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
                                         >
                                             {item.description}
                                         </button>
-                                        <Explain key={item.id} url={`/explain/bank/${item.id}`} className="mt-1.5" />
+                                        <Explain key={item.id} url={`/explain/bank/${item.id}`} className="mt-1.5 max-md:mt-1" />
                                     </span>
                                     <Money pence={item.amount_pence} className="text-xl font-semibold md:text-2xl" />
                                 </div>
@@ -637,7 +663,7 @@ export default function InboxPage({ items, remaining, filters, lookups, not_this
                                             merchant={item.merchant_key}
                                             applyToMerchant={applyAll}
                                             onApplyToMerchant={canApplyAll ? setApplyAll : undefined}
-                                            on={item.date}
+                                            on={item.posted_on ?? item.date}
                                             jobName={business?.job}
                                             clientName={business?.client}
                                             invoiceName={business?.invoice_number}

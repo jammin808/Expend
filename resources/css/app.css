@@ -153,6 +153,14 @@
         @apply border-border;
     }
 
+    /* A <details> heading is a tap target: at least 40px tall on a phone, its words centred in it. */
+    @media (width < 48rem) {
+        summary {
+            min-height: 2.5rem;
+            align-content: center;
+        }
+    }
+
     body {
         @apply bg-background text-foreground;
     }

@@ -55,7 +55,10 @@ export function CheckBadge({
                 type="button"
                 onClick={recheck}
                 disabled={busy}
-                className={cn('text-muted-foreground inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline', className)}
+                className={cn(
+                    'text-muted-foreground inline-flex min-h-10 items-center gap-1 text-xs underline-offset-2 hover:underline md:min-h-0',
+                    className,
+                )}
             >
                 <ShieldQuestion className="size-3.5" /> {busy ? 'Checking…' : 'Not double-checked yet: check now'}
             </button>
@@ -70,16 +73,19 @@ export function CheckBadge({
                     type="button"
                     onClick={() => setOpen(!open)}
                     title={check.summary}
-                    className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium', tone(check))}
+                    // The pill stays small; the button around it is 40px tall on a phone so it is easy to tap.
+                    className="inline-flex min-h-10 items-center md:min-h-0"
                 >
-                    <Icon className="size-3.5" /> {check.label}
+                    <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium', tone(check))}>
+                        <Icon className="size-3.5" /> {check.label}
+                    </span>
                 </button>
                 {subject && (
                     <button
                         type="button"
                         onClick={recheck}
                         disabled={busy}
-                        className="text-muted-foreground inline-flex items-center gap-1 text-xs hover:underline"
+                        className="text-muted-foreground inline-flex min-h-10 items-center gap-1 text-xs hover:underline md:min-h-0"
                     >
                         <RefreshCw className={cn('size-3', busy && 'animate-spin')} /> {busy ? 'Checking…' : 'Re-check'}
                     </button>

@@ -374,7 +374,10 @@ export default function Travel({
                             <Link
                                 key={y.label}
                                 href={`/travel?year=${y.label}`}
-                                className={cn('rounded-full border px-3 py-1 text-sm', y.label === year && 'bg-foreground text-background')}
+                                className={cn(
+                                    'inline-flex items-center rounded-full border px-3 py-1 text-sm max-md:min-h-10',
+                                    y.label === year && 'bg-foreground text-background',
+                                )}
                             >
                                 {y.label}
                             </Link>
@@ -459,13 +462,13 @@ export default function Travel({
                 <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
                     <div className="flex flex-wrap items-center gap-1.5">
                         <button
-                            className={cn('rounded-full border px-3 py-1', show === 'open' && 'bg-foreground text-background')}
+                            className={cn('rounded-full border px-3 py-1 max-md:min-h-10', show === 'open' && 'bg-foreground text-background')}
                             onClick={() => setShow('open')}
                         >
                             To decide ({open.length})
                         </button>
                         <button
-                            className={cn('rounded-full border px-3 py-1', show === 'all' && 'bg-foreground text-background')}
+                            className={cn('rounded-full border px-3 py-1 max-md:min-h-10', show === 'all' && 'bg-foreground text-background')}
                             onClick={() => setShow('all')}
                         >
                             All ({items.length})
@@ -501,7 +504,10 @@ export default function Travel({
                 </p>
 
                 <section className="space-y-2">
-                    <button className="text-sm font-medium underline underline-offset-4" onClick={() => setShowLog((v) => !v)}>
+                    <button
+                        className="min-h-10 text-left text-sm font-medium underline underline-offset-4 md:min-h-0"
+                        onClick={() => setShowLog((v) => !v)}
+                    >
                         {showLog ? 'Hide' : 'Show'} what the app read from Gmail ({log.length})
                     </button>
                     {showLog && (

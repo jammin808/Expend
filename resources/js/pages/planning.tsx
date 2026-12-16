@@ -228,7 +228,7 @@ function SourceLink({ url, label = 'Source' }: { url: string | null; label?: str
             href={url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs [overflow-wrap:anywhere] underline underline-offset-2"
+            className="inline-flex min-h-10 items-center gap-1 text-xs [overflow-wrap:anywhere] underline underline-offset-2 md:min-h-0"
         >
             {label} <ExternalLink className="size-3 shrink-0" aria-hidden />
         </a>
@@ -256,7 +256,7 @@ function Field({ label, hint, children, htmlFor }: { label: string; hint?: React
     );
 }
 
-const inputClass = 'border-input bg-background h-9 w-full rounded-md border px-3 text-sm';
+const inputClass = 'border-input bg-background h-10 w-full rounded-md border px-3 text-sm md:h-9';
 
 /** The common details of a researched item: status, figures for the year, disputes and the source. */
 function ItemDetail({ item }: { item: Item }) {
@@ -588,7 +588,7 @@ export default function Planning({ years, year, researched_on, inputs, profit_ba
                             label="Partner’s other income (£ a year)"
                             htmlFor="pl-partner-other"
                             hint={
-                                <label className="flex items-start gap-2">
+                                <label className="flex min-h-10 items-start gap-2 md:min-h-0">
                                     <input
                                         type="checkbox"
                                         className="mt-0.5"
@@ -618,7 +618,7 @@ export default function Planning({ years, year, researched_on, inputs, profit_ba
                                 onChange={(e) => set({ pension: e.target.value })}
                             />
                         </Field>
-                        <label className="flex items-start gap-2 self-end pb-1 text-sm">
+                        <label className="flex min-h-10 items-start gap-2 self-end pb-1 text-sm md:min-h-0">
                             <input type="checkbox" className="mt-0.5" checked={form.class2} onChange={(e) => set({ class2: e.target.checked })} />
                             <span>Pay voluntary Class 2 as a sole trader (only if profit is under the small profits threshold)</span>
                         </label>

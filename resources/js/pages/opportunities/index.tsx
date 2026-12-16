@@ -95,7 +95,7 @@ export default function Opportunities({
                             aria-selected={filters.show === key}
                             onClick={() => router.get('/opportunities', key === 'open' ? {} : { show: key }, { preserveState: true })}
                             className={cn(
-                                'rounded-full border px-3 py-1',
+                                'rounded-full border px-3 py-1 max-md:min-h-10',
                                 filters.show === key && 'bg-foreground text-background',
                                 key === 'reply' && counts.reply > 0 && filters.show !== key && 'border-rose-300 text-rose-700 dark:text-rose-300',
                             )}

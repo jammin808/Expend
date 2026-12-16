@@ -69,7 +69,8 @@ export function AppSidebar() {
             <SidebarMenu>
                 {items.map((item) => (
                     <SidebarMenuItem key={item.title}>
-                        <SidebarMenuButton asChild isActive={isActive(item)} tooltip={item.title}>
+                        {/* 40px tall in the phone's menu (a tap target); compact on a computer. */}
+                        <SidebarMenuButton asChild isActive={isActive(item)} tooltip={item.title} className="max-md:h-10">
                             {'reload' in item && item.reload ? (
                                 <a href={item.url}>
                                     <item.icon />

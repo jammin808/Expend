@@ -688,9 +688,9 @@ function IssuedScreen({
             {issued.blind && !sent && payable && (
                 <Note tone="warn">
                     Expend can’t see Gmail just now, so it can’t tell whether {invoice.number} went.{' '}
-                    <a className="underline" href="/settings/integrations#gmail">
+                    <Link className="underline" href="/settings/integrations#gmail">
                         Reconnect Gmail
-                    </a>
+                    </Link>
                 </Note>
             )}
             {invoice.email_failed && (
@@ -761,9 +761,9 @@ function IssuedScreen({
                             )}
                             {!issued.gmail && (
                                 <p className="text-muted-foreground text-xs">
-                                    <a className="underline" href="/settings/integrations#gmail">
+                                    <Link className="underline" href="/settings/integrations#gmail">
                                         Connect Gmail
-                                    </a>{' '}
+                                    </Link>{' '}
                                     to put invoices in the booking conversation.
                                 </p>
                             )}

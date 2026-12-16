@@ -44,7 +44,7 @@ export default function Rules({ rules }: { rules: Rule[] }) {
                                     </span>
                                 </span>
                                 <span className="flex items-center gap-3">
-                                    <label className="flex items-center gap-2 text-xs">
+                                    <label className="flex min-h-10 items-center gap-2 text-xs md:min-h-0">
                                         <Checkbox
                                             checked={r.auto_confirm}
                                             onCheckedChange={(v) =>

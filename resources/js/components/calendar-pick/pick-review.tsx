@@ -48,6 +48,9 @@ export interface ReviewDraft {
     alsoExisting?: boolean;
 }
 
+/** What "Discard changes?" says on the day picker's sheets: the picked days stay picked. */
+export const PICKED_DAYS_KEPT = 'Your picked days are kept. What you changed here is lost.';
+
 export const hasEdits = (d: ReviewDraft | null | undefined) =>
     !!d && (Object.keys(d.days ?? {}).length > 0 || Object.keys(d.takes ?? {}).length > 0 || Object.keys(d.candidates ?? {}).length > 0 || !!d.job);
 

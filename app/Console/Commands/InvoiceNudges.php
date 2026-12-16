@@ -31,7 +31,8 @@ use Throwable;
  *  2. "INV-0042 (Arena load-in) is issued but not sent." on day 1 and day 3 after issuing, then weekly until it's sent
  *     or voided, worded by where its email is, with [Send it] only when the Gmail draft is exactly as Expend made it
  *     and goes to an address an earlier invoice to this client went to (InvoiceEmails::oneTapProblem: checked again,
- *     live, when you press), [Open in Gmail] and [I sent it myself]; or [Email it] with no Gmail.
+ *     live, when you press), [Open in Gmail] and [I sent it myself]; or [Email it] with no Gmail ([Turn on email]
+ *     instead while sending email from Expend is switched off: a send it would refuse is never offered).
  *  3. "The Gmail draft for INV-0042 was deleted without being sent", once, with [Put it back in Gmail] and [I sent it
  *     another way].
  *  4. Overdue (the to-do list's open invoice.overdue findings, as before): at 3, 14 and 30 days overdue, then weekly
@@ -56,6 +57,9 @@ class InvoiceNudges extends Command
 
     /** Where what was told is kept. */
     public const SETTING = 'invoice_nudges';
+
+    /** What a message says when sending email from Expend is switched off (with turnOnEmail()'s button). */
+    public const EMAIL_OFF = 'Sending email from Expend is switched off: turn it on to email it from here.';
 
     /** Nothing goes from this hour (London)... */
     public const QUIET_FROM = 21;
@@ -276,7 +280,14 @@ class InvoiceNudges extends Command
             return [null, ''];
         }
         if (! InvoiceEmails::canUse()) {
-            return [$invoice->bill_to_email && $come === null ? ['Send a reminder', 'inv_chase', (string) $invoice->id] : null, ''];
+            if (! $invoice->bill_to_email || $come !== null) {
+                return [null, ''];
+            }
+
+            // Emailed by Expend itself: not while sending is switched off.
+            return InvoiceMailer::cantSend() !== null
+                ? [self::turnOnEmail(), ' Sending email from Expend is switched off: turn it on to send a reminder from here.']
+                : [['Send a reminder', 'inv_chase', (string) $invoice->id], ''];
         }
         $open = InvoiceEmails::open($invoice, 'reminder');
         if ($open === null) {
@@ -348,6 +359,9 @@ class InvoiceNudges extends Command
         $invoices = Invoice::query()->where('status', 'issued')->whereNull('sent_at')->whereNotNull('issue_date')->with('job:id,title')->orderBy('issue_date')->orderBy('id')->get();
         $received = InvoicePayments::received($invoices);
         $gmail = InvoiceEmails::canUse();
+        // Sending email from Expend switched off (InvoiceMailer::cantSend): no Email it button that would be refused;
+        // the message says so, with a link to turn it on.
+        $emailOff = $invoices->isNotEmpty() && InvoiceMailer::cantSend() !== null;
         foreach ($invoices as $invoice) {
             $r = $received[$invoice->id] ?? InvoicePayments::EMPTY;
             $key = 'unsent:'.$invoice->id;
@@ -368,11 +382,14 @@ class InvoiceNudges extends Command
                     ['url' => self::gmailLink($row), 'text' => 'Open in Gmail'],
                     ['I sent it myself', 'inv_sent_self', (string) $invoice->id],
                 ]))],
-                in_array($status, ['pending', 'failed'], true) => [$name.' is issued but isn’t in your Gmail drafts yet: '.InvoiceEmails::reason((string) ($row->error ?: 'Gmail didn’t answer')).'.',
+                in_array($status, ['pending', 'failed'], true) => [$name.' is issued but isn’t in your Gmail drafts yet: '.InvoiceEmails::reason((string) ($row->error ?: 'Gmail didn’t answer')).'.'
+                    .($emailOff && $invoice->bill_to_email ? ' '.self::EMAIL_OFF : ''),
                     array_values(array_filter([$gmail ? ['Try again', 'inv_to_gmail', (string) $invoice->id] : null,
-                        $invoice->bill_to_email ? ['Email it from Expend', 'inv_send', (string) $invoice->id] : null]))],
+                        $invoice->bill_to_email ? ($emailOff ? self::turnOnEmail() : ['Email it from Expend', 'inv_send', (string) $invoice->id]) : null]))],
                 $gmail => [$name.' is issued but not in Gmail'.($invoice->bill_to_email ? '.' : ': who should get it?'),
                     [['Put it in Gmail', 'inv_to_gmail', (string) $invoice->id], ['I sent it myself', 'inv_sent_self', (string) $invoice->id]]],
+                // Sending email switched off: said, with Turn on email, whether or not it has an address.
+                $emailOff => [$name.' is issued but not sent. '.self::EMAIL_OFF, [self::turnOnEmail(), ['I sent it myself', 'inv_sent_self', (string) $invoice->id]]],
                 // No address on it: "Email it…" opens the invoice's "Email it from Expend" to type or pick one. Worded
                 // by whether the client has an address (then it's only the invoice that hasn't; the chat never shows
                 // an address, MorningReport::clean).
@@ -387,6 +404,12 @@ class InvoiceNudges extends Command
                 $this->other++;
             }
         }
+    }
+
+    /** "Turn on email": Settings › Integrations, at Sending email. */
+    private static function turnOnEmail(): array
+    {
+        return ['url' => url('/settings/integrations#sending'), 'text' => 'Turn on email'];
     }
 
     /**

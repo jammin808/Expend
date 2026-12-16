@@ -93,7 +93,9 @@ class JobFinderController extends Controller
 
     public function update(Request $request, JobCandidate $candidate): RedirectResponse
     {
-        abort_unless($candidate->status === 'open', 409);
+        if ($decided = self::decided($candidate)) {
+            return back()->with('error', $decided);
+        }
         $data = $request->validate([
             'title' => 'required|string|max:150', 'client_name' => 'nullable|string|max:120', 'starts_on' => 'required|date',
             'ends_on' => 'required|date|after_or_equal:starts_on', 'location' => 'nullable|string|max:200', 'postcode' => 'nullable|string|max:10',
@@ -106,7 +108,9 @@ class JobFinderController extends Controller
 
     public function accept(Request $request, JobCandidate $candidate, JobFinder $finder): RedirectResponse
     {
-        abort_unless($candidate->status === 'open', 409);
+        if ($decided = self::decided($candidate)) {
+            return back()->with('error', $decided);
+        }
         $data = $request->validate([
             'title' => 'required|string|max:150', 'client_id' => 'nullable|integer|exists:clients,id', 'new_client' => 'nullable|string|max:120',
             'starts_on' => 'required|date', 'ends_on' => 'required|date|after_or_equal:starts_on', 'start_time' => 'nullable|date_format:H:i',
@@ -142,7 +146,9 @@ class JobFinderController extends Controller
 
     public function merge(Request $request, JobCandidate $candidate, JobFinder $finder): RedirectResponse
     {
-        abort_unless($candidate->status === 'open', 409);
+        if ($decided = self::decided($candidate)) {
+            return back()->with('error', $decided);
+        }
         $job = WorkJob::query()->findOrFail($request->validate(['work_job_id' => 'required|integer|exists:work_jobs,id'])['work_job_id']);
         $finder->merge($candidate, $job, $links);
 
@@ -152,18 +158,40 @@ class JobFinderController extends Controller
 
     public function dismiss(Request $request, JobCandidate $candidate, JobFinder $finder): RedirectResponse
     {
-        abort_unless($candidate->status === 'open', 409);
+        if ($decided = self::decided($candidate)) {
+            return back()->with('error', $decided);
+        }
         $finder->dismiss($candidate, $request->validate(['note' => 'nullable|string|max:250'])['note'] ?? null);
 
         return back()->with('success', 'Dismissed. It won’t be proposed again.');
+    }
+
+    /**
+     * A possible job decided already (in another tab, from the to-do list or Telegram, or by a press a moment ago):
+     * what was decided, in words, so the page's sheet can say it rather than show an error page. Null while it's open.
+     */
+    private static function decided(JobCandidate $candidate): ?string
+    {
+        return match ($candidate->status) {
+            'open' => null,
+            'accepted' => 'That’s already been decided: it was added as a job. Reload the page to see what’s left.',
+            'merged' => 'That’s already been decided: it was added to one of your jobs. Reload the page to see what’s left.',
+            'dismissed' => 'That’s already been decided: it was marked as not a job. Reload the page to see what’s left.',
+            default => 'That’s already been decided. Reload the page to see what’s left.',
+        };
     }
 
     /** Confirm or undo an automatic link. Confirming makes it yours; undoing marks the source "not this job". */
     public function decideLink(Request $request, JobFinder $finder): RedirectResponse
     {
         $data = $request->validate(['type' => 'required|in:calendar,document', 'id' => 'required|integer', 'action' => 'required|in:confirm,unlink']);
+        // Gone since the page loaded (undone in another tab, or the entry left your calendar): said, not an error page.
+        $gone = 'That link is no longer there: it may have been undone already. Reload the page to see what’s left.';
         if ($data['type'] === 'calendar') {
-            $link = CalendarJobLink::query()->findOrFail($data['id']);
+            $link = CalendarJobLink::query()->find($data['id']);
+            if (! $link) {
+                return back()->with('error', $gone);
+            }
             if ($data['action'] === 'confirm') {
                 $finder->confirmCalendarLink($link); // read again under the audit head, as every link writer does
             } else {
@@ -177,7 +205,10 @@ class JobFinderController extends Controller
                 }
             }
         } else {
-            $doc = Document::query()->findOrFail($data['id']);
+            $doc = Document::query()->find($data['id']);
+            if (! $doc) {
+                return back()->with('error', $gone);
+            }
             $data['action'] === 'confirm' ? $finder->linkDocument($doc, $doc->job, 'you') : $finder->linkDocument($doc, null, 'you');
         }
 

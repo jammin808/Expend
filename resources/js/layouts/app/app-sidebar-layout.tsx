@@ -5,7 +5,7 @@ import { AppSidebarHeader } from '@/components/app-sidebar-header';
 import { ConfirmHost } from '@/components/confirm-sheet';
 import { QuickAddButton } from '@/components/quick-add-button';
 import { OldIconNote, QuickPill } from '@/components/quick/quick-pill';
-import { Toaster } from '@/components/toaster';
+import { Toaster, ToastRoom } from '@/components/toaster';
 import { type BreadcrumbItem } from '@/types';
 
 export default function AppSidebarLayout({ children, breadcrumbs = [] }: { children: React.ReactNode; breadcrumbs?: BreadcrumbItem[] }) {
@@ -22,6 +22,8 @@ export default function AppSidebarLayout({ children, breadcrumbs = [] }: { child
                 {children}
                 {/* Room under the page so the + button never covers its last row on a phone. */}
                 <div className="h-20 shrink-0 md:hidden" aria-hidden="true" />
+                {/* And while a toast shows, as much room again as the toast, so the last button scrolls clear of it. */}
+                <ToastRoom />
             </AppContent>
             <QuickAddButton />
             <Toaster />

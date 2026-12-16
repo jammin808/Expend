@@ -73,7 +73,11 @@ function Reconcile({ a }: { a: AccountRow }) {
                 {r.stale && (r.last_import ?? r.last_line) && (
                     <span className="text-amber-700 dark:text-amber-300">Nothing imported since {day(r.last_import ?? r.last_line)}.</span>
                 )}
-                <button type="button" className="text-muted-foreground underline underline-offset-2" onClick={() => setOpen((o) => !o)}>
+                <button
+                    type="button"
+                    className="text-muted-foreground inline-flex min-h-10 items-center underline underline-offset-2 md:min-h-0"
+                    onClick={() => setOpen((o) => !o)}
+                >
                     {open ? 'Hide' : 'Statement balances'}
                 </button>
             </p>
@@ -158,7 +162,10 @@ export default function Accounts({ accounts }: { accounts: AccountRow[] }) {
                 <div>
                     <h1 className="text-2xl font-semibold tracking-tight">Accounts</h1>
                     <p className="text-muted-foreground text-sm">Banks and cards change: add new ones any time. Old ones keep their history.</p>
-                    <Link href="/imports" className="hover:bg-muted mt-2 inline-flex rounded-md border px-3 py-1.5 text-sm font-medium">
+                    <Link
+                        href="/imports"
+                        className="hover:bg-muted mt-2 inline-flex min-h-10 items-center rounded-md border px-3 py-1.5 text-sm font-medium md:min-h-0"
+                    >
                         Import a statement
                     </Link>
                 </div>

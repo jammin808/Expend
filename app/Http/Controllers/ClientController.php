@@ -49,6 +49,9 @@ class ClientController extends Controller
     /** How many of a client's jobs each list on their page shows before "All 12". */
     private const JOBS_SHOWN = 5;
 
+    /** How many of a client's jobs still to invoice the Owed card lists before "and 4 more". */
+    private const OWED_SHOWN = 20;
+
     /** Plain words for the details form. */
     private const MESSAGES = [
         'name.required' => 'Give the client a name.',
@@ -100,14 +103,13 @@ class ClientController extends Controller
             $owed[$client]['overdue'] = ($owed[$client]['overdue'] ?? 0) + (ChaseLadder::daysOverdue($i, today()) !== null ? 1 : 0);
         }
 
-        // To invoice: finished jobs, not cancelled, with no invoice of theirs (bar void ones) and nothing billed.
-        $invoiced = Invoice::query()->whereNotNull('work_job_id')->where('status', '!=', 'void')->distinct()->pluck('work_job_id')->flip();
-        $finished = $jobs->filter(fn (WorkJob $j) => $j->status !== 'cancelled' && $j->ends_on->lt(today()) && ! $invoiced->has($j->id));
-        $billed = JobBilling::billed($finished->pluck('id')->all());
+        // To invoice: what each client's page lists as not invoiced yet (JobBilling::owed: finished in the last year, not
+        // cancelled, nothing billed), counted for every client in one query. A client who gets no invoices has none.
+        $unbilled = JobBilling::owedCounts();
         $year = UkTaxYear::fromLabel($label);
-        $rows = $clients->map(function (Client $c) use ($jobs, $payer, $owed, $finished, $billed, $merged, $year, $resolved) {
+        $rows = $clients->map(function (Client $c) use ($jobs, $payer, $owed, $unbilled, $merged, $year, $resolved) {
             $mine = $jobs->filter(fn (WorkJob $j) => $payer((int) $j->client_id) === (int) $c->id);
-            $toInvoice = $c->invoiceRoute() === 'none' ? 0 : $finished->filter(fn (WorkJob $j) => $payer((int) $j->client_id) === (int) $c->id && ! isset($billed[$j->id]))->count();
+            $toInvoice = $c->invoiceRoute() === 'none' ? 0 : ($unbilled[(int) $c->id] ?? 0);
             $ends = $mine->pluck('end_client_id')->filter()->map(fn ($e) => $resolved[(int) $e] ?? (int) $e)->unique()->values();
             $last = $mine->filter(fn (WorkJob $j) => $j->starts_on->lte(today()))->sortBy('ends_on')->last();
             $thisYear = $mine->filter(fn (WorkJob $j) => $j->starts_on->betweenIncluded($year->startsOn(), $year->endsOn()))->count();
@@ -184,7 +186,9 @@ class ClientController extends Controller
         $endFor = WorkJob::query()->with(['client', 'endClient'])->whereIn('end_client_id', $ids)->orderByDesc('starts_on')->orderByDesc('id')->get();
         // Jobs finished in the last year and not billed yet, read once (with their clients) for the stages and the owed
         // card; older ones are only counted ("3 older jobs … have nothing billed or paid").
-        $owedJobs = JobBilling::owed($id)->load(['client', 'endClient']);
+        // All of them are counted, as the client list counts them: the page says "and 4 more" when it lists fewer.
+        ['jobs' => $owedJobs, 'count' => $owedCount] = JobBilling::owedWithCount($id, self::OWED_SHOWN);
+        $owedJobs->load(['client', 'endClient']);
         $older = JobBilling::olderOwed($id);
         $stages = JobStage::of($paying->take(self::JOBS_SHOWN)->concat($endFor->take(self::JOBS_SHOWN))->concat($owedJobs),
             null, InvoiceDraftSync::changeCounts($drafts->pluck('id')->all()));
@@ -219,6 +223,7 @@ class ClientController extends Controller
             'owed' => [
                 'invoices' => $open,
                 'jobs' => $owedJobs->map($jobRow)->values(),
+                'jobs_count' => $owedCount,
                 'older_jobs' => $older['count'] > 0 ? $older : null,
                 'drafts' => $drafts->map(fn (Invoice $i) => ['id' => $i->id, 'work_job_id' => $i->work_job_id, 'total_minor' => $i->total_minor, 'currency' => $i->currency])->values(),
                 'costs_to_charge' => $figures['still_to_charge'],

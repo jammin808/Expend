@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DayStrip, needsSay, revealStrip, timeText } from './day-strip';
 import { entriesByDate, MonthGrid } from './month-grid';
 import { PickBar } from './pick-bar';
-import { hasEdits, PickReview, type ReviewDraft } from './pick-review';
+import { hasEdits, PICKED_DAYS_KEPT, PickReview, type ReviewDraft } from './pick-review';
 import { ResponsiveSheet, SheetBody, SheetFooter } from './responsive-sheet';
 import { type JobDayMark, type MonthEntry } from './types';
 import { jobKey, useDayPick } from './use-day-pick';
@@ -101,6 +101,7 @@ export function JobDayPicker({
                 description={step === 'pick' ? 'Tap days to pick them. Tap a picked day to drop it.' : undefined}
                 dirty={step === 'review' && hasEdits(pick.draft)}
                 onDiscard={() => pick.setDraft(null)}
+                discardNote={PICKED_DAYS_KEPT}
                 wide
             >
                 {step === 'review' ? (

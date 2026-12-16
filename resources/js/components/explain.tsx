@@ -90,7 +90,11 @@ export function Explain({ url, label = 'What is this, and can I claim it?', clas
                 }}
                 aria-label={label}
                 title={label}
-                className={cn('text-muted-foreground hover:text-foreground -m-3 inline-flex shrink-0 items-center justify-center p-3', className)}
+                className={cn(
+                    // 40px to tap on a computer, 44px on a phone; the minus margin keeps the small icon in line with the text.
+                    'text-muted-foreground hover:text-foreground -m-3 inline-flex shrink-0 items-center justify-center p-3 max-md:-m-3.5 max-md:p-3.5',
+                    className,
+                )}
             >
                 <CircleHelp className="size-4" />
             </button>

@@ -259,6 +259,8 @@ export interface ClientShowProps {
         invoices: InvoiceRow[];
         /** Finished jobs in the last year with nothing billed (older ones are only counted, in older_jobs). */
         jobs: ClientJobRow[];
+        /** How many there are in all (the client list's "to invoice" count): more than `jobs` lists says "and 4 more". */
+        jobs_count: number;
         /** Finished jobs with nothing billed that ended before `before` (a year ago): how many. */
         older_jobs: { count: number; before: string } | null;
         drafts: { id: number; work_job_id: number | null; total_minor: number; currency: string }[];

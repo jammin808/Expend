@@ -82,7 +82,8 @@ export function IssueSheet({
         setChangedWords(null);
         setProblem(null);
         setIssueDate(londonToday());
-        setTo(draft.addresses[0] ?? '');
+        // A known address only: a Gmail draft's To is a chip to press, never chosen for you.
+        setTo(draft.default_to ?? '');
         setTyped('');
         setThread(draft.threads[0]?.thread_id ?? null);
         setPicking(false);

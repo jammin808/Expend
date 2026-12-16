@@ -1270,6 +1270,10 @@ final class Opportunities
             if ($o->isAccepted()) {
                 throw new InvalidArgumentException('You’ve made this a job. Cancel the job if it isn’t going ahead.');
             }
+            // Decided the same way already (in another tab, or from the to-do list): nothing to change, and said.
+            if ($o->status === $status) {
+                throw new InvalidArgumentException($status === 'declined' ? 'It’s already marked as declined.' : 'It’s already put away as not work.');
+            }
             $before = self::snapshot($o);
             $changes = ['status' => $status, 'decided_at' => now(), 'decided_by' => $by];
             if ($note !== null && trim($note) !== '') {

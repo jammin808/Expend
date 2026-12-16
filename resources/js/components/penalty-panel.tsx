@@ -500,7 +500,7 @@ function SubmissionRow({ p, s }: { p: PenaltyYear; s: PenaltySubmission }) {
                     </label>
                 )}
                 {(late || s.excused) && (
-                    <label className="flex items-center gap-2 text-xs" htmlFor={`${id}-excused`}>
+                    <label className="flex min-h-10 items-center gap-2 text-xs md:min-h-0" htmlFor={`${id}-excused`}>
                         <Checkbox id={`${id}-excused`} checked={excused} disabled={s.id === null} onCheckedChange={(v) => setExcused(!!v)} />
                         HMRC accepted an excuse
                     </label>

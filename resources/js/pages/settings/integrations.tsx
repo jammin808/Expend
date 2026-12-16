@@ -272,7 +272,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                     <option value="on">Automatically when they arrive</option>
                                 </NativeSelect>
                             </div>
-                            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                            <label className="flex min-h-10 items-center gap-2 self-end pb-2 text-sm md:min-h-0">
                                 <Checkbox checked={aiForm.data.suggestions} onCheckedChange={(v) => aiForm.setData('suggestions', !!v)} /> Allow AI
                                 suggestions for transactions
                             </label>
@@ -354,7 +354,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                 ['smtp', 'From your mailbox (recommended)', 'Sent and signed by your email provider, so it arrives reliably.'],
                                 ['off', 'Off', 'Nothing is sent: invoices can’t be emailed from here and password reset won’t work.'],
                             ].map(([value, label, hint]) => (
-                                <label key={value} className="flex items-start gap-2">
+                                <label key={value} className="flex min-h-10 items-start gap-2 md:min-h-0">
                                     <input
                                         type="radio"
                                         name="mail-method"
@@ -633,7 +633,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                     {e}
                                 </p>
                             ))}
-                            <label className="flex items-center gap-2 text-sm">
+                            <label className="flex min-h-10 items-center gap-2 text-sm md:min-h-0">
                                 <Checkbox checked={gm.data.label_invoiced} onCheckedChange={(v) => gm.setData('label_invoiced', !!v)} />
                                 Put a green {gmail.label} label on the PO email in Gmail once the job is invoiced (taken off if the invoice is voided)
                             </label>

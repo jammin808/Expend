@@ -1,7 +1,7 @@
 import { DayStrip, revealStrip } from '@/components/calendar-pick/day-strip';
 import { entriesByDate, MonthGrid } from '@/components/calendar-pick/month-grid';
 import { PickBar } from '@/components/calendar-pick/pick-bar';
-import { hasEdits, PickReview, type ReviewDraft } from '@/components/calendar-pick/pick-review';
+import { hasEdits, PICKED_DAYS_KEPT, PickReview, type ReviewDraft } from '@/components/calendar-pick/pick-review';
 import { ResponsiveSheet } from '@/components/calendar-pick/responsive-sheet';
 import { type JobDayMark, type LockedYear, type MonthEntry } from '@/components/calendar-pick/types';
 import { CALENDAR_KEY, useDayPick } from '@/components/calendar-pick/use-day-pick';
@@ -361,6 +361,7 @@ export default function JobCalendar({
                 description={plural(pick.dates.length, 'day')}
                 dirty={hasEdits(pick.draft)}
                 onDiscard={() => pick.setDraft(null)}
+                discardNote={PICKED_DAYS_KEPT}
             >
                 {review && (
                     <PickReview
@@ -631,7 +632,7 @@ function EntryPanel({
                     ) : (
                         <div className="space-y-3 text-sm">
                             <select
-                                className="border-input bg-background h-9 w-full rounded-md border px-2"
+                                className="border-input bg-background h-10 w-full rounded-md border px-2 md:h-9"
                                 value={jobId}
                                 onChange={(ev) => setJobId(ev.target.value)}
                                 aria-label="Job"

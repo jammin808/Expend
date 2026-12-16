@@ -1309,19 +1309,26 @@
         });
     }
 
-    /** The counts for the pill and the + button: {waiting, needs_you, shared, signed_out, total}. */
+    /**
+     * The counts for the pill and the + button: {waiting, needs_you, shared, withdrawing, signed_out, total}. An entry
+     * being taken back out of Expend ('withdraw_pending', or on its way: deleted on this phone, the withdraw not through
+     * yet) isn't waiting to send: it's counted apart (withdrawing), never in waiting or total, and goes through on its own.
+     */
     function counts() {
         return Promise.all([list(), countStore('shared'), getMeta('signed_out')]).then(function (r) {
             var waiting = 0;
             var needs = 0;
+            var withdrawing = 0;
             r[0].forEach(function (e) {
                 if (e.state === 'needs_you') needs++;
+                else if (e.state === 'withdraw_pending' || (e.state === 'sending' && e.sending_kind === 'withdraw')) withdrawing++;
                 else if (has(UNSENT, e.state)) waiting++;
             });
             return {
                 waiting: waiting,
                 needs_you: needs,
                 shared: r[1],
+                withdrawing: withdrawing,
                 signed_out: !!r[2] && waiting + needs > 0,
                 signed_out_now: !!r[2],
                 total: waiting + needs + r[1],
@@ -1881,7 +1888,7 @@
             if (root.document.visibilityState !== 'visible') return;
             counts()
                 .then(function (c) {
-                    if (c.waiting > 0) go(false);
+                    if (c.waiting > 0 || c.withdrawing > 0) go(false);
                 })
                 .catch(function () {});
         }, 30 * 1000);

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Controller;
 use App\Http\Controllers\IntegrationSettingsController;
 use App\Http\Controllers\LedgerSettingsController;
 use App\Http\Controllers\Settings\PasswordController;
@@ -35,7 +36,8 @@ Route::middleware('auth')->group(function () {
 
     Route::get('settings/rules', [LedgerSettingsController::class, 'rules'])->name('rules.index');
     Route::patch('settings/rules/{rule}', [LedgerSettingsController::class, 'updateRule'])->name('rules.update');
-    Route::delete('settings/rules/{rule}', [LedgerSettingsController::class, 'destroyRule'])->name('rules.destroy');
+    Route::delete('settings/rules/{rule}', [LedgerSettingsController::class, 'destroyRule'])->name('rules.destroy')
+        ->missing(Controller::gone('That rule’s already been removed.'));
 
     Route::get('settings/security', [SecurityController::class, 'edit'])->name('security.edit');
     Route::post('settings/security/enable', [SecurityController::class, 'enable'])->name('security.enable');

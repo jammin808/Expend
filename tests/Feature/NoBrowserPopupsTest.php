@@ -83,7 +83,8 @@ class NoBrowserPopupsTest extends TestCase
         // to finish, never counted as sent.
         $this->assertStringContainsString('const ready = c.waiting; const unfinished = c.needs_you + c.shared;', $code);
         $this->assertStringContainsString('...(ready > 0 ? [send] : []), ...(unfinished > 0 ? [finish] : []),', $code);
-        $this->assertStringContainsString("label: unfinished === 1 ? 'Finish it first' : `Finish the \${unfinished} first`, send: () => window.location.assign('/quick'),", $code);
+        // Finished on the Add expense screen (a full page load): the sheet's history entry comes off first.
+        $this->assertStringContainsString("label: unfinished === 1 ? 'Finish it first' : `Finish the \${unfinished} first`, send: async (_: string, on: SheetVisit) => { await on.leave(); window.location.assign('/quick'); },", $code);
         foreach (['`Send ${it} now, then log out`', '`Keep ${it} for next time and log out`', '`Delete ${it} from this phone and log out`', "cancel: 'Cancel, stay logged in'"] as $label) {
             $this->assertStringContainsString($label, $code);
         }
@@ -111,9 +112,12 @@ class NoBrowserPopupsTest extends TestCase
         $this->assertStringContainsString('if (!ask || pressing.current) return;', $code);
         // A refusal in the page's message, a refusal of what was sent, or no answer: said in the sheet (role=alert),
         // which stays open; the toaster doesn't say it as well.
-        $this->assertStringContainsString('if (flash?.error && !flash.success) { refused.current = flash.error; if (isOpen.current) setProblem(withoutLinks(flash.error).text); return; } close();', $code);
+        $this->assertStringContainsString('if (flash?.error && !flash.success) { refused.current = flash.error; if (isOpen.current) say(withoutLinks(flash.error).text); return; } close();', $code);
+        // Said in the sheet while it's open (its Back entry goes back on); a toast once it has closed.
+        $this->assertStringContainsString("const say = (words: string) => { if (!isOpen.current) return toast(words, 'error'); setProblem(words); if (stillWanted()) entry.current?.again(); };", $code);
         $this->assertStringContainsString("say(Object.values(errors)[0] || 'That wasn’t accepted, so nothing was done.')", $code);
-        $this->assertStringContainsString('if (!answered && !visit.cancelled && !visit.interrupted) say(hush.words());', $code);
+        // An error page with no words of the server's: the sheet's own words for its status (sheetWords).
+        $this->assertStringContainsString('if (!answered && !visit.cancelled && !visit.interrupted) say(hush.words(sheetWords));', $code);
         $this->assertStringContainsString('useFlashClaim((flash) => isOpen.current && !!flash.error && !flash.success && (waiting.current || flash.error === refused.current));', $code);
         $this->assertSame(2, substr_count($code, 'role="alert"'));
         // A press that waits first (log out) hears whether the sheet was closed meanwhile; one refused before asking the
@@ -128,13 +132,15 @@ class NoBrowserPopupsTest extends TestCase
         $this->assertMatchesRegularExpression('/const own = field\.check\?\.\(value\); if \(own\) return own; if \(field\.kind === \'date\'\) \{ if \(field\.min/', $code);
         $this->assertStringContainsString('className="h-11 dark:[color-scheme:dark]"', $code);
         // Back closes it (asking first when something's typed), and focus goes back to the button that asked.
-        $this->assertStringContainsString('closeOnBack onCloseAutoFocus={giveFocusBack}', $code);
+        $this->assertStringContainsString('closeOnBack backEntry={entry} onCloseAutoFocus={giveFocusBack}', $code);
         $sheet = $this->source('components/calendar-pick/responsive-sheet.tsx');
-        $this->assertStringContainsString('if (!open || !closeOnBack) return; return onBack(() => closing.current());', $sheet);
+        $this->assertStringContainsString('if (!open || !closeOnBack) return; const entry = sheetEntry((far) => {', $sheet);
         // Listeners on window run in the order they were added, so Back's is added before Inertia's (which would load the
-        // page before): app.tsx imports it first, and it moves the history forward again unheard.
+        // page before): app.tsx imports it first. An open sheet has a history entry of its own that Back takes off
+        // (PhoneShellTest has the rest).
         $guard = $this->source('lib/back-guard.ts');
-        $this->assertStringContainsString('e.stopImmediatePropagation(); swallow++; window.history.go(1); close();', $guard);
+        $this->assertStringContainsString("window.history.pushState({ ...page, __sheet: entry.id }, '', window.location.href);", $guard);
+        $this->assertStringContainsString('if (state?.__under === top.id) { // Back took the sheet\'s entry off: the page\'s own is showing, as it was. e.stopImmediatePropagation();', $guard);
         $app = (string) file_get_contents(resource_path('js/app.tsx'));
         $this->assertLessThan(strpos($app, "from '@inertiajs/react'"), strpos($app, "import './lib/back-guard';"));
         // A long file name quoted in it wraps.

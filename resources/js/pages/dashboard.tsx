@@ -82,7 +82,10 @@ function TaxPotSection({ pot }: { pot: TaxPotCard }) {
                 <h2 className="font-semibold">
                     Tax pot <span className="text-muted-foreground text-sm font-normal">(estimate)</span>
                 </h2>
-                <Link href="/settings/integrations#starling" className="text-sm underline underline-offset-2">
+                <Link
+                    href="/settings/integrations#starling"
+                    className="inline-flex min-h-10 items-center text-sm underline underline-offset-2 md:min-h-0"
+                >
                     {pot.pot_status === 'none' ? 'Choose your Tax Space' : 'Settings'}
                 </Link>
             </div>
@@ -237,7 +240,7 @@ export default function Dashboard({ years, mtd, vat, counts, twoFactor, todo, ov
                         {counts.jobs_without_po > 0 && (
                             <Link
                                 href="/jobs?show=no_po"
-                                className="mt-1 inline-block text-sm text-amber-700 underline underline-offset-2 dark:text-amber-400"
+                                className="mt-1 inline-flex min-h-10 items-center text-sm text-amber-700 underline underline-offset-2 md:min-h-0 dark:text-amber-400"
                             >
                                 {counts.jobs_without_po} job{counts.jobs_without_po === 1 ? '' : 's'} without a PO
                             </Link>
@@ -296,7 +299,7 @@ export default function Dashboard({ years, mtd, vat, counts, twoFactor, todo, ov
                     <section className="space-y-2 rounded-xl border p-4">
                         <div className="flex items-center justify-between gap-2">
                             <h2 className="font-semibold">To do ({todo.total})</h2>
-                            <Link href="/todo" className="text-sm underline underline-offset-2">
+                            <Link href="/todo" className="inline-flex min-h-10 items-center text-sm underline underline-offset-2 md:min-h-0">
                                 See all and act
                             </Link>
                         </div>

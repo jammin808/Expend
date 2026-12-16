@@ -227,6 +227,10 @@ function Owed({ client, owed, jobs, onSeeCosts }: Props & { onSeeCosts: (chip: C
         owed.costs_to_charge.count === 0 &&
         owed.to_claim.count === 0;
     const older = owed.older_jobs;
+    // More still to invoice than the card lists: said, with the way to see them all.
+    const more = Math.max(0, owed.jobs_count - owed.jobs.length);
+    // A client who pays without an invoice from you: their jobs are waiting for payment, not for an invoice.
+    const unpaid = client.invoice_route === 'none' ? 'not paid yet' : 'not invoiced yet';
 
     return (
         <Section id="owed" title="Owed">
@@ -288,7 +292,7 @@ function Owed({ client, owed, jobs, onSeeCosts }: Props & { onSeeCosts: (chip: C
                             <Link href={`/jobs/${j.id}`} className="min-w-0 flex-1">
                                 <span className="block font-medium break-words">{j.title}</span>
                                 <span className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
-                                    Not invoiced yet · {jobDates(j)}
+                                    {client.invoice_route === 'none' ? 'Not paid yet' : 'Not invoiced yet'} · {jobDates(j)}
                                     <StageChip stage={j.stage} />
                                 </span>
                             </Link>
@@ -309,6 +313,14 @@ function Owed({ client, owed, jobs, onSeeCosts }: Props & { onSeeCosts: (chip: C
                             )}
                         </li>
                     ))}
+                    {more > 0 && (
+                        <li className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
+                            <span className="min-w-0 flex-1 text-sm">{more === 1 ? `1 more job ${unpaid}.` : `${more} more jobs ${unpaid}.`}</span>
+                            <Button asChild variant="outline" className="h-11">
+                                <Link href={`/jobs?client=${client.id}&show=not_invoiced`}>See them</Link>
+                            </Button>
+                        </li>
+                    )}
                     {older && (
                         // Jobs that finished over a year ago aren't offered to invoice here: only counted, with the way to see them
                         // (the client's jobs not invoiced yet).

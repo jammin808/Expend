@@ -1,11 +1,11 @@
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { onBack } from '@/lib/back-guard';
+import { sheetEntry, type SheetEntry } from '@/lib/back-guard';
 import { onToast, useBottomBar } from '@/lib/bottom-room';
 import { cn } from '@/lib/utils';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 
 /**
  * A bottom sheet on a phone (most of the screen, a footer that stays put above the keyboard and the home bar, and a
@@ -21,8 +21,9 @@ export function ResponsiveSheet({
     onDiscard,
     children,
     wide = false,
-    discardNote = 'Your picked days are kept. What you changed here is lost.',
+    discardNote = 'What you changed here is lost.',
     closeOnBack = false,
+    backEntry,
     onCloseAutoFocus,
 }: {
     open: boolean;
@@ -35,13 +36,15 @@ export function ResponsiveSheet({
     onDiscard?: () => void;
     children: ReactNode;
     wide?: boolean;
-    /** What "Discard changes?" says is kept and lost (the day picker's own words by default). */
+    /** What "Discard changes?" says is kept and lost. */
     discardNote?: string;
     /**
      * The phone's Back closes the sheet (asking first when something's changed) instead of leaving the page, as the
-     * browser's own pop-ups did.
+     * browser's own pop-ups did, also on the first page in a tab: the open sheet has its own entry in the history.
      */
     closeOnBack?: boolean;
+    /** With closeOnBack: the sheet's history entry while it's open, for a sheet that sends (see lib/back-guard). */
+    backEntry?: MutableRefObject<SheetEntry | null>;
     /** Where focus goes once it's closed (Radix's own event: preventDefault to put it somewhere yourself). */
     onCloseAutoFocus?: (e: Event) => void;
 }) {
@@ -51,13 +54,33 @@ export function ResponsiveSheet({
         if (dirty) setAsking(true);
         else onOpenChange(false);
     };
-    const closing = useRef(close);
-    closing.current = close;
+    const now = useRef({ dirty, asking, onOpenChange });
+    now.current = { dirty, asking, onOpenChange };
 
-    // Back closes it as Cancel would, and the page stays as it is (see lib/back-guard).
+    // Back closes it as Cancel would, and the page stays as it is (see lib/back-guard). With changes it asks first, and
+    // the entry goes back on, so another Back goes back to editing (as Keep editing), never off the page. Back held
+    // down to go further than the page: that page shows, and the sheet closes without asking.
     useEffect(() => {
         if (!open || !closeOnBack) return;
-        return onBack(() => closing.current());
+        const entry = sheetEntry((far) => {
+            const { dirty: changed, asking: asked, onOpenChange: change } = now.current;
+            if (far) {
+                setAsking(false);
+                change(false);
+            } else if (asked) {
+                setAsking(false);
+                entry.again();
+            } else if (changed) {
+                setAsking(true);
+                entry.again();
+            } else change(false);
+        });
+        if (backEntry) backEntry.current = entry;
+        return () => {
+            entry.end();
+            if (backEntry?.current === entry) backEntry.current = null;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- backEntry is a ref, read when the sheet opens
     }, [open, closeOnBack]);
 
     return (

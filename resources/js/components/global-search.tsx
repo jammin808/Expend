@@ -113,7 +113,7 @@ export function GlobalSearch() {
                 role="combobox"
                 aria-expanded={open && results.length > 0}
                 aria-controls="global-search-results"
-                className="border-input bg-background h-9 w-full rounded-md border pr-2 pl-8 text-sm"
+                className="border-input bg-background h-10 w-full rounded-md border pr-2 pl-8 text-sm md:h-9"
             />
             {open && q.trim().length >= 2 && (
                 <ul

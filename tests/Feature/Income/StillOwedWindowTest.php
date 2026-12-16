@@ -162,8 +162,8 @@ class StillOwedWindowTest extends TestCase
         $this->job('Autumn show', $this->acme, '2025-09-01');
         $this->assertSame(['Spring show · 5 Jan · nothing billed', 'Autumn show · 1 Sep 2025 · nothing billed'],
             array_column($this->getJson('/lookups/owed?client='.$this->acme->id)->json('jobs'), 'label'));
-        // The drawer shows the year when the job's isn't the payment's.
-        $this->assertStringContainsString('day(j.ends_on, j.ends_on.slice(0, 4) !== item.date.slice(0, 4))', (string) file_get_contents(resource_path('js/components/income-allocator.tsx')));
+        // The drawer shows the year when the job's isn't the payment's (stage 6: the day it reached the bank, posted_on).
+        $this->assertStringContainsString('day(j.ends_on, j.ends_on.slice(0, 4) !== paidOn.slice(0, 4))', (string) file_get_contents(resource_path('js/components/income-allocator.tsx')));
     }
 
     public function test_the_client_page_lists_the_last_years_jobs_and_only_counts_older_ones(): void
@@ -219,7 +219,7 @@ class StillOwedWindowTest extends TestCase
         $this->assertStringContainsString('older job, finished before ${day(older.before)}, has nothing billed or paid.', $page);
         // To the client's jobs not invoiced yet, where the older ones are (not every job they've had).
         $this->assertStringContainsString('href={`/jobs?client=${client.id}&show=not_invoiced`}>See them</Link>', $page);
-        // The drawer asks for what's still owed with the payment's day.
-        $this->assertStringContainsString("getJson<Owed>('/lookups/owed', { client: client.id, on: item.date }", (string) file_get_contents(resource_path('js/components/income-allocator.tsx')));
+        // The drawer asks for what's still owed with the payment's day (stage 6: the day it reached the bank, posted_on).
+        $this->assertStringContainsString("getJson<Owed>('/lookups/owed', { client: client.id, on: paidOn }", (string) file_get_contents(resource_path('js/components/income-allocator.tsx')));
     }
 }

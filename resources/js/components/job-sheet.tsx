@@ -2,7 +2,7 @@ import { type DocRow } from '@/components/doc-line';
 import { type JobData } from '@/components/job-form';
 import { toast } from '@/components/toaster';
 import { Button } from '@/components/ui/button';
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 export interface SheetFact {
@@ -134,9 +134,9 @@ export function JobSheet({ job, facts, documents }: { job: JobData & { id: numbe
                                             )}
                                         </div>
                                         <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
-                                            <a className="underline" href={`/documents/${f.document_id}`}>
+                                            <Link className="underline" href={`/documents/${f.document_id}`}>
                                                 {f.document}
-                                            </a>
+                                            </Link>
                                             {f.received && <span>{f.received}</span>}
                                             {conflict &&
                                                 (newest ? (

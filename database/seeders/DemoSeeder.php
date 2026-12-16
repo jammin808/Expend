@@ -255,6 +255,10 @@ class DemoSeeder extends Seeder
         $unsent = $invoices->issue($invoices->draftForJob($openDay), now()->subDays(6)->format('Y-m-d'));
         InvoiceEmail::query()->create(['invoice_id' => $unsent->id, 'kind' => 'invoice', 'route' => 'gmail', 'status' => 'deleted',
             'to_address' => 'office@harbourarts.example', 'subject' => 'Invoice '.$unsent->number, 'drafted_at' => now()->subDays(6), 'checked_at' => now()->subDays(5)]);
+
+        // The demo statement's counts, as an import sets them, so the Imports page (and its Undo sheet) says what it holds.
+        $held = BankTransaction::query()->where('import_batch_id', $batch->id);
+        $batch->update(['row_count' => $n, 'imported_count' => $n, 'first_date' => (clone $held)->min('posted_on'), 'last_date' => (clone $held)->max('posted_on')]);
     }
 
     /**

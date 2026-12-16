@@ -120,14 +120,71 @@ final class InvoiceEmails
         return is_array($blind) ? $blind : null;
     }
 
-    /** Who it could go to, for the issue sheet's To chips: the invoice's address, the client's, and where earlier invoices went. */
+    /** How many addresses addresses() offers at most. */
+    public const ADDRESS_CHIPS = 5;
+
+    /**
+     * Who it could go to, for the issue sheet's To chips and the email sheet's: the invoice's address, the client's,
+     * where earlier invoices went, then the To of the client's emails put in Gmail (drafts, deleted ones included).
+     * Each once, whatever its capitals; at most ADDRESS_CHIPS.
+     *
+     * @return list<string>
+     */
     public function addresses(Invoice $invoice): array
+    {
+        return collect($this->knownAddresses($invoice))->merge($this->draftedAddresses($invoice))
+            ->map(fn ($a) => InvoiceService::emailAddress($a))->filter()->unique(fn (string $a) => strtolower($a))
+            ->take(self::ADDRESS_CHIPS)->values()->all();
+    }
+
+    /**
+     * The To the issue sheet starts with, and a Gmail draft gets when none is given: the first known address, or null.
+     * Never a draft's To on its own (a draft deleted unsent may have been deleted for its address): those are chips to
+     * press.
+     */
+    public function defaultTo(Invoice $invoice): ?string
+    {
+        return $this->knownAddresses($invoice)[0] ?? null;
+    }
+
+    /**
+     * The invoice's address, the client's, and where earlier invoices went: the first is defaultTo(). Never a draft's
+     * To on its own (a draft deleted unsent may have been deleted for its address).
+     *
+     * @return list<string>
+     */
+    private function knownAddresses(Invoice $invoice): array
     {
         $client = IncomeClient::ofInvoice($invoice);
 
         return collect([$invoice->bill_to_email, $client ? Client::query()->find($client)?->billing_email : null])
             ->merge($this->usedAddresses($invoice, false))
             ->map(fn ($a) => InvoiceService::emailAddress($a))->filter()->unique(fn (string $a) => strtolower($a))->values()->all();
+    }
+
+    /**
+     * The To of emails for this client's invoices that Expend put in Gmail or sent (invoice_emails.to_address), this
+     * invoice's own included: a draft deleted unsent still says who it was for. Newest first. Chosen as usedAddresses()
+     * chooses the client's invoices.
+     *
+     * @return list<string>
+     */
+    private function draftedAddresses(Invoice $invoice): array
+    {
+        $client = IncomeClient::ofInvoice($invoice);
+        $rows = InvoiceEmail::query()->whereNotNull('to_address')->where('to_address', '!=', '')->orderByDesc('id');
+        if ($client !== null) {
+            $ids = ClientIds::withMerged($client);
+            $rows->whereHas('invoice', fn ($q) => $q->where(fn ($q) => $q->whereKey($invoice->id)->orWhereIn('client_id', $ids)
+                ->orWhere(fn ($q) => $q->whereNull('client_id')->whereIn('work_job_id', WorkJob::query()->whereIn('client_id', $ids)->select('id')))));
+        } else {
+            $key = JobCreator::clientKey($invoice->bill_to_name);
+            $same = $key === '' ? [] : Invoice::query()->whereNull('client_id')->get(['id', 'bill_to_name'])
+                ->filter(fn (Invoice $i) => JobCreator::clientKey($i->bill_to_name) === $key)->pluck('id')->all();
+            $rows->whereIn('invoice_id', [$invoice->id, ...$same]);
+        }
+
+        return $rows->limit(50)->pluck('to_address')->map(fn ($a) => self::addressIn($a))->filter()->values()->all();
     }
 
     /**
@@ -842,7 +899,7 @@ final class InvoiceEmails
         if ($kind === 'invoice') {
             $to = array_key_exists('to', $options) && $options['to'] !== null
                 ? self::address((string) $options['to'], true)
-                : ($this->addresses($invoice)[0] ?? null);
+                : $this->defaultTo($invoice);
             $thread = $options['thread'] ?? null;
             $thread = match (true) {
                 in_array($route, ['new', 'none'], true), $thread === 'new' => null,

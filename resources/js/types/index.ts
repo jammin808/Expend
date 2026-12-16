@@ -202,6 +202,8 @@ export interface Item {
     id: number;
     source: 'bank' | 'manual';
     date: string;
+    /** A bank line's day it reached the bank (date is the day it was made, when the bank gives one). */
+    posted_on?: string;
     tax_year: string;
     account: { id: number; name: string; kind: string; last4?: string | null } | null;
     time?: string | null;

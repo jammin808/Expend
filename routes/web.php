@@ -5,6 +5,7 @@ use App\Http\Controllers\AssistantController;
 use App\Http\Controllers\CalendarPickController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\ConnectionsController;
+use App\Http\Controllers\Controller;
 use App\Http\Controllers\CostChargeController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DecisionController;
@@ -116,10 +117,14 @@ Route::middleware(['auth'])->group(function () {
     Route::post('imports/preview', [ImportController::class, 'preview'])->name('imports.preview');
     Route::post('imports/commit', [ImportController::class, 'commit'])->name('imports.commit');
     Route::post('imports/cancel', [ImportController::class, 'cancel'])->name('imports.cancel');
-    Route::post('imports/{batch}/revert', [ImportController::class, 'revert'])->name('imports.revert');
-    Route::post('imports/{batch}/accept', [ImportController::class, 'accept'])->name('imports.accept');
-    Route::post('imports/{batch}/discard', [ImportController::class, 'discard'])->name('imports.discard');
-    Route::post('imports/{batch}/restore', [ImportController::class, 'restore'])->name('imports.restore');
+    Route::post('imports/{batch}/revert', [ImportController::class, 'revert'])->name('imports.revert')
+        ->missing(Controller::gone('That import is no longer there. Reload the page to see your imports.'));
+    Route::post('imports/{batch}/accept', [ImportController::class, 'accept'])->name('imports.accept')
+        ->missing(Controller::gone('That import is no longer there. Reload the page to see your imports.'));
+    Route::post('imports/{batch}/discard', [ImportController::class, 'discard'])->name('imports.discard')
+        ->missing(Controller::gone('That import is no longer there. Reload the page to see your imports.'));
+    Route::post('imports/{batch}/restore', [ImportController::class, 'restore'])->name('imports.restore')
+        ->missing(Controller::gone('That import is no longer there. Reload the page to see your imports.'));
 
     Route::get('accounts', [AccountController::class, 'index'])->name('accounts.index');
     Route::post('accounts', [AccountController::class, 'store'])->name('accounts.store');
@@ -130,10 +135,13 @@ Route::middleware(['auth'])->group(function () {
     Route::get('jobs/finder', [JobFinderController::class, 'index'])->name('jobs.finder');
     Route::post('jobs/finder/run', [JobFinderController::class, 'run'])->name('jobs.finder.run');
     Route::post('jobs/finder/links', [JobFinderController::class, 'decideLink'])->name('jobs.finder.links');
-    Route::patch('jobs/finder/{candidate}', [JobFinderController::class, 'update'])->name('jobs.finder.update');
-    Route::post('jobs/finder/{candidate}/accept', [JobFinderController::class, 'accept'])->name('jobs.finder.accept');
-    Route::post('jobs/finder/{candidate}/merge', [JobFinderController::class, 'merge'])->name('jobs.finder.merge');
-    Route::post('jobs/finder/{candidate}/dismiss', [JobFinderController::class, 'dismiss'])->name('jobs.finder.dismiss');
+    Route::patch('jobs/finder/{candidate}', [JobFinderController::class, 'update'])->name('jobs.finder.update')->missing(Controller::gone('That possible job is no longer there: the job finder dropped it when it looked again.'));
+    Route::post('jobs/finder/{candidate}/accept', [JobFinderController::class, 'accept'])->name('jobs.finder.accept')
+        ->missing(Controller::gone('That possible job is no longer there: the job finder dropped it when it looked again.'));
+    Route::post('jobs/finder/{candidate}/merge', [JobFinderController::class, 'merge'])->name('jobs.finder.merge')
+        ->missing(Controller::gone('That possible job is no longer there: the job finder dropped it when it looked again.'));
+    Route::post('jobs/finder/{candidate}/dismiss', [JobFinderController::class, 'dismiss'])->name('jobs.finder.dismiss')
+        ->missing(Controller::gone('That possible job is no longer there: the job finder dropped it when it looked again.'));
     Route::post('jobs/{job}/links', [JobFinderController::class, 'link'])->name('jobs.links');
     Route::post('calendar/job', [JobFinderController::class, 'fromCalendar'])->name('calendar.job');
     Route::get('jobs/calendar', [JobCalendarController::class, 'index'])->name('jobs.calendar');
@@ -172,7 +180,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('planning', [PlanningController::class, 'index'])->name('planning');
     Route::post('rules/learn', [RuleLearningController::class, 'accept'])->name('rules.learn');
     Route::post('rules/learn/decline', [RuleLearningController::class, 'decline'])->name('rules.decline');
-    Route::post('rules/{rule}/undo', [RuleLearningController::class, 'undo'])->name('rules.undo');
+    Route::post('rules/{rule}/undo', [RuleLearningController::class, 'undo'])->name('rules.undo')
+        ->missing(Controller::gone('That rule’s already been removed.'));
     Route::post('todo/dismiss', [TodoController::class, 'dismiss'])->name('todo.dismiss');
     Route::post('todo/{code}/{id}', [TodoController::class, 'act'])->where('id', '[A-Za-z0-9_:,]+')->name('todo.act');
     Route::post('checks/{type}/{id}', [VerificationController::class, 'store'])->whereNumber('id')->name('checks.store');
@@ -183,8 +192,10 @@ Route::middleware(['auth'])->group(function () {
     Route::get('opportunities/{opportunity}', [OpportunityController::class, 'show'])->whereNumber('opportunity')->name('opportunities.show');
     Route::patch('opportunities/{opportunity}', [OpportunityController::class, 'update'])->whereNumber('opportunity')->name('opportunities.update');
     Route::post('opportunities/{opportunity}/accept', [OpportunityController::class, 'accept'])->whereNumber('opportunity')->name('opportunities.accept');
-    Route::post('opportunities/{opportunity}/decline', [OpportunityController::class, 'decline'])->whereNumber('opportunity')->name('opportunities.decline');
-    Route::post('opportunities/{opportunity}/dismiss', [OpportunityController::class, 'dismiss'])->whereNumber('opportunity')->name('opportunities.dismiss');
+    Route::post('opportunities/{opportunity}/decline', [OpportunityController::class, 'decline'])->whereNumber('opportunity')->name('opportunities.decline')
+        ->missing(Controller::gone('That piece of work is no longer there. Reload the page to see what’s there now.'));
+    Route::post('opportunities/{opportunity}/dismiss', [OpportunityController::class, 'dismiss'])->whereNumber('opportunity')->name('opportunities.dismiss')
+        ->missing(Controller::gone('That piece of work is no longer there. Reload the page to see what’s there now.'));
     Route::post('opportunities/{opportunity}/reopen', [OpportunityController::class, 'reopen'])->whereNumber('opportunity')->name('opportunities.reopen');
     Route::post('opportunities/{opportunity}/link', [OpportunityController::class, 'confirmLink'])->whereNumber('opportunity')->name('opportunities.link');
 
@@ -197,7 +208,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('documents', [DocumentController::class, 'store'])->name('documents.store');
     Route::get('documents/{document}', [DocumentController::class, 'show'])->name('documents.show');
     Route::patch('documents/{document}', [DocumentController::class, 'update'])->name('documents.update');
-    Route::delete('documents/{document}', [DocumentController::class, 'destroy'])->name('documents.destroy');
+    Route::delete('documents/{document}', [DocumentController::class, 'destroy'])->name('documents.destroy')
+        ->missing(Controller::gone('That document’s already been deleted.', '/documents'));
     Route::post('documents/{document}/read', [DocumentController::class, 'read'])->name('documents.read');
     Route::post('documents/{document}/job', [DocumentController::class, 'createJob'])->name('documents.job');
     Route::post('documents/{document}/invoice', [DocumentController::class, 'invoice'])->name('documents.invoice');
@@ -224,7 +236,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('mileage/not-driven', [MileageController::class, 'notDriven'])->name('mileage.notDriven');
     Route::post('mileage/not-driven/{job}/undo', [MileageController::class, 'putBack'])->name('mileage.putBack');
     Route::patch('mileage/{trip}', [MileageController::class, 'updateTrip'])->name('mileage.update');
-    Route::delete('mileage/{trip}', [MileageController::class, 'destroyTrip'])->name('mileage.destroy');
+    Route::delete('mileage/{trip}', [MileageController::class, 'destroyTrip'])->name('mileage.destroy')
+        ->missing(Controller::gone('That trip’s already been removed.'));
 
     // Income linked to clients, jobs and invoices (income design v3): who money in was from, for many at once; the
     // pickers' searches (read only); closing an invoice that won't be paid in full, reopening it, and what replaced a

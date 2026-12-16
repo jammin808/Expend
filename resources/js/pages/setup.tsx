@@ -62,7 +62,7 @@ export default function Setup({ yearChoices, tracked, accounts, settings }: Prop
                     <h2 className="font-semibold">1. Which tax years still need doing?</h2>
                     <div className="flex flex-wrap gap-2">
                         {yearChoices.map((label) => (
-                            <label key={label} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+                            <label key={label} className="flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-sm">
                                 <Checkbox checked={form.data.years.includes(label)} onCheckedChange={() => toggleYear(label)} />
                                 {label}
                             </label>
@@ -87,7 +87,7 @@ export default function Setup({ yearChoices, tracked, accounts, settings }: Prop
                                 }
                             />
                             <select
-                                className="border-input h-9 rounded-md border bg-transparent px-2 text-sm"
+                                className="border-input h-10 rounded-md border bg-transparent px-2 text-sm md:h-9"
                                 value={a.kind}
                                 aria-label="Account type"
                                 onChange={(e) =>
@@ -160,7 +160,7 @@ export default function Setup({ yearChoices, tracked, accounts, settings }: Prop
                                 placeholder="Used to judge overnight stays"
                             />
                         </div>
-                        <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                        <label className="flex min-h-10 items-center gap-2 self-end pb-2 text-sm md:min-h-0">
                             <Checkbox checked={form.data.scottish_taxpayer} onCheckedChange={(v) => form.setData('scottish_taxpayer', !!v)} />
                             I'm a Scottish taxpayer
                         </label>
@@ -176,7 +176,7 @@ export default function Setup({ yearChoices, tracked, accounts, settings }: Prop
                             onChange={(e) => form.setData('vehicle', { ...form.data.vehicle, name: e.target.value })}
                         />
                         <select
-                            className="border-input h-9 rounded-md border bg-transparent px-2 text-sm"
+                            className="border-input h-10 rounded-md border bg-transparent px-2 text-sm md:h-9"
                             value={form.data.vehicle.method}
                             onChange={(e) => form.setData('vehicle', { ...form.data.vehicle, method: e.target.value as 'simplified' | 'actual' })}
                         >

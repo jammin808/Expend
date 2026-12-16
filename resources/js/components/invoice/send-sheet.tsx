@@ -1,14 +1,74 @@
 import { ResponsiveSheet, SheetBody, SheetFooter } from '@/components/calendar-pick/responsive-sheet';
+import { useFlashClaim } from '@/components/toaster';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError, getJson, postJson, problemText } from '@/lib/api';
 import { day, londonToday, money } from '@/lib/format';
+import { hushVisit, withoutLinks } from '@/lib/todo';
 import { cn } from '@/lib/utils';
+import { type SharedData } from '@/types';
 import { type GmailPreview, type InvoiceDetail, type IssuedView } from '@/types/invoices';
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { AlertTriangle, Paperclip } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+type SheetPost = {
+    setBusy: (busy: boolean) => void;
+    setProblem: (words: string | null) => void;
+    /** Done: the sheet closes, and the toaster says what was done. */
+    onDone: () => void;
+    /** The box whose reason is shown first, when what was sent wasn't accepted. */
+    field: string;
+    fallback: string;
+};
+
+/**
+ * A sheet's press that waits for the server's answer, as the confirm sheet does: done closes the sheet (the toaster says
+ * what was done); a refusal (the page's error message after the redirect, or the first reason what was sent wasn't
+ * accepted) stays in the sheet, in its words, and isn't said again as a toast; no answer at all is said in words too.
+ */
+function useSheetPost(open: boolean) {
+    const isOpen = useRef(open);
+    const waiting = useRef(false);
+    const refused = useRef<string | null>(null);
+    useEffect(() => {
+        isOpen.current = open;
+    }, [open]);
+    useFlashClaim((flash) => isOpen.current && !!flash.error && !flash.success && (waiting.current || flash.error === refused.current));
+
+    return (url: string, data: Record<string, string | boolean>, on: SheetPost) => {
+        waiting.current = true;
+        refused.current = null;
+        on.setBusy(true);
+        on.setProblem(null);
+        let answered = false;
+        const hush = hushVisit();
+        router.post(url, data, {
+            preserveScroll: true,
+            onSuccess: (page) => {
+                answered = true;
+                const flash = (page.props as unknown as SharedData).flash;
+                if (flash?.error && !flash.success) {
+                    refused.current = flash.error;
+                    on.setProblem(withoutLinks(flash.error).text);
+                    return;
+                }
+                on.onDone();
+            },
+            onError: (errors) => {
+                answered = true;
+                on.setProblem(errors[on.field] || Object.values(errors)[0] || on.fallback);
+            },
+            onFinish: (visit) => {
+                hush.stop();
+                waiting.current = false;
+                on.setBusy(false);
+                if (!answered && !visit.cancelled && !visit.interrupted) on.setProblem(hush.words());
+            },
+        });
+    };
+}
 
 /**
  * "Send it now": the Gmail draft as it is in Gmail now (From, To, subject, what's attached, its first lines), then Send
@@ -147,15 +207,17 @@ export function EmailSheet({
     reminder: boolean;
     /**
      * What has come in and what's waiting: a reminder says what its email will claim, and warns before it's wrong. The
-     * addresses known for the client, and the client (whether they have an address for invoices).
+     * addresses known for the client, the client (whether they have an address for invoices), and whether sending
+     * email is switched on (off since the sheet opened: the refusal comes with the way to turn it on).
      */
     issued?: Pick<IssuedView, 'paid_minor' | 'outstanding_minor' | 'waiting_pence' | 'currency'> &
-        Partial<Pick<IssuedView, 'addresses' | 'email_client'>>;
+        Partial<Pick<IssuedView, 'addresses' | 'email_client' | 'can_email'>>;
 }) {
     const [to, setTo] = useState('');
     const [keep, setKeep] = useState(true);
     const [problem, setProblem] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const post = useSheetPost(open);
     const known = issued?.addresses ?? [];
     const client = issued?.email_client ?? null;
     // No address on the invoice and none it went to (an invoice, or a reminder for one sent another way): say so, and
@@ -174,16 +236,11 @@ export function EmailSheet({
     const send = () => {
         if (to.trim() === '')
             return setProblem(known.length > 0 && noAddress ? 'Pick an address, or type the one it goes to.' : 'Type the address it goes to.');
-        setBusy(true);
-        router.post(
+        // Refused (sending switched off, a typo in the address, Gmail's draft open): the sheet stays open and says why.
+        post(
             `/invoices/${invoice.id}/send`,
             { to: to.trim(), reminder, save_for_client: offerKeep && keep },
-            {
-                preserveScroll: true,
-                onSuccess: () => onClose(),
-                onError: (errors) => setProblem(errors.to ?? Object.values(errors)[0] ?? 'That didn’t send. Check the address and try again.'),
-                onFinish: () => setBusy(false),
-            },
+            { setBusy, setProblem, onDone: onClose, field: 'to', fallback: 'That didn’t send. Check the address and try again.' },
         );
     };
 
@@ -264,6 +321,12 @@ export function EmailSheet({
                         {problem}
                     </p>
                 )}
+                {/* Refused because sending is switched off (in Settings since the sheet opened): the way to turn it on. */}
+                {problem && issued?.can_email === false && (
+                    <Button variant="outline" className="h-11" asChild>
+                        <Link href="/settings/integrations#sending">Turn on email</Link>
+                    </Button>
+                )}
             </SheetBody>
             <SheetFooter className="flex gap-2">
                 <Button className="h-11 flex-1" disabled={busy} onClick={send}>
@@ -300,6 +363,7 @@ export function SentSelfSheet({
     const [on, setOn] = useState(today);
     const [problem, setProblem] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const post = useSheetPost(open);
 
     useEffect(() => {
         if (!open) return;
@@ -309,16 +373,10 @@ export function SentSelfSheet({
 
     const save = () => {
         if (!on) return setProblem('Pick the day it went.');
-        setBusy(true);
-        router.post(
+        post(
             `/invoices/${invoice.id}/sent-self`,
             { on },
-            {
-                preserveScroll: true,
-                onSuccess: () => onClose(),
-                onError: (errors) => setProblem(errors.on ?? Object.values(errors)[0] ?? 'That wasn’t saved. Try again.'),
-                onFinish: () => setBusy(false),
-            },
+            { setBusy, setProblem, onDone: onClose, field: 'on', fallback: 'That wasn’t saved. Try again.' },
         );
     };
 

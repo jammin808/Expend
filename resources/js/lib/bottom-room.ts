@@ -132,3 +132,28 @@ export function useToastsUp(): boolean {
         () => false,
     );
 }
+
+// How tall the toasts at the bottom of a phone's screen are now (0 when none show there): the page gets as much room
+// again at its end (ToastRoom, under the page), so its last button can be scrolled clear of a toast.
+let toastRoom = 0;
+
+/** For the toaster: the height of the toasts it shows at the bottom of a phone's screen (0 when none). */
+export function setToastRoom(px: number) {
+    if (px === toastRoom) return;
+    toastRoom = px;
+    tell();
+}
+
+/** The room the page wants at its end for the toasts showing now. */
+export function useToastRoom(): number {
+    return useSyncExternalStore(
+        (l) => {
+            listeners.add(l);
+            return () => {
+                listeners.delete(l);
+            };
+        },
+        () => toastRoom,
+        () => 0,
+    );
+}

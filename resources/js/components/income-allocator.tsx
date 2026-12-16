@@ -98,6 +98,9 @@ export function IncomeAllocator({
     onSave: (lines: DecisionLine[], done: string) => void;
 }) {
     const payment = item.amount_pence;
+    // The day the money reached the bank, as the Inbox's chips count it (IncomeTargets): which jobs it can be for, and
+    // whether a job's day shows its year.
+    const paidOn = item.posted_on ?? item.date;
     const [client, setClient] = useState<ClientRef | null>(income.client_id ? { id: income.client_id, name: income.client ?? 'Client' } : null);
     const [owed, setOwed] = useState<Owed | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
@@ -111,7 +114,7 @@ export function IncomeAllocator({
     const firstLook = useRef(true);
 
     // What the client still owes, read again whenever the client changes: their rows join the ones already ticked.
-    // Jobs are those that finished on or before the payment's day, in the year before it (on).
+    // Jobs are those that finished on or before the day it reached the bank, in the year before it (on).
     useEffect(() => {
         if (!client) {
             // No client: only what's ticked (or added by a search) stays.
@@ -121,7 +124,7 @@ export function IncomeAllocator({
         }
         const stop = new AbortController();
         setProblem(null);
-        getJson<Owed>('/lookups/owed', { client: client.id, on: item.date }, stop.signal)
+        getJson<Owed>('/lookups/owed', { client: client.id, on: paidOn }, stop.signal)
             .then((o) => {
                 setOwed(o);
                 setRows((current) => {
@@ -134,7 +137,7 @@ export function IncomeAllocator({
                                 id: j.id,
                                 title: j.title,
                                 // With the year when it isn't the payment's, so last January's job doesn't read like this one's.
-                                sub: `${day(j.ends_on, j.ends_on.slice(0, 4) !== item.date.slice(0, 4))} · nothing billed${j.fee_pence ? ` · fee ${shortMoney(j.fee_pence)}` : ''}`,
+                                sub: `${day(j.ends_on, j.ends_on.slice(0, 4) !== paidOn.slice(0, 4))} · nothing billed${j.fee_pence ? ` · fee ${shortMoney(j.fee_pence)}` : ''}`,
                                 open: j.fee_pence,
                                 currency: 'GBP',
                                 ticked: false,
@@ -385,7 +388,7 @@ export function IncomeAllocator({
                                 value={undefined}
                                 placeholder="Search for a job"
                                 client={client?.id ?? null}
-                                on={item.date}
+                                on={paidOn}
                                 forIncome
                                 onChange={(j) => {
                                     if (j)

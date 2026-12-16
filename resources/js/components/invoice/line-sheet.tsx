@@ -8,6 +8,7 @@ import { money, toPence } from '@/lib/format';
 import { changedSheet, costId, FLAG_WORDS, lineAction, lineAmount, linesAsInput, paymentOf, quantityHundredths, saveDraft } from '@/lib/invoice';
 import { type JobHit } from '@/types';
 import { type ChangedSheet, type InvoiceDetail, type InvoiceLine, type LinePayment, WORK_SOURCES } from '@/types/invoices';
+import { Link } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
 type Step = 'edit' | 'share' | 'same';
@@ -263,7 +264,7 @@ export function LineSheet({
                                     )}
                                     {line.source_job_id && (
                                         <Button variant="outline" className="h-11" asChild>
-                                            <a href={`/jobs/${line.source_job_id}`}>Open the job</a>
+                                            <Link href={`/jobs/${line.source_job_id}`}>Open the job</Link>
                                         </Button>
                                     )}
                                 </div>

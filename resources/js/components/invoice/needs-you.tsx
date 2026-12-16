@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { type DraftChecks, type DraftSheet, type InvoiceDetail } from '@/types/invoices';
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 
@@ -38,7 +38,8 @@ export function NeedsYou({
     const terms = client?.terms ?? null;
     const blocks = draft.checks.blocks;
     const warnings = draft.checks.warnings;
-    const noEmail = draft.gmail && !invoice.bill_to_email && draft.addresses.length === 0;
+    // No address known for them (a deleted Gmail draft's To doesn't count: it may be why that draft was deleted).
+    const noEmail = draft.gmail && !invoice.bill_to_email && !draft.default_to;
     if (!terms && blocks.length === 0 && warnings.length === 0 && invoice.bill_to_name && !noEmail) return null;
 
     const usual = (preset: string) => {
@@ -71,7 +72,7 @@ export function NeedsYou({
                             </Button>
                         ))}
                         <Button variant="ghost" className="h-11 justify-start" asChild>
-                            <a href={`/clients/${client.id}`}>Set it up…</a>
+                            <Link href={`/clients/${client.id}#terms`}>Set it up…</Link>
                         </Button>
                     </div>
                     {problem && (
@@ -98,7 +99,7 @@ export function NeedsYou({
                         )}
                         {b.code === 'your_details' && (
                             <Button variant="outline" className="h-11" asChild>
-                                <a href="/settings/integrations">Add them</a>
+                                <Link href="/settings/integrations">Add them</Link>
                             </Button>
                         )}
                         {b.code === 'locked' && b.line !== null && (
@@ -124,7 +125,7 @@ export function NeedsYou({
                     <Item key={`w${i}`} tone="note" message={w.message}>
                         {w.code === 'mileage_missing' && (
                             <Button variant="outline" className="h-11" asChild>
-                                <a href="/mileage">Add them</a>
+                                <Link href="/mileage">Add them</Link>
                             </Button>
                         )}
                         {w.code === 'client_differs' && (

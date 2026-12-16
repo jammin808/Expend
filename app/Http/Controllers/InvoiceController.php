@@ -734,6 +734,8 @@ class InvoiceController extends Controller
             'second_invoice' => $priorWork !== null ? ['number' => $priorWork] : null,
             'gmail' => InvoiceEmails::canUse(),
             'addresses' => $emails->addresses($invoice),
+            // The To the sheet starts with: a known address only, never a Gmail draft's To on its own (a chip to press).
+            'default_to' => $emails->defaultTo($invoice),
             'threads' => [...$threads->candidates($invoice), ['thread_id' => 'new', 'how' => 'new', 'subject' => 'A new email', 'from' => null, 'at' => null]],
             'route' => $threads->route($invoice),
             'client' => $client ? self::clientSheet($client) : null,
@@ -846,7 +848,7 @@ class InvoiceController extends Controller
             'gmail' => InvoiceEmails::canUse(),
             'can_email' => $cantSend === null,
             'cant_email' => $cantSend,
-            'addresses' => array_slice($emails->addresses($invoice), 0, 5),
+            'addresses' => $emails->addresses($invoice),
             'email_client' => $client ? ['name' => $client->name, 'has_email' => trim((string) $client->billing_email) !== ''] : null,
             'email' => self::emailRow($email),
             'reminder' => self::emailRow($reminder),

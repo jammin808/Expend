@@ -10,6 +10,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\PostTooLargeException;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
 use Illuminate\Http\Request;
 
@@ -43,5 +44,14 @@ return Application::configure(basePath: dirname(__DIR__))
 
             return response()->json(['error' => 'too_big', 'message' => 'Too big to send from your phone (over '
                 .QuickController::megabytes(QuickWorker::maxUploadBytes()).'). Upload it from a computer.'], 413);
+        });
+        // A press from a page (an Inertia visit that changes something) pressed too often in a minute: said in the
+        // page's words (a sheet shows them in itself), not as an error page. Reads and JSON answer 429 as before.
+        $exceptions->render(function (ThrottleRequestsException $e, Request $request) {
+            if (! $request->header('X-Inertia') || $request->isMethodSafe()) {
+                return null;
+            }
+
+            return back(303)->with('error', 'That’s a lot of tries in a minute. Wait a moment, then try again.');
         });
     })->create();

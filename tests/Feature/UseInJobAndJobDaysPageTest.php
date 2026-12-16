@@ -232,6 +232,7 @@ class UseInJobAndJobDaysPageTest extends TestCase
         const { transformSync } = createRequire(path.join(root, 'package.json'))('esbuild');
         const stubs = {
             '@inertiajs/react': `const calls = globalThis.__calls;
+                export const Link = 'Link';
                 export const router = new Proxy({}, { get: (_, method) => (...args) => calls.push({ method, args }) });
                 export function useForm(data) { return { data, errors: {}, processing: false, setData() {}, reset() {},
                     post: (url, options) => calls.push({ method: 'form.post', args: [url, data, options] }) }; }`,

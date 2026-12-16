@@ -320,10 +320,21 @@ final class Importer
         return BankTransaction::withoutGlobalScope('active')->where('import_batch_id', $batch->id)->where('state', $state)->orderBy('id')->get();
     }
 
+    /**
+     * Refused in words when the import isn't where the press expects it (decided already, in another tab or a moment
+     * ago): where it is now, and nothing is changed.
+     */
     private function assertStatus(ImportBatch $batch, string $status): void
     {
         if ($batch->status !== $status) {
-            throw new RuntimeException("This import is {$batch->status}, so that can't be done.");
+            $now = match ($batch->status) {
+                'reverted' => 'has already been undone',
+                'discarded' => 'has already been discarded',
+                'quarantined' => 'is still held for its balance check',
+                'committed' => 'already counts',
+                default => 'has changed since the page loaded',
+            };
+            throw new RuntimeException("This import {$now}, so that can’t be done. Reload the page to see how it stands now.");
         }
     }
 

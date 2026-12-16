@@ -57,7 +57,7 @@ export default function TaxGuide({
                         onChange={(e) => setQ(e.target.value)}
                         placeholder="Filter, e.g. hotel, mileage, pension"
                         aria-label="Filter the guide"
-                        className="border-input bg-background mt-2 h-9 w-full max-w-sm rounded-md border px-3 text-sm"
+                        className="border-input bg-background mt-2 h-10 w-full max-w-sm rounded-md border px-3 text-sm md:h-9"
                     />
                 </div>
 

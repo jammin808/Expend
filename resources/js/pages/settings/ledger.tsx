@@ -56,7 +56,7 @@ export default function LedgerSettings({ settings, calendar, own, class2_years }
                                 <Label>Home postcode</Label>
                                 <Input value={form.data.home_postcode} onChange={(e) => form.setData('home_postcode', e.target.value)} />
                             </div>
-                            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                            <label className="flex min-h-10 items-center gap-2 self-end pb-2 text-sm md:min-h-0">
                                 <Checkbox checked={form.data.scottish_taxpayer} onCheckedChange={(v) => form.setData('scottish_taxpayer', !!v)} />
                                 Scottish taxpayer (turns off the estimate)
                             </label>
@@ -250,7 +250,7 @@ export default function LedgerSettings({ settings, calendar, own, class2_years }
                                 {calendar.events.toLocaleString()} events{calendar.synced ? ` · last synced ${calendar.synced}` : ''}
                             </span>
                             {!!settings.calendar_ics_url && (
-                                <label className="flex items-center gap-2">
+                                <label className="flex min-h-10 items-center gap-2 md:min-h-0">
                                     <Checkbox checked={form.data.clear_calendar} onCheckedChange={(v) => form.setData('clear_calendar', !!v)} />{' '}
                                     Remove the saved feed
                                 </label>

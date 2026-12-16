@@ -545,7 +545,7 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                                         value={profile.originalAmountColumn}
                                         onChange={(v) => remap({ originalAmountColumn: v })}
                                     />
-                                    <label className="flex items-center gap-2 text-sm sm:col-span-3">
+                                    <label className="flex min-h-10 items-center gap-2 text-sm sm:col-span-3 md:min-h-0">
                                         <input
                                             type="checkbox"
                                             checked={profile.invertSign}

@@ -82,7 +82,7 @@ export function openWords(href: string): string {
 /** Why a press got no answer the page could use, in words: never a blank error. */
 export function noAnswerWords(status: number): string {
     if (status === 419 || status === 401) return 'You’ve been signed out, or the page is too old. Reload the page and try again.';
-    if (status === 429) return 'That’s a lot of taps in a minute. Wait a moment, then try again.';
+    if (status === 429) return 'That’s a lot of tries in a minute. Wait a moment, then try again.';
     if (status >= 500) return 'Something went wrong on Expend’s side. Reload the page to see whether it was done.';
     if (status >= 400) return 'That wasn’t accepted. Reload the page and try again.';
     return 'No answer from Expend (no signal?). Reload the page to see whether it was done.';
@@ -95,9 +95,10 @@ export const saysItsOwnProblems = () => quiet > 0;
 /**
  * While a visit says its own problems (a to-do press, a confirm sheet): Inertia's own error screen and the toaster's
  * catch-all "no answer" are held back, and an answer that isn't a page (signed out, a server error) is kept for its
- * words. stop() once the visit has finished; words() says why it got no answer the page could use.
+ * words. stop() once the visit has finished; words() says why it got no answer the page could use: the server's own
+ * words when it sent some, else the caller's own for that status (own), else the general ones.
  */
-export function hushVisit(): { stop: () => void; words: () => string } {
+export function hushVisit(): { stop: () => void; words: (own?: (status: number) => string | null) => string } {
     let status = 0;
     let said: string | null = null;
     let stopped = false;
@@ -122,7 +123,7 @@ export function hushVisit(): { stop: () => void; words: () => string } {
             quiet--;
             off.forEach((s) => s());
         },
-        words: () => said ?? noAnswerWords(status),
+        words: (own) => said ?? own?.(status) ?? noAnswerWords(status),
     };
 }
 

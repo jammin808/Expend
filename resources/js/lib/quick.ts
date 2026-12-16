@@ -80,9 +80,12 @@ export interface SharedItem {
 }
 
 export interface Counts {
+    /** Ready to send (never one being taken back out of Expend: that's withdrawing). */
     waiting: number;
     needs_you: number;
     shared: number;
+    /** Deleted on this phone, its withdraw from Expend not through yet: it goes through on its own, nothing to send. */
+    withdrawing?: number;
     /** Signed out with something waiting to send. */
     signed_out: boolean;
     /** Expend last said you're signed out, whether or not anything waits. */
@@ -456,7 +459,7 @@ export async function readPocket(): Promise<{ pocket: Pocket; fetched_at: number
 
 // ------------------------------------------------------------------ counts
 
-const EMPTY_COUNTS: Counts = { waiting: 0, needs_you: 0, shared: 0, signed_out: false, total: 0 };
+const EMPTY_COUNTS: Counts = { waiting: 0, needs_you: 0, shared: 0, withdrawing: 0, signed_out: false, total: 0 };
 
 /** The waiting and needs-you counts, kept up to date across pages, tabs and the worker. */
 export function useQuickCounts(): Counts {

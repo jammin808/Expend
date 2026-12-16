@@ -183,7 +183,7 @@ class ClientJobScreensTest extends TestCase
             const { transformSync } = createRequire(path.join(root, 'package.json'))('esbuild');
             // Only rateOf is run: whatever the file imports is a stand-in.
             const stub = path.join(dir, 'stub.mjs');
-            fs.writeFileSync(stub, 'export const toast = () => {}, router = {}, Button = "Button", AlertTriangle = "Icon", CheckCircle2 = "Icon", jsx = () => null, jsxs = () => null, Fragment = "Fragment";');
+            fs.writeFileSync(stub, 'export const toast = () => {}, router = {}, Link = "Link", Button = "Button", AlertTriangle = "Icon", CheckCircle2 = "Icon", jsx = () => null, jsxs = () => null, Fragment = "Fragment";');
             const source = fs.readFileSync(path.join(root, 'resources/js/components/job-sheet.tsx'), 'utf8');
             const code = transformSync(source, { loader: 'tsx', format: 'esm', jsx: 'automatic' }).code.replace(/from\s+"([^"]+)"/g, () => `from ${JSON.stringify(pathToFileURL(stub).href)}`);
             fs.writeFileSync(path.join(dir, 'sheet.mjs'), code);

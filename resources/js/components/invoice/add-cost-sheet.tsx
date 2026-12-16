@@ -6,7 +6,7 @@ import { ApiError, getJson, problemText, wasCalledOff } from '@/lib/api';
 import { day, money, toPence } from '@/lib/format';
 import { changedSheet, lineAmount, linesAsInput, quantityHundredths, saveDraft } from '@/lib/invoice';
 import { type ChangedSheet, type InvoiceDetail } from '@/types/invoices';
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
@@ -285,7 +285,7 @@ export function AddCostSheet({
                                     ))}
                                 </ul>
                                 <Button variant="outline" className="h-11" asChild>
-                                    <a href="/mileage">Link trips on the Mileage page</a>
+                                    <Link href="/mileage">Link trips on the Mileage page</Link>
                                 </Button>
                             </section>
                         )}

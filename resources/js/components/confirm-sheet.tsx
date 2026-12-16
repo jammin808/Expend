@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { type SheetEntry } from '@/lib/back-guard';
 import { hushVisit, withoutLinks } from '@/lib/todo';
 import { cn } from '@/lib/utils';
 import { type SharedData } from '@/types';
@@ -38,15 +39,20 @@ export type ConfirmField = {
 type VisitOptions = NonNullable<Parameters<typeof router.visit>[1]>;
 
 /**
- * What the sheet gives a press: the visit's callbacks, to spread into the router call's options, and stillWanted() for
- * a press that waits for something first (log out after sending what's on the phone): false once the sheet was closed
- * (Cancel, the X, Esc, Back), so it stops there and does nothing more.
+ * What the sheet gives a press: the visit's options, to spread into the router call's (its callbacks, and replace: the
+ * answer takes the place of the sheet's entry in the browser's history, see lib/back-guard), stillWanted() for a press
+ * that waits for something first (log out after sending what's on the phone): false once the sheet was closed (Cancel,
+ * the X, Esc, Back), so it stops there and does nothing more; and leave() for a press that leaves the app's pages (a
+ * full page load): the sheet's entry comes off first, so Back from there comes back to the page.
  */
 export type SheetVisit = {
     onSuccess: NonNullable<VisitOptions['onSuccess']>;
     onError: NonNullable<VisitOptions['onError']>;
     onFinish: NonNullable<VisitOptions['onFinish']>;
+    onCancelToken: NonNullable<VisitOptions['onCancelToken']>;
+    replace: boolean;
     stillWanted: () => boolean;
+    leave: () => Promise<void>;
 };
 
 /**
@@ -83,6 +89,22 @@ export function focusTarget(el: Element | null): HTMLElement | null {
     const menu = el.closest<HTMLElement>('[role=menu]');
     return (menu?.id && document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(menu.id)}"]`)) || el;
 }
+
+/**
+ * The sheet's own words for an answer that carried none of the server's (an error page, not the page back with its
+ * message), by its status: null for one these don't cover (said as for any other press).
+ */
+export function sheetWords(status: number): string | null {
+    if (status === 404) return 'That’s no longer there: it may have been removed already. Reload the page to see what’s there now.';
+    if (status === 409) return 'That’s changed since the page loaded. Reload the page and try again.';
+    if (status === 419) return 'This page has been open a long time. Reload it and try again.';
+    if (status === 401 || status === 403) return 'You’ve been signed out. Sign in again, then try again.';
+    if (status >= 500) return 'Something went wrong on Expend’s side. Try again in a minute.';
+    return null;
+}
+
+/** The same page, whatever its #part. */
+const sameAddress = (a: string, b: string) => a.split('#')[0] === b.split('#')[0];
 
 /** Ask before doing it, in the app's sheet. */
 export function askFirst(ask: ConfirmAsk) {
@@ -124,6 +146,10 @@ export function ConfirmHost() {
     const waiting = useRef(false);
     const refused = useRef<string | null>(null);
     const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+    // The sheet's entry in the browser's history while it's open, so the phone's Back closes it (lib/back-guard).
+    const entry = useRef<SheetEntry | null>(null);
+    // The press on its way: the page it was pressed on, and how to stop waiting for its answer.
+    const sending = useRef<{ from: string; cancel: (() => void) | null } | null>(null);
     const id = useId();
 
     useEffect(() => {
@@ -151,6 +177,10 @@ export function ConfirmHost() {
     const close = () => {
         isOpen.current = false;
         setOpen(false);
+        // Back held down went past the page while its press was on its way: that page shows, so the answer isn't waited
+        // for (it would take that page's place). Back to the page itself, or Cancel, leaves the answer to show here.
+        const away = sending.current;
+        if (away && !sameAddress(window.location.href, away.from)) away.cancel?.();
     };
 
     const press = (index: number, send: SendIt) => {
@@ -174,9 +204,18 @@ export function ConfirmHost() {
         const hush = hushVisit();
         const mine = opening.current;
         const stillWanted = () => isOpen.current && opening.current === mine;
-        const say = (words: string) => (isOpen.current ? setProblem(words) : toast(words, 'error'));
+        const trip = { from: window.location.href, cancel: null as (() => void) | null };
+        sending.current = trip;
+        // Refused, or no answer: the sheet stays open with the words, and its history entry is still on for Back (or goes
+        // back on, if it came off).
+        const say = (words: string) => {
+            if (!isOpen.current) return toast(words, 'error');
+            setProblem(words);
+            if (stillWanted()) entry.current?.again();
+        };
         const done = () => {
             hush.stop();
+            if (sending.current === trip) sending.current = null;
             if (opening.current !== mine) return;
             waiting.current = false;
             pressing.current = false;
@@ -184,12 +223,19 @@ export function ConfirmHost() {
         };
         const on: SheetVisit = {
             stillWanted,
+            // The sheet's entry stays on the history while it's sent, so Back still only closes the sheet (the answer
+            // then shows as a toast); the answer takes the entry's place.
+            replace: entry.current?.answerReplaces() ?? false,
+            onCancelToken: (token) => (trip.cancel = () => token.cancel()),
+            leave: () => entry.current?.leave() ?? Promise.resolve(),
             onSuccess: (page) => {
                 answered = true;
+                // Answered: nothing left to stop, wherever the answer went.
+                trip.cancel = null;
                 const flash = (page.props as unknown as SharedData).flash;
                 if (flash?.error && !flash.success) {
                     refused.current = flash.error;
-                    if (isOpen.current) setProblem(withoutLinks(flash.error).text);
+                    if (isOpen.current) say(withoutLinks(flash.error).text);
                     return;
                 }
                 close();
@@ -200,11 +246,11 @@ export function ConfirmHost() {
             },
             onFinish: (visit) => {
                 done();
-                if (!answered && !visit.cancelled && !visit.interrupted) say(hush.words());
+                if (!answered && !visit.cancelled && !visit.interrupted) say(hush.words(sheetWords));
             },
         };
         Promise.resolve()
-            .then(() => send(typed, on))
+            .then(() => (stillWanted() ? send(typed, on) : undefined))
             .then(
                 // A send that stopped because the sheet was closed (Cancel while it waited) ends here; one that's
                 // waiting on the server ends in onFinish.
@@ -241,6 +287,7 @@ export function ConfirmHost() {
             dirty={!!field && value.trim() !== '' && busy === null}
             discardNote="What you put in here is lost."
             closeOnBack
+            backEntry={entry}
             onCloseAutoFocus={giveFocusBack}
         >
             {(field || problem) && (

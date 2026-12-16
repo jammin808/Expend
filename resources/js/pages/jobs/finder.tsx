@@ -115,7 +115,7 @@ export default function JobFinder({
                     </div>
                     <div className="flex gap-2">
                         <select
-                            className="border-input h-9 rounded-md border bg-transparent px-2 text-sm"
+                            className="border-input h-10 rounded-md border bg-transparent px-2 text-sm md:h-9"
                             value={year}
                             onChange={(e) => setYear(e.target.value)}
                             aria-label="Tax year"

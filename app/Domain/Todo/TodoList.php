@@ -176,12 +176,13 @@ final class TodoList
     /**
      * The settings it reads: the Gmail connection, merchants you said no to a rule for, your Making Tax Digital status
      * (penalties), your home postcode and mileage settings, how the nightly audit check, Starling, the calendar and
-     * the forwarding mailbox last went, how prominent each kind of finding is, and whether the nightly cycle is on
-     * (it decides whether reads refused at the AI cap are read again on their own).
+     * the forwarding mailbox last went, how prominent each kind of finding is, whether the nightly cycle is on (it
+     * decides whether reads refused at the AI cap are read again on their own), and whether sending email is switched
+     * on (InvoiceMailer::cantSend: "Email it" or "Turn on email").
      */
     private const WATCHED_SETTINGS = ['google_client_id', 'google_client_secret', 'gmail_refresh_token', 'gmail_last_result', 'rule_offers_declined', 'mtd_volunteer_from', 'mtd_exempt', 'mtd_exempt_from', 'mtd_exempt_never_required',
         'home_postcode', 'mileage_threshold_scope', self::AUDIT_RESULT, 'starling_token', 'starling_last_result', 'calendar_ics_url', 'calendar_synced_at',
-        Health::MAILBOX_RESULT, 'imap_host', DetectorLevels::SETTING, 'intel_receipt_threshold_pence', 'intel_cycle', InvoiceEmails::BLIND_SETTING, 'gmail_scopes'];
+        Health::MAILBOX_RESULT, 'imap_host', DetectorLevels::SETTING, 'intel_receipt_threshold_pence', 'intel_cycle', InvoiceEmails::BLIND_SETTING, 'gmail_scopes', 'mail_method'];
 
     /** This process has written to what the list is made from since it last built it (see watch()). */
     private static bool $changed = false;
@@ -525,6 +526,10 @@ final class TodoList
         $rows = $open->isEmpty() ? collect() : InvoiceEmail::query()->whereIn('invoice_id', $open->pluck('id')->all())->orderBy('id')->get()
             ->groupBy(fn (InvoiceEmail $e) => $e->invoice_id.':'.$e->kind)->map(fn ($g) => $g->last());
         $gmail = $open->isNotEmpty() && InvoiceEmails::canUse();
+        // Sending email from Expend switched off in Settings (InvoiceMailer::cantSend): no button for an email that would
+        // be refused. The item says so, with "Turn on email" (Settings › Integrations, Sending email) instead.
+        $emailOff = $open->isNotEmpty() && InvoiceMailer::cantSend() !== null;
+        $turnOn = fn (string $style = 'ghost') => self::link('Turn on email', '/settings/integrations#sending', $style);
 
         // Past their due date, sent, and not paid in full or closed. An issued invoice that hasn't been sent is never
         // overdue (it's listed to send, below): its client may not have it. Reminders are made only when you press for
@@ -575,13 +580,17 @@ final class TodoList
             } else {
                 // A reminder that went in the last day isn't offered again (the button would only say so).
                 $reminded = $i->reminded_at && $i->reminded_at->gt(now()->subHours(InvoiceMailer::REPEAT_HOURS));
+                $mailed = $i->bill_to_email && ! $reminded && ($rows[$i->id.':reminder'] ?? null)?->status !== 'drafted';
                 $chase = match (true) {
                     $waiting > 0 => null,
                     $gmail => self::reminderAction($i, $rows),
-                    default => $i->bill_to_email && ! $reminded && ($rows[$i->id.':reminder'] ?? null)?->status !== 'drafted' ? self::action('inv_chase', $i->id, 'Send a reminder') : null,
+                    // With no Gmail, Expend emails the reminder itself: not while sending is switched off.
+                    $mailed && $emailOff => $turnOn('default'),
+                    default => $mailed ? self::action('inv_chase', $i->id, 'Send a reminder') : null,
                 };
                 $add('income', 1, 'invoice_overdue:'.$i->id, "Invoice {$i->number} unpaid", $money($i->total_minor).' from '.$client.', '.$due.'.'
-                    .($reminded ? ' Reminder sent '.$i->reminded_at->format('j M Y, H:i').'.' : '').$inbox.self::reminderWords($i, $rows, $gmail),
+                    .($reminded ? ' Reminder sent '.$i->reminded_at->format('j M Y, H:i').'.' : '').$inbox.self::reminderWords($i, $rows, $gmail)
+                    .($waiting <= 0 && ! $gmail && $mailed && $emailOff ? ' Sending email from Expend is switched off, so a reminder can’t go from here.' : ''),
                     $waiting > 0 ? '/inbox' : '/invoices/'.$i->id, array_values(array_filter([$chase])), $extra);
             }
         }
@@ -856,11 +865,20 @@ final class TodoList
             $after = ($paid > 0 ? ' · '.$money($paid).' already received' : '')
                 .($elsewhere > 0 ? ' · '.Money::format($elsewhere).' came in for this job in another currency: if that paid it, mark this not relevant' : '');
             $to = $money($i->total_minor).' to '.($i->bill_to_name ?: 'the client');
-            $mailer = $i->bill_to_email && $email !== 'drafted' && $email !== 'pending' ? self::action('inv_send', $i->id, 'Email it') : null;
             // "I sent it myself" here means today; another day is picked on the invoice ("When did it go?").
             $pick = self::link('Pick a date', '/invoices/'.$i->id.'#sent');
-            // No address on it (an issued invoice can't be changed): its page opens "Email it from Expend" to pick one.
-            $askAddress = self::link('Email it…', '/invoices/'.$i->id.'#email', 'default');
+            // Email it from Expend: the button, or with no address on it (an issued invoice can't be changed) its page's
+            // "Email it from Expend" to pick one. With sending switched off, "Turn on email" instead, and the item says so.
+            $off = false;
+            $fromExpend = function (string $label, string $style) use ($i, $emailOff, $turnOn, &$off): array {
+                if ($emailOff) {
+                    $off = true;
+
+                    return $turnOn($style);
+                }
+
+                return $i->bill_to_email ? self::action('inv_send', $i->id, $label, $style) : self::link('Email it…', '/invoices/'.$i->id.'#email', 'default');
+            };
             [$detail, $actions] = match (true) {
                 $blind && $email !== null => ['Expend can’t see Gmail: did '.$i->number.' go? '.$to.$after,
                     [self::action('inv_sent_self', $i->id, 'Yes, I sent it'), $pick, self::link('Reconnect Gmail', '/settings/integrations#gmail')]],
@@ -875,20 +893,24 @@ final class TodoList
                 // address on it, the invoice's page asks for one: "Email it…").
                 $email === 'deleted' => [$to.': the Gmail draft was deleted without being sent'.$after,
                     array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Put it back in Gmail') : null,
-                        $gmail ? null : ($mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend') : ($i->bill_to_email ? null : $askAddress)),
+                        $gmail ? null : $fromExpend('Email it from Expend', 'default'),
                         self::action('inv_sent_self', $i->id, 'I sent it another way', 'ghost'), $pick]))],
                 $email === 'failed' => [$to.': it isn’t in your Gmail drafts yet ('.InvoiceEmails::reason((string) ($row->error ?: 'Gmail didn’t answer')).')'.$after,
-                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Try again') : null,
-                        $mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend', 'ghost') : ($i->bill_to_email ? null : $askAddress)]))],
+                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Try again') : null, $fromExpend('Email it from Expend', 'ghost')]))],
+                // With Gmail, Put it in Gmail is the way; Email it from Expend is offered too while sending is on (as
+                // Telegram does, nothing here asks you to turn it on: Gmail works).
                 $gmail && $email === null && $row === null => [$to.': issued but not in Gmail'.($i->bill_to_email ? ' yet' : ': who should get it?').$after,
-                    array_values(array_filter([self::action('inv_to_gmail', $i->id, 'Put it in Gmail'), $mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend', 'ghost') : null]))],
+                    array_values(array_filter([self::action('inv_to_gmail', $i->id, 'Put it in Gmail'), $i->bill_to_email && ! $emailOff ? $fromExpend('Email it from Expend', 'ghost') : null]))],
                 // No address on it: the invoice's page opens "Email it from Expend", where the address is typed or
                 // picked, and can be kept as the client's. Worded by whether the client has an address (then it's only
                 // the invoice that hasn't).
-                default => $i->bill_to_email ? [$to.' at '.$i->bill_to_email.$after, $mailer !== null ? [$mailer] : []]
+                default => $i->bill_to_email ? [$to.' at '.$i->bill_to_email.$after, [$fromExpend('Email it', 'default')]]
                     : [$to.(($theirs = InvoiceMailer::clientEmail($i)) !== null ? ': no email address on the invoice (theirs is '.$theirs.')' : ': no email address for them yet').$after,
-                        [$askAddress]],
+                        [$fromExpend('Email it', 'default')]],
             };
+            if ($off) {
+                $detail .= ' · sending email from Expend is switched off';
+            }
             $add('invoice', 2, 'unsent:'.$i->id, "Send invoice {$i->number}", $detail, '/invoices/'.$i->id, $actions,
                 ['amount' => $i->total_minor - $paid, 'currency' => $i->currency ?: 'GBP']);
         }

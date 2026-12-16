@@ -242,7 +242,7 @@ export default function Connections({ nodes, edges, attention, range, jobs, clie
                             </Button>
                         ) : (
                             <select
-                                className="border-input h-9 rounded-md border bg-transparent px-2 text-sm"
+                                className="border-input h-10 rounded-md border bg-transparent px-2 text-sm md:h-9"
                                 value={range.year ?? ''}
                                 onChange={(e) => go({ year: e.target.value || null })}
                                 aria-label="Period"
@@ -255,7 +255,7 @@ export default function Connections({ nodes, edges, attention, range, jobs, clie
                                 ))}
                             </select>
                         )}
-                        <label className="flex items-center gap-1.5 text-sm">
+                        <label className="flex min-h-10 items-center gap-1.5 text-sm md:min-h-0">
                             <input type="checkbox" className="size-4" checked={range.all} onChange={(e) => go({ all: e.target.checked })} />
                             All calendar entries
                         </label>
@@ -291,7 +291,7 @@ export default function Connections({ nodes, edges, attention, range, jobs, clie
                                         setHighlight(highlight === a.code ? null : a.code);
                                     }}
                                     className={cn(
-                                        'rounded-full border px-2.5 py-1 text-xs',
+                                        'rounded-full border px-2.5 py-1 text-xs max-md:min-h-10',
                                         highlight === a.code ? 'border-amber-600 bg-amber-600 text-white' : 'bg-background hover:bg-muted',
                                     )}
                                 >

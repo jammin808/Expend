@@ -56,10 +56,14 @@ async function logOut(focusBack: HTMLElement | null): Promise<void> {
             await leave(false, on);
         },
     };
-    // Finished on the Add expense screen (a full page load, as the + button opens it).
+    // Finished on the Add expense screen (a full page load, as the + button opens it): the sheet's entry in the history
+    // comes off first, so Back from there comes back to this page.
     const finish = {
         label: unfinished === 1 ? 'Finish it first' : `Finish the ${unfinished} first`,
-        send: () => window.location.assign('/quick'),
+        send: async (_: string, on: SheetVisit) => {
+            await on.leave();
+            window.location.assign('/quick');
+        },
     };
     const choices = [
         ...(ready > 0 ? [send] : []),

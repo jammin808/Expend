@@ -126,13 +126,24 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   (`InvoiceMailer`, the mail route as before), [Download the PDF] and [I sent it myself]. With no address on the
   invoice, its sheet says so ("There's no email address for Acme Events on this invoice yet.") and offers the addresses
   the client's invoices went to before as chips (the issued view's `addresses`: the client's billing email, then those,
-  at most 5); while the client has no billing email, a ticked "Keep it as Acme Events's address for invoices" sends
+  then the To of the client's emails Expend put in Gmail, a draft deleted unsent included, `InvoiceEmails::draftedAddresses`;
+  each once, at most 5, `InvoiceEmails::ADDRESS_CHIPS`). A deleted draft's address is only ever a chip to tap: the issue sheet's To starts
+  on a known address only (`default_to`, `InvoiceEmails::defaultTo`), so with none it starts empty and the main button
+  is "Issue and put in Gmail drafts (add the address there)", and the invoice page still asks where they want invoices; a new Gmail
+  draft with no To given goes to the invoice's, the client's or a sent invoice's address, never to it on its own; while the client has no billing email, a ticked "Keep it as Acme Events's address for invoices" sends
   `save_for_client`, and once it has gone from Expend (`InvoiceMailer::sentTo`: not after a refusal or an answer that
   sent nothing) the address it went to becomes the client's billing email (resolving merges; never over one it has;
   audited `client.updated`, as the client form saves it; `InvoiceMailer::keepAddress`).
   `/invoices/{id}#email` opens the sheet. While sending email is switched off in Settings (`can_email` false,
   `InvoiceMailer::cantSend`), neither the sheet nor Send a reminder by email is offered: the page says why, with
-  [Turn on email] (`/settings/integrations#sending`). A reminder by email for an invoice with no address (one marked
+  [Turn on email] (`/settings/integrations#sending`). The to-do list and Telegram never offer an email from Expend that
+  would be refused either: while sending is off, an unsent invoice's Email it (and an overdue one's Send a reminder,
+  without Gmail) becomes [Turn on email], and the item says why (the unsent one: "· sending email from Expend is
+  switched off"; the overdue one: "Sending email from Expend is switched off, so a reminder can't go from here.";
+  Telegram: "Sending email from Expend is switched off: turn it on to email it from here.", `InvoiceNudges::EMAIL_OFF`).
+  With Gmail connected, an unsent invoice not in Gmail yet offers [Put it in Gmail] only while sending is off, and says
+  nothing about it (as Telegram). A refused send keeps
+  its sheet open with the server's words (sending switched off meanwhile: with [Turn on email] under them) (the email sheet and "When did it go?", like every other sheet). A reminder by email for an invoice with no address (one marked
   sent another way) gets the same line and chips. The to-do item for such an invoice reads "£650.00 to Acme Events: no
   email address for them yet" (or, when the client has a billing email, "…: no email address on the invoice (theirs is
   accounts@…)") with [Email it…] to `/invoices/{id}#email`; so does one whose Gmail draft was deleted or couldn't be
@@ -170,13 +181,14 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
      weekly while it stays a draft.
   2. "INV-0042 (Arena load-in) is issued but not sent.": day 1 and day 3 after issuing, then weekly until it's sent or
      voided, worded by where its email is, with [Send it] only when safe (above), [Open in Gmail] and [I sent it
-     myself]; or [Email it] with no Gmail, and with no address on it ("…: there's no email address for them yet.", or
+     myself]; or [Email it] with no Gmail ([Turn on email] while sending email from Expend is switched off), and with
+     no address on it ("…: there's no email address for them yet.", or
      "…: there's no email address on it. Tap Email it… to pick theirs." when the client has one) a link [Email it…] to
      `/invoices/{id}#email`.
   3. "The Gmail draft for INV-0042 was deleted without being sent", once.
   4. Overdue: at 3, 14 and 30 days overdue, then weekly (`invoices.overdue_nudged_at`), with its number, the bill-to name
-     and the amount; [Make a reminder] (or [Send it] when your reminder is in your drafts as Expend made it), [They've
-     paid] and [Not yet]. No reminder button while a payment that may be for it waits in the Inbox, or while the
+     and the amount; [Make a reminder] (or [Send it] when your reminder is in your drafts as Expend made it; without
+     Gmail [Send a reminder], or [Turn on email] while sending is switched off), [They've paid] and [Not yet]. No reminder button while a payment that may be for it waits in the Inbox, or while the
      invoice's own Gmail draft is open. Overdue counts only once an invoice was sent (`ChaseLadder::daysOverdue`).
   5. "Expend can't see your Gmail", once.
   6. A reminder Expend took out of your drafts, and one you edited that it left there, once each.

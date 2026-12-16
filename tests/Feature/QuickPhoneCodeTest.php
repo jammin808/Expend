@@ -487,6 +487,36 @@ class QuickPhoneCodeTest extends TestCase
         $this->assertSame('withdraw_pending', $out['offlineState'], 'no signal: the withdraw waits and goes by itself');
     }
 
+    public function test_an_entry_being_taken_back_is_counted_apart_and_never_offered_to_send(): void
+    {
+        $out = $this->node(<<<'JS'
+            const base = { created_at: 1, saved_at: 1, attempts: 0, tries: 1, next_at: 0, fields: { paid_with: 'cash' }, payload_sha: 'p', photo: null, summary: { amount_minor: 1250, currency: 'GBP', what: 'Parking', date: '2026-11-25' } };
+            await Q.put({ ...base, client_key: 'w', state: 'waiting', tries: 0 });
+            await Q.put({ ...base, client_key: 'back', state: 'withdraw_pending' });
+            await Q.put({ ...base, client_key: 'going', state: 'sending', sending_kind: 'withdraw', sending_at: Date.now() });
+            await Q.put({ ...base, client_key: 'n', state: 'needs_you' });
+            const both = await Q.counts();
+            await Q.remove('w');
+            await Q.remove('n');
+            const onlyBack = await Q.counts();
+            out({ both, onlyBack });
+            JS);
+
+        // Undo on an entry Expend may have: it's on its way out, not waiting to send, so the pill, the + button's dot
+        // and the log out sheet ("Send them first") leave it out.
+        $this->assertSame(['waiting' => 1, 'needs_you' => 1, 'shared' => 0, 'withdrawing' => 2, 'signed_out' => false, 'signed_out_now' => false, 'total' => 2], $out['both']);
+        $this->assertSame(['waiting' => 0, 'needs_you' => 0, 'shared' => 0, 'withdrawing' => 2, 'signed_out' => false, 'signed_out_now' => false, 'total' => 0], $out['onlyBack']);
+        // Every user of the counts reads waiting, needs_you and shared: none adds withdrawing in.
+        $menu = (string) file_get_contents(resource_path('js/components/user-menu-content.tsx'));
+        $this->assertStringContainsString('const ready = c.waiting;', $menu);
+        $this->assertStringContainsString('withdrawing: 0', (string) file_get_contents(resource_path('js/lib/quick.ts')));
+        foreach (['components/quick/quick-pill.tsx', 'components/quick-add-button.tsx', 'components/user-menu-content.tsx', 'pages/quick/index.tsx'] as $path) {
+            $this->assertStringNotContainsString('.withdrawing', (string) file_get_contents(resource_path("js/{$path}")), $path);
+        }
+        // The page's 30-second check sends a waiting withdraw too.
+        $this->assertStringContainsString('if (c.waiting > 0 || c.withdrawing > 0) go(false);', (string) file_get_contents(public_path('quick-store.js')));
+    }
+
     public function test_signed_out_old_tokens_no_signal_and_a_killed_app(): void
     {
         $out = $this->node(<<<'JS'
@@ -518,7 +548,7 @@ class QuickPhoneCodeTest extends TestCase
             JS);
 
         $this->assertTrue($out['out1']['signedOut']);
-        $this->assertSame(['waiting' => 1, 'needs_you' => 0, 'shared' => 0, 'signed_out' => true, 'signed_out_now' => true, 'total' => 1], $out['c1']);
+        $this->assertSame(['waiting' => 1, 'needs_you' => 0, 'shared' => 0, 'withdrawing' => 0, 'signed_out' => true, 'signed_out_now' => true, 'total' => 1], $out['c1']);
         $this->assertTrue($out['out2']['offline']);
         $this->assertSame(['waiting', 1, 0, true], $out['a2']);
         $this->assertSame(['GET /quick/token ', 'POST /quick/entries fresh0', 'GET /quick/token ', 'POST /quick/entries fresh1'], $out['calls3']);
