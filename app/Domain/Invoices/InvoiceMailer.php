@@ -3,10 +3,12 @@
 namespace App\Domain\Invoices;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Income\IncomeClient;
 use App\Domain\Mail\OutgoingMail;
 use App\Domain\Telegram\Telegram;
 use App\Mail\InvoiceEmail;
 use App\Models\AuditEvent;
+use App\Models\Client;
 use App\Models\Invoice;
 use App\Models\InvoiceEmail as EmailRow;
 use App\Models\Setting;
@@ -42,6 +44,9 @@ final class InvoiceMailer
      */
     public const REPEAT_HOURS = 24;
 
+    /** The address the last send() queued an email to, or null when it sent nothing (held, refused or done elsewhere). */
+    private ?string $sentTo = null;
+
     /**
      * @param  bool  $once  a one-tap button: do nothing if it's already been done (emailed, reminded since the button
      *                      was offered, or paid) or something has come in, so pressing it twice, or pressing an old
@@ -52,6 +57,7 @@ final class InvoiceMailer
      */
     public function send(Invoice $invoice, ?string $to = null, bool $reminder = false, bool $once = false, ?CarbonInterface $offeredAt = null): string
     {
+        $this->sentTo = null;
         if ($invoice->status !== 'issued' && ! ($reminder === false && $invoice->status === 'paid')) {
             throw new InvalidArgumentException('Only issued invoices can be emailed.');
         }
@@ -61,8 +67,9 @@ final class InvoiceMailer
             return $seen;
         }
         $stray = null;
+        $went = null;
 
-        $message = DB::transaction(function () use ($invoice, $to, $reminder, $once, $offeredAt, $kind, &$stray) {
+        $message = DB::transaction(function () use ($invoice, $to, $reminder, $once, $offeredAt, $kind, &$stray, &$went) {
             // Locked, so two presses handled at once can't both send.
             $fresh = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
@@ -117,8 +124,8 @@ final class InvoiceMailer
             if (! $fresh->pdf_path) {
                 throw new InvalidArgumentException('The invoice PDF is missing.');
             }
-            if (OutgoingMail::method() === 'off') {
-                throw new InvalidArgumentException('Sending email is switched off in Settings › Integrations.');
+            if (($off = self::cantSend()) !== null) {
+                throw new InvalidArgumentException($off);
             }
 
             // What to put back if the email fails to send. Each email's mark is a different second, so a failure
@@ -150,9 +157,11 @@ final class InvoiceMailer
             ]);
             Mail::to($to)->queue($mail);
             $invoice->setRawAttributes($fresh->getAttributes(), true);
+            $went = $to;
 
             return ($reminder ? 'Reminder for ' : 'Invoice ').$fresh->number.' is on its way to '.$to.'.';
         });
+        $this->sentTo = $went;
         if ($stray !== null) {
             // Gmail may have made an earlier try's draft without saying so: it isn't left there to be sent too.
             $note = app(InvoiceEmails::class)->clearStray($invoice, $stray);
@@ -160,6 +169,67 @@ final class InvoiceMailer
         }
 
         return $message;
+    }
+
+    /**
+     * Where the last send() emailed the invoice or reminder, or null when it sent nothing: an answer that isn't a send
+     * (it went from Gmail, a one-tap press already done, a refusal) leaves this null.
+     */
+    public function sentTo(): ?string
+    {
+        return $this->sentTo;
+    }
+
+    /**
+     * Why Expend can't email anything just now (sending is switched off in Settings), or null when it can: the test
+     * send() makes before it sends, so the invoice's page doesn't offer an email that would be refused.
+     */
+    public static function cantSend(): ?string
+    {
+        return OutgoingMail::method() === 'off' ? 'Sending email is switched off in Settings › Integrations.' : null;
+    }
+
+    /**
+     * The invoice's client's address for invoices (a merged client's, the client it went into), or null when they have
+     * none: an invoice with no address on it is worded by whether its client has one ("no email address on the
+     * invoice" rather than "for them yet").
+     */
+    public static function clientEmail(Invoice $invoice): ?string
+    {
+        $id = IncomeClient::ofInvoice($invoice);
+        $email = $id === null ? null : trim((string) Client::query()->whereKey($id)->value('billing_email'));
+
+        return $email === null || $email === '' ? null : $email;
+    }
+
+    /**
+     * After an email from Expend went ("Keep it as Acme Events’s address for invoices"): the address it went to kept
+     * as the client's address for invoices, when the invoice's client (a merged one's, the client it went into) has
+     * none yet. An address the client has is never changed. Audited as their details are (client.updated), with the
+     * audit log's head locked first, then the client.
+     *
+     * @return string|null the client's name when the address was kept
+     */
+    public static function keepAddress(Invoice $invoice, string $address): ?string
+    {
+        $id = IncomeClient::ofInvoice($invoice);
+        $address = trim($address);
+        if ($id === null || mb_strlen($address) > 200 || ! filter_var($address, FILTER_VALIDATE_EMAIL)) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($id, $address) {
+            AuditLog::lockHead();
+            $client = Client::query()->lockForUpdate()->find($id);
+            if ($client === null || $client->merged_into_id !== null || trim((string) $client->billing_email) !== '') {
+                return null;
+            }
+            $before = $client->only(['billing_email']);
+            $client->forceFill(['billing_email' => $address])->save();
+            AuditLog::record('client.updated', $client, $before, $client->only(['billing_email']));
+
+            return $client->name;
+        });
     }
 
     /**

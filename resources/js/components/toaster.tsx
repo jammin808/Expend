@@ -1,3 +1,4 @@
+import { useToastsUp } from '@/lib/bottom-room';
 import {
     isButton,
     isHere,
@@ -11,6 +12,7 @@ import {
     todoUrl,
     withoutLinks,
 } from '@/lib/todo';
+import { cn } from '@/lib/utils';
 import { type Flash, type FollowUpButton, type SharedData } from '@/types';
 import { router, usePage } from '@inertiajs/react';
 import { CheckCircle2, X, XCircle } from 'lucide-react';
@@ -171,6 +173,7 @@ function fromFlash(flash: Flash) {
 
 export function Toaster() {
     const { flash } = usePage<SharedData>().props;
+    const up = useToastsUp();
     const [toasts, setToasts] = useState<Toast[]>([]);
     const showing = useRef<Toast[]>([]);
     const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
@@ -245,9 +248,17 @@ export function Toaster() {
     }, [flash]);
 
     return (
-        // Above the round + button and a page's sticky bottom bar on a phone, so neither is covered while it shows.
+        // On a phone, just above whatever is held along the bottom (the round + button, a page's sticky bar, a sheet's
+        // footer: lib/bottom-room), so a toast never covers them and they never cover it. While a plain dialog is open
+        // (centred, its buttons anywhere), at the top of the screen instead.
         <div
-            className="pointer-events-none fixed inset-x-0 bottom-[calc(5.5rem_+_env(safe-area-inset-bottom))] z-[100] flex flex-col items-center gap-2 px-4 md:bottom-4"
+            data-toaster
+            className={cn(
+                'pointer-events-none fixed inset-x-0 z-[100] flex flex-col items-center gap-2 px-4 md:top-auto md:bottom-4',
+                up
+                    ? 'top-[calc(env(safe-area-inset-top)_+_0.5rem)]'
+                    : 'bottom-[calc(max(var(--bottom-room,0px),env(safe-area-inset-bottom))_+_0.5rem)] transition-[bottom] duration-150',
+            )}
             aria-live="polite"
         >
             {toasts.map((t) => (
@@ -263,15 +274,15 @@ export function Toaster() {
                 >
                     <div className="flex items-start gap-3 py-1 pr-1 pl-4">
                         {t.tone === 'success' ? (
-                            <CheckCircle2 className="mt-3 size-4 shrink-0 text-emerald-600" aria-hidden />
+                            <CheckCircle2 className="mt-3.5 size-4 shrink-0 text-emerald-600" aria-hidden />
                         ) : (
-                            <XCircle className="mt-3 size-4 shrink-0 text-rose-600" aria-hidden />
+                            <XCircle className="mt-3.5 size-4 shrink-0 text-rose-600" aria-hidden />
                         )}
-                        <p className="min-w-0 flex-1 py-2.5 break-words">{t.text}</p>
+                        <p className="min-w-0 flex-1 py-3 break-words">{t.text}</p>
                         <button
                             type="button"
                             aria-label="Dismiss"
-                            className="hover:bg-muted flex size-10 shrink-0 items-center justify-center rounded-full"
+                            className="hover:bg-muted focus-visible:ring-ring flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:outline-none"
                             onClick={() => remove(t.id)}
                         >
                             <X className="text-muted-foreground size-4" />

@@ -1,3 +1,4 @@
+import { useBottomBar, usePlusHidden } from '@/lib/bottom-room';
 import { useQuickCounts } from '@/lib/quick';
 import { usePage } from '@inertiajs/react';
 import { Plus } from 'lucide-react';
@@ -5,15 +6,19 @@ import { Plus } from 'lucide-react';
 /**
  * The round + at the bottom right of every page on a phone: Add expense. A plain link (a full page load), so it opens
  * the cached screen with no signal, which an Inertia visit can't. It carries the number of entries still on the phone,
- * and isn't shown on the Add expense screen itself.
+ * and isn't shown on the Add expense screen itself, nor while a bar that needs its corner is up (the calendar's
+ * picked days). A toast sits above it (it's one of the things held along the bottom).
  */
 export function QuickAddButton() {
     const url = usePage().url;
     const counts = useQuickCounts();
-    if (url === '/quick' || url.startsWith('/quick?') || url.startsWith('/quick/')) return null;
+    const hidden = usePlusHidden();
+    const bar = useBottomBar<HTMLAnchorElement>();
+    if (hidden || url === '/quick' || url.startsWith('/quick?') || url.startsWith('/quick/')) return null;
     const waiting = counts.waiting + counts.shared + counts.needs_you;
     return (
         <a
+            ref={bar}
             href="/quick"
             aria-label={waiting > 0 ? `Add expense (${waiting} waiting to send)` : 'Add expense'}
             className="bg-primary text-primary-foreground fixed z-40 flex size-14 items-center justify-center rounded-full shadow-lg md:hidden"

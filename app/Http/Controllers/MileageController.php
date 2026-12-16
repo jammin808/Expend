@@ -112,7 +112,10 @@ class MileageController extends Controller
 
     public function destroyTrip(Request $request, MileageTrip $trip): RedirectResponse
     {
-        $this->guardLocked($trip->tax_year);
+        // Refused in words (the "Remove this trip?" sheet shows them), not an error page.
+        if ($this->isLocked($trip->tax_year)) {
+            return back()->with('error', "Tax year {$trip->tax_year} is locked, so its trips can’t be removed. Unlock it first.");
+        }
         AuditLog::record('mileage.deleted', $trip, $trip->toArray(), null, $request->string('reason')->toString() ?: null);
         $trip->delete();
 

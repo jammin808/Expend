@@ -197,6 +197,7 @@ export function ItemDrawer({
 
     return (
         <Sheet open={!!target} onOpenChange={(open) => !open && onClose()}>
+            {/* A tap on a toast (its Undo, Dismiss) is the toast's: the drawer stays open (SheetContent). */}
             <SheetContent className="w-full overflow-y-auto p-4 sm:max-w-xl sm:p-6">
                 {!item || !decision ? (
                     <SheetHeader>

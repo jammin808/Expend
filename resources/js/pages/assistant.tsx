@@ -1,6 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
+import { useBottomBar } from '@/lib/bottom-room';
 import { cn } from '@/lib/utils';
 import { Head, Link } from '@inertiajs/react';
 import { AlertTriangle, Info, Loader2, Send, Sparkles } from 'lucide-react';
@@ -71,6 +72,7 @@ export default function AssistantPage({ history, aiReady, usage }: { history: Tu
     const [question, setQuestion] = useState('');
     const [busy, setBusy] = useState(false);
     const end = useRef<HTMLDivElement>(null);
+    const askBar = useBottomBar<HTMLFormElement>();
 
     // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call
     // anything an effect returns as its cleanup, crashing the page on the way out.
@@ -185,8 +187,11 @@ export default function AssistantPage({ history, aiReady, usage }: { history: Tu
                     <div ref={end} />
                 </div>
 
+                {/* Clear of the round + button on a phone (its corner is kept free), and a toast shows above it. */}
                 <form
-                    className="bg-background sticky bottom-2 flex items-end gap-2 rounded-2xl border p-2 shadow-sm"
+                    ref={askBar}
+                    data-bottom-bar
+                    className="bg-background sticky bottom-2 flex items-end gap-2 rounded-2xl border p-2 shadow-sm max-md:mr-[72px]"
                     onSubmit={(e) => {
                         e.preventDefault();
                         ask(question);
@@ -206,7 +211,7 @@ export default function AssistantPage({ history, aiReady, usage }: { history: Tu
                         rows={1}
                         disabled={!aiReady}
                     />
-                    <Button size="icon" disabled={busy || !question.trim() || !aiReady} aria-label="Send">
+                    <Button size="icon" className="size-11" disabled={busy || !question.trim() || !aiReady} aria-label="Send">
                         {busy ? <Loader2 className="animate-spin" /> : <Send />}
                     </Button>
                 </form>

@@ -35,7 +35,7 @@ final class IncomeTargets
     /** @var array<int, ?string> client names */
     private array $names = [];
 
-    /** @var array<int, \Illuminate\Database\Eloquent\Collection<int, WorkJob>> each client's finished jobs with nothing billed */
+    /** @var array<string, \Illuminate\Database\Eloquent\Collection<int, WorkJob>> each client's finished jobs with nothing billed, by "{client}|{day}" */
     private array $owed = [];
 
     private function __construct(private InvoiceMatcher $matcher, private PayerAliases $aliases) {}
@@ -103,7 +103,10 @@ final class IncomeTargets
         }
 
         if ($job = $this->owedJob($sole, $tx)) {
-            $chips[] = self::chip('job', $job->title.' · '.$job->ends_on->format('j M').' · nothing billed', 'Save '.$job->title,
+            // With the year when it isn't the payment's ("Festival stage · 19 Jan 2025"), so a job from last January
+            // doesn't read like one after a January payment.
+            $ended = $job->ends_on->format($job->ends_on->year === $tx->posted_on->year ? 'j M' : 'j M Y');
+            $chips[] = self::chip('job', $job->title.' · '.$ended.' · nothing billed', 'Save '.$job->title,
                 [Lines::income($tx->amount_pence, null, $job->id)]);
         }
         if ($name = $this->name($sole)) {
@@ -150,12 +153,15 @@ final class IncomeTargets
         return array_slice($chips, 0, self::MAX);
     }
 
-    /** The finished job of this client with nothing billed that ended last on or before the payment. */
+    /**
+     * The finished job of this client with nothing billed that ended last on or before the payment, in the year before
+     * it (JobBilling::OWED_DAYS). Read once per client and day.
+     */
     private function owedJob(int $client, BankTransaction $tx): ?WorkJob
     {
-        $this->owed[$client] ??= JobBilling::owed($client);
+        $day = $tx->posted_on->format('Y-m-d');
 
-        return $this->owed[$client]->first(fn (WorkJob $j) => $j->ends_on !== null && $j->ends_on->lte($tx->posted_on));
+        return ($this->owed[$client.'|'.$day] ??= JobBilling::owed($client, 1, $day))->first();
     }
 
     /** An issued invoice of this client overpaid by exactly this much. */

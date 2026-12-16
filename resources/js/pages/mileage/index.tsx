@@ -1,3 +1,4 @@
+import { askFirst } from '@/components/confirm-sheet';
 import { NativeSelect } from '@/components/native-select';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -366,7 +367,13 @@ export default function Mileage({
                                         variant="ghost"
                                         aria-label="Remove trip"
                                         onClick={() =>
-                                            window.confirm('Remove this trip?') && router.delete(`/mileage/${t.id}`, { preserveScroll: true })
+                                            askFirst({
+                                                title: 'Remove this trip?',
+                                                description: `${t.from_place} → ${t.to_place}, ${day(t.trip_on)}: ${money(t.claim_pence)} comes off your mileage.`,
+                                                confirm: 'Remove trip',
+                                                destructive: true,
+                                                send: (_, on) => router.delete(`/mileage/${t.id}`, { preserveScroll: true, ...on }),
+                                            })
                                         }
                                     >
                                         <Trash2 />

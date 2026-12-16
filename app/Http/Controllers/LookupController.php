@@ -32,13 +32,15 @@ class LookupController extends Controller
     /**
      * Jobs matching what you typed (title, venue, PO number, or the paying or end client's name), not limited by date.
      * For income (for=income) with a client, that client's finished jobs with nothing billed come first ("Still owed
-     * by Acme Events"); the rest are nearest the payment's date (on) first, cancelled jobs last and marked.
+     * by Acme Events": those that ended on or before the payment's date (on), in the year before it; with no date, in
+     * the year before today); the rest are nearest the payment's date first, cancelled jobs last and marked.
      */
     public function jobs(Request $request): JsonResponse
     {
         $f = $request->validate(['q' => 'nullable|string|max:100', 'client' => 'nullable|integer', 'for' => 'nullable|in:income,cost', 'on' => 'nullable|date']);
         $q = trim((string) ($f['q'] ?? ''));
         $on = isset($f['on']) ? CarbonImmutable::parse($f['on'])->format('Y-m-d') : null;
+        $year = $on !== null ? CarbonImmutable::parse($on)->year : today()->year;
         $client = isset($f['client']) ? ClientIds::resolve((int) $f['client']) : null;
 
         $base = WorkJob::query()->with(['client:id,name,merged_into_id', 'endClient:id,name'])
@@ -61,7 +63,7 @@ class LookupController extends Controller
 
         $owed = collect();
         if (($f['for'] ?? null) === 'income' && $client !== null) {
-            $owed = JobBilling::owed($client, 10)->load(['client:id,name,merged_into_id', 'endClient:id,name']);
+            $owed = JobBilling::owed($client, 10, $on)->load(['client:id,name,merged_into_id', 'endClient:id,name']);
             if ($q !== '') {
                 $needle = mb_strtolower($q);
                 $owed = $owed->filter(fn (WorkJob $j) => str_contains(mb_strtolower($j->title.' '.$j->location.' '.$j->po_number), $needle))->values();
@@ -78,13 +80,17 @@ class LookupController extends Controller
 
     /**
      * What a client still owes you: their open invoices (number, job, what's still to come), issued invoices with no
-     * client whose "Bill to" is their name, and their finished jobs with nothing billed.
+     * client whose "Bill to" is their name, and their finished jobs with nothing billed. With the payment's date (on),
+     * only jobs that ended on or before it, in the year before it; with none, those in the year before today. Open
+     * invoices are open whatever their date.
      */
     public function owed(Request $request): JsonResponse
     {
-        $f = $request->validate(['client' => 'required|integer|exists:clients,id'], [
+        $f = $request->validate(['client' => 'required|integer|exists:clients,id', 'on' => 'nullable|date'], [
             'client.required' => 'Pick the client first.', 'client.exists' => 'That client no longer exists: pick another.',
         ]);
+        $on = isset($f['on']) ? CarbonImmutable::parse($f['on'])->format('Y-m-d') : null;
+        $year = $on !== null ? CarbonImmutable::parse($on)->year : today()->year;
         $id = (int) ClientIds::resolve((int) $f['client']);
         $client = Client::query()->findOrFail($id);
         $ids = ClientIds::withMerged($id);
@@ -103,8 +109,10 @@ class LookupController extends Controller
         return response()->json([
             'client' => ['id' => $client->id, 'name' => $client->name],
             'invoices' => self::open($named->concat($byName)->unique('id')->values()),
-            'jobs' => JobBilling::owed($id)->map(fn (WorkJob $j) => ['id' => $j->id, 'title' => $j->title, 'starts_on' => $j->starts_on->format('Y-m-d'),
-                'ends_on' => $j->ends_on->format('Y-m-d'), 'fee_pence' => $j->fee_pence, 'label' => $j->title.' · '.$j->ends_on->format('j M').' · nothing billed'])->values(),
+            // The year with the day when it isn't the payment's (or, with no payment, this year).
+            'jobs' => JobBilling::owed($id, 20, $on)->map(fn (WorkJob $j) => ['id' => $j->id, 'title' => $j->title, 'starts_on' => $j->starts_on->format('Y-m-d'),
+                'ends_on' => $j->ends_on->format('Y-m-d'), 'fee_pence' => $j->fee_pence,
+                'label' => $j->title.' · '.$j->ends_on->format($j->ends_on->year === $year ? 'j M' : 'j M Y').' · nothing billed'])->values(),
             'label' => 'Still owed by '.$client->name,
         ]);
     }

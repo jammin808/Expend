@@ -124,6 +124,20 @@ class ReviewFixesMileageTest extends TestCase
         $this->assertSame('2024-06-10', $trip->fresh()->trip_on->format('Y-m-d'));
     }
 
+    /** A trip in a locked year isn't removed, and the refusal is in words (shown in the "Remove this trip?" sheet). */
+    public function test_a_trip_in_a_locked_year_cannot_be_removed_and_says_why(): void
+    {
+        $trip = MileageTrip::query()->create([
+            'vehicle_id' => $this->car->id, 'trip_on' => '2024-06-10', 'tax_year' => '2024-25', 'from_place' => 'Home', 'to_place' => 'Manchester', 'miles' => '400.0',
+        ]);
+        TaxYear::track('2024-25', 'filed')->update(['locked_at' => now()]);
+
+        $this->from('/mileage?year=2024-25')->delete("/mileage/{$trip->id}")->assertRedirect('/mileage?year=2024-25')
+            ->assertSessionHas('error', 'Tax year 2024-25 is locked, so its trips can’t be removed. Unlock it first.');
+        $this->assertNotNull($trip->fresh());
+        $this->assertFalse(AuditEvent::query()->where('action', 'mileage.deleted')->exists());
+    }
+
     /** R8: only jobs whose last day has been worked are offered, so no trips are dated in the future. */
     public function test_jobs_still_to_come_or_under_way_are_not_offered(): void
     {

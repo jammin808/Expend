@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { getJson, problemText, wasCalledOff } from '@/lib/api';
+import { useBottomBar } from '@/lib/bottom-room';
 import { day, money, toPence } from '@/lib/format';
 import { feeCategoryId, linesProblem, shortMoney, turnoverId } from '@/lib/income';
 import { cn } from '@/lib/utils';
@@ -100,6 +101,7 @@ export function IncomeAllocator({
     const [client, setClient] = useState<ClientRef | null>(income.client_id ? { id: income.client_id, name: income.client ?? 'Client' } : null);
     const [owed, setOwed] = useState<Owed | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
+    const footer = useBottomBar<HTMLDivElement>();
     const [rows, setRows] = useState<Row[]>(() => ownRows(item, tick ?? null));
     const [chip, setChip] = useState<IncomeTarget | null>(null);
     const [rest, setRest] = useState<string>('client');
@@ -109,6 +111,7 @@ export function IncomeAllocator({
     const firstLook = useRef(true);
 
     // What the client still owes, read again whenever the client changes: their rows join the ones already ticked.
+    // Jobs are those that finished on or before the payment's day, in the year before it (on).
     useEffect(() => {
         if (!client) {
             // No client: only what's ticked (or added by a search) stays.
@@ -118,7 +121,7 @@ export function IncomeAllocator({
         }
         const stop = new AbortController();
         setProblem(null);
-        getJson<Owed>('/lookups/owed', { client: client.id }, stop.signal)
+        getJson<Owed>('/lookups/owed', { client: client.id, on: item.date }, stop.signal)
             .then((o) => {
                 setOwed(o);
                 setRows((current) => {
@@ -130,7 +133,8 @@ export function IncomeAllocator({
                                 type: 'job',
                                 id: j.id,
                                 title: j.title,
-                                sub: `${day(j.ends_on, false)} · nothing billed${j.fee_pence ? ` · fee ${shortMoney(j.fee_pence)}` : ''}`,
+                                // With the year when it isn't the payment's, so last January's job doesn't read like this one's.
+                                sub: `${day(j.ends_on, j.ends_on.slice(0, 4) !== item.date.slice(0, 4))} · nothing billed${j.fee_pence ? ` · fee ${shortMoney(j.fee_pence)}` : ''}`,
                                 open: j.fee_pence,
                                 currency: 'GBP',
                                 ticked: false,
@@ -409,8 +413,13 @@ export function IncomeAllocator({
                 )}
             </div>
 
-            {/* The footer stays in reach while the rows scroll, and says what pressing it will save. */}
-            <div className="bg-background sticky bottom-0 space-y-2 rounded-b-xl border-t p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            {/* The footer stays in reach while the rows scroll, and says what pressing it will save. A toast shows above it.
+                It rests on the drawer's bottom edge, over the drawer's own padding (p-4, sm:p-6), so no row shows under it. */}
+            <div
+                ref={footer}
+                data-bottom-bar
+                className="bg-background sticky -bottom-4 space-y-2 rounded-b-xl border-t p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-bottom-6"
+            >
                 {chip ? (
                     <Button
                         className="h-auto min-h-11 w-full py-2 whitespace-normal"

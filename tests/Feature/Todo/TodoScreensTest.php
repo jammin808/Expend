@@ -156,9 +156,13 @@ class TodoScreensTest extends TestCase
 
         $item = $this->item('unsent:'.$invoice->id);
         $this->assertStringContainsString('the Gmail draft was deleted without being sent', $item['detail']);
-        $link = collect($item['actions'])->firstWhere('code', 'link');
-        $this->assertSame(['code' => 'link', 'id' => '', 'label' => 'Pick a date', 'style' => 'ghost', 'href' => "/invoices/{$invoice->id}#sent", 'fp' => null], $link);
-        $this->assertSame('I sent it another way', collect($item['actions'])->firstWhere('code', 'inv_sent_self')['label']);
+        // No address on it and no Gmail: "Email it…" opens the invoice's email sheet to pick or type one.
+        $links = collect($item['actions'])->where('code', 'link')->values()->all();
+        $this->assertSame([
+            ['code' => 'link', 'id' => '', 'label' => 'Email it…', 'style' => 'default', 'href' => "/invoices/{$invoice->id}#email", 'fp' => null],
+            ['code' => 'link', 'id' => '', 'label' => 'Pick a date', 'style' => 'ghost', 'href' => "/invoices/{$invoice->id}#sent", 'fp' => null],
+        ], $links);
+        $this->assertSame(['Email it…', 'I sent it another way', 'Pick a date'], array_column($item['actions'], 'label'));
         $this->assertNotNull($this->item('job_done:'.WorkJob::query()->where('title', 'Arena load-out')->value('id')));
     }
 

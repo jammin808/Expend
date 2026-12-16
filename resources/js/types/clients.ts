@@ -257,7 +257,10 @@ export interface ClientShowProps {
     };
     owed: {
         invoices: InvoiceRow[];
+        /** Finished jobs in the last year with nothing billed (older ones are only counted, in older_jobs). */
         jobs: ClientJobRow[];
+        /** Finished jobs with nothing billed that ended before `before` (a year ago): how many. */
+        older_jobs: { count: number; before: string } | null;
         drafts: { id: number; work_job_id: number | null; total_minor: number; currency: string }[];
         costs_to_charge: StillToCharge;
         to_claim: { count: number; pence: number };

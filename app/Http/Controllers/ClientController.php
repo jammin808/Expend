@@ -182,8 +182,10 @@ class ClientController extends Controller
         // Jobs: as the paying client, and as the end client.
         $paying = WorkJob::query()->with(['client', 'endClient'])->whereIn('client_id', $ids)->orderByDesc('starts_on')->orderByDesc('id')->get();
         $endFor = WorkJob::query()->with(['client', 'endClient'])->whereIn('end_client_id', $ids)->orderByDesc('starts_on')->orderByDesc('id')->get();
-        // Jobs finished and not billed yet, read once (with their clients) for the stages and the owed card.
+        // Jobs finished in the last year and not billed yet, read once (with their clients) for the stages and the owed
+        // card; older ones are only counted ("3 older jobs … have nothing billed or paid").
         $owedJobs = JobBilling::owed($id)->load(['client', 'endClient']);
+        $older = JobBilling::olderOwed($id);
         $stages = JobStage::of($paying->take(self::JOBS_SHOWN)->concat($endFor->take(self::JOBS_SHOWN))->concat($owedJobs),
             null, InvoiceDraftSync::changeCounts($drafts->pluck('id')->all()));
         $jobRow = fn (WorkJob $j) => ['id' => $j->id, 'title' => $j->title, 'starts_on' => $j->starts_on->format('Y-m-d'), 'ends_on' => $j->ends_on->format('Y-m-d'),
@@ -217,6 +219,7 @@ class ClientController extends Controller
             'owed' => [
                 'invoices' => $open,
                 'jobs' => $owedJobs->map($jobRow)->values(),
+                'older_jobs' => $older['count'] > 0 ? $older : null,
                 'drafts' => $drafts->map(fn (Invoice $i) => ['id' => $i->id, 'work_job_id' => $i->work_job_id, 'total_minor' => $i->total_minor, 'currency' => $i->currency])->values(),
                 'costs_to_charge' => $figures['still_to_charge'],
                 'to_claim' => ['count' => $costs->where('status', 'to_claim')->count(), 'pence' => (int) $costs->where('status', 'to_claim')->where('currency', 'GBP')->sum('amount_minor')],

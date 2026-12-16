@@ -1003,8 +1003,11 @@ else is withdrawn on the server (`POST /quick/entries/{key}/withdraw`), even if 
 
 **Signed out.** Tick **Remember me** when you sign in on the phone (inside the iPhone home-screen app). If the phone
 is signed out anyway, entries still save on the phone and the screen says **Sign in to send**; signing in sends them at
-once. Logging out asks whether to send, delete or keep anything still waiting, then clears the phone's copy of the
-screen and its lists of jobs and accounts.
+once. Logging out with anything still waiting asks in one sheet: send the ones that are ready now, keep them for next
+time or delete them from this phone (each then logs out), or Cancel to stay logged in (Cancel while it's sending stops
+it logging out). One that needs finishing first (a shared photo, one that needs you) can't be sent from there: the
+sheet says so and offers **Finish it first** (the Add expense screen); one that couldn't be sent (no signal) is said in
+the sheet, which stays open. Logging out then clears the phone's copy of the screen and its lists of jobs and accounts.
 
 **Locked and filed years.** The phone refuses a date in a locked year and warns for a filed one. On the server a cash or
 personal-card entry in a locked year is kept, not added ("Kept, not added: 2025-26 is locked"), with its photo; that
@@ -1108,10 +1111,26 @@ first); client-only income is done once the client is set. The domain code is in
 Invoices,Jobs}`; the pages are `resources/js/pages/{clients,jobs,invoices}` and `todo.tsx`. Every screen is built for a
 360px phone first (16px margins, no sideways scrolling, one main button in a sticky bar, tap targets of at least 40px
 and 44px for main buttons; a button that names a client or a payer wraps onto a second line rather than being cut
-off), and bottom sheets replace the browser's prompts and confirms on the client, job, invoice, to-do, Inbox and year
-pages (the item drawer's "Remove this expense" asks with a second tap on the button itself; the job finder,
-opportunities, mileage, imports, documents and some settings pages still use the browser's). No answer at all (no
-signal at a venue) is said in words on every page, whatever was pressed, and the sheet stays open with what you typed.
+off), and no page uses the browser's own prompts and confirms: bottom sheets ask on the client, job, invoice, to-do,
+Inbox and year pages (the item drawer's "Remove this expense" asks with a second tap on the button itself), and every
+other "are you sure?" (Not a job on the job finder, I said no and Not work on an opportunity, undoing a rule, Starling's
+Import from a date, undoing, restoring, accepting or discarding an import, removing a trip, deleting a document, and
+log out with expenses still on the phone: send them now, keep them for next time or delete them, or stay logged in)
+is one shared sheet (`components/confirm-sheet.tsx`, `askFirst`) with any note, reason or date in a box checked
+before it's sent. It sends what the pop-up sent, waits for the answer, closes when it's done and stays open with the
+server's words when it's refused or there's no answer. No answer at all (no signal at a venue) is said in words on
+every page, whatever was pressed, and the sheet stays open with what you typed. A note or reason is never cut off
+as you type or paste it: the box counts down near its limit and says when it's too long. The phone's Back closes
+that sheet (asking first when something's typed) rather than leaving the page (`lib/back-guard.ts`, imported first by
+`app.tsx` so it hears Back before Inertia does; on a page that was itself opened by a full load, such as the first
+in a tab or one reached from the Add expense screen, Back still leaves it, as the browser goes to another document), and focus goes back to the button that asked (for Log out, the
+menu's button, as its menu has gone). On a phone a toast sits just above whatever is held along the bottom of the screen (the round + button,
+a page's sticky bar, a sheet's footer: `lib/bottom-room.ts`), so neither covers the other; while a plain dialog is
+open (centred, such as Add work or Add as a new job), toasts show at the top of the screen instead. Tapping a toast's
+Dismiss or Undo leaves an open sheet, drawer or dialog as it is, with what's typed in it; Dismiss is 44px square and
+a toast's other buttons 40px tall. The round + button keeps clear of the sticky bars
+(each leaves it the bottom-right corner) and hides while days are picked on the calendar's pick bar, which needs the
+whole width for its buttons.
 A read that a page makes while it shows (the to-do list's second load, a picker's search) never writes the session, so
 a press made meanwhile keeps its message, its Undo and what to do next (`LeaveSessionOnReads`).
 
@@ -1162,8 +1181,11 @@ with a fee or costs still owes: the nightly sweep keeps its suggestions, and the
   (`POST clients/{id}/unmerge`, `client.unmerged`). **New client** checks the name first: "You already have Acme
   Events." [Use Acme Events] [It's a different client] (`POST clients`, which answers JSON `{id, name, existing}` and
   takes `different`).
-- **A client's page** (`/clients/{id}`), in sections: **Owed** (open invoices with their state, jobs not invoiced yet
-  with their stage, costs to charge, costs to claim on their form), **Jobs** ("They pay" and "They're the end client";
+- **A client's page** (`/clients/{id}`), in sections: **Owed** (open invoices with their state, whatever their date;
+  jobs not invoiced yet with their stage, for jobs that finished in the last year (`JobBilling::OWED_DAYS`, 365 days);
+  older ones with nothing billed or paid only counted (a job with a draft is listed with its draft instead), "5 older
+  jobs, finished before 16 Dec 2025, have nothing billed or paid." [See them] (`/jobs?client={id}&show=not_invoiced`,
+  `JobBilling::olderOwed`); costs to charge, costs to claim on their form), **Jobs** ("They pay" and "They're the end client";
   the latest five, then all at `/jobs?client={id}`), **Money** by tax year (`Clients\ClientFigures`: made from them,
   spent for them, fees taken off, mileage, profit, charged back on invoices, still to charge, invoiced, outstanding
   and closed short; confirmed records only, counted when paid, with the cash-basis note before 2024-25), **Costs**
@@ -1222,8 +1244,12 @@ sending, reminders and the Telegram messages are in docs/mail-and-calendar.md, "
 
 **Income on bank lines (income design v3).** Money in is for a client, a job, an invoice, or several jobs and invoices.
 In the Inbox and every drawer, money in asks "What is this payment for?" (`IncomeAllocator`): the client (from the
-payment's lines, else who the payer usually pays for), what they still owe as rows to tick (`GET lookups/owed`; a job
-or invoice found by search, `lookups/jobs` and `lookups/invoices`), and a footer that saves only when it adds up. When
+payment's lines, else who the payer usually pays for), what they still owe as rows to tick (`GET lookups/owed` with
+the payment's day as `on`: open invoices whatever their date, and jobs that finished by that day and within the year
+before it, `JobBilling::owed`, billed jobs left out in the query so any number of later ones never hide one; the
+"nothing billed" chip in the Inbox uses the same window from the payment's posted day, and a job from another year
+than the payment's shows its year, "Festival stage · 19 Jan 2025"; a job or invoice found by search, `lookups/jobs` and
+`lookups/invoices`), and a footer that saves only when it adds up. When
 the ticked invoices come to more than the payment, either a fee or commission was taken off (recorded as a deduction)
 or they paid less; anything left over goes to the client with no job, or onto an invoice as overpaid. Nothing is
 ticked or accepted for you: suggestions show as chips with what they'd do ("INV-0042 · £450") and a "Why?" panel.

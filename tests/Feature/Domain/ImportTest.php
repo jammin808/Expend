@@ -7,6 +7,7 @@ use App\Domain\Import\Importer;
 use App\Domain\Import\ProfileDetector;
 use App\Models\Account;
 use App\Models\BankTransaction;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -115,5 +116,24 @@ class ImportTest extends TestCase
 
         $this->assertSame(0, BankTransaction::count());
         $this->assertSame('reverted', $batch->fresh()->status);
+    }
+
+    /** The answers count right: one transaction is "it", several are "they". */
+    public function test_undo_and_restore_say_one_transaction_or_several(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $account = Account::create(['name' => 'Starling Business', 'kind' => 'bank', 'provider' => 'starling']);
+        $several = $this->import($account, 'starling.csv');
+        $one = $this->import($account, 'starling_overlap.csv');
+        $this->assertSame([7, 1], [$several->imported_count, $one->imported_count]);
+
+        $this->from('/imports')->post("/imports/{$one->id}/revert", ['reason' => 'Wrong file'])
+            ->assertSessionHas('success', 'Undone: the 1 transaction from starling_overlap.csv no longer counts. It\'s kept, and the import can be restored.');
+        $this->from('/imports')->post("/imports/{$one->id}/restore", ['reason' => 'Right file'])
+            ->assertSessionHas('success', 'Restored 1 transaction, with your decision on it.');
+        $this->from('/imports')->post("/imports/{$several->id}/revert", ['reason' => 'Wrong file'])
+            ->assertSessionHas('success', 'Undone: the 7 transactions from starling.csv no longer count. They\'re kept, and the import can be restored.');
+        $this->from('/imports')->post("/imports/{$several->id}/restore", ['reason' => 'Right file'])
+            ->assertSessionHas('success', 'Restored 7 transactions, with your decisions on them.');
     }
 }

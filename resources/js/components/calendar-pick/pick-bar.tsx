@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { useBottomBar } from '@/lib/bottom-room';
 import { covers, daysBetween, fillDates, MAX_SPAN, plural, span, summary, type PickEntry } from '@/lib/day-pick';
 import { cn } from '@/lib/utils';
 import { Plus } from 'lucide-react';
@@ -29,7 +30,8 @@ export function relatedEntries(entries: MonthEntry[], included: PickEntry[], dat
 /**
  * The bar along the bottom while you pick: how many days and entries, a few words for which days, chips for what
  * needs a look (a gap to fill, days already on a job, days in a locked year, the rest of a job in your calendar),
- * and the buttons. Clear can be undone until your next tap.
+ * and the buttons. Clear can be undone until your next tap. Along the bottom of a page, with days picked it has the
+ * screen's width to itself (the round + button hides), and a toast shows above it.
  */
 export function PickBar({
     pick,
@@ -61,6 +63,10 @@ export function PickBar({
     const { offer } = pick;
     const dates = own ? pick.dates.filter((d) => !own.has(d)) : pick.dates;
     const n = dates.length;
+    // Along the bottom of the page it's one of the things a toast sits above (in a sheet, the sheet's footer says so).
+    // With days picked its buttons need the whole width, so the round + button hides; with only a line left (Cleared…
+    // Undo) the + comes back and the line keeps clear of its corner.
+    const bar = useBottomBar<HTMLDivElement>(!inSheet && n > 0);
     if (n === 0 && !pick.undo && !pick.notice && !inSheet) return null;
 
     // Days already on another job, by job.
@@ -83,6 +89,7 @@ export function PickBar({
 
     return (
         <div
+            ref={inSheet ? undefined : bar}
             role="region"
             aria-label="Picked days"
             data-pick-bar={inSheet ? 'sheet' : 'page'}
@@ -90,6 +97,7 @@ export function PickBar({
                 'space-y-2',
                 !inSheet &&
                     'bg-background/95 supports-[backdrop-filter]:bg-background/85 sticky bottom-0 z-20 -mx-4 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_12px_rgba(0,0,0,0.06)] backdrop-blur md:-mx-6 md:px-6',
+                !inSheet && n === 0 && 'max-md:pr-[88px]',
             )}
         >
             <div aria-live="polite" className="space-y-1">

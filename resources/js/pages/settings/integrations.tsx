@@ -1,3 +1,4 @@
+import { askFirst } from '@/components/confirm-sheet';
 import HeadingSmall from '@/components/heading-small';
 import { NativeSelect } from '@/components/native-select';
 import { toast } from '@/components/toaster';
@@ -8,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
 import SettingsLayout from '@/layouts/settings/layout';
+import { londonToday } from '@/lib/format';
 import { Head, router, useForm } from '@inertiajs/react';
 
 interface Props {
@@ -145,6 +147,17 @@ function FormErrors({ errors }: { errors: Record<string, string> }) {
 
 /** For buttons that aren't a form: show the first thing refused as a message. */
 const failed = (errors: Record<string, string>) => toast(Object.values(errors)[0] ?? 'That didn’t work. Try again.', 'error');
+
+/** Yesterday in the UK (YYYY-MM-DD): the last day Starling can import, as the server counts it. */
+const yesterday = () => {
+    const d = new Date(`${londonToday()}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+};
+
+/** The day to import from, as the server takes it: after 1 January 2015 and before today. */
+const importFromProblem = (from: string) =>
+    from <= '2015-01-01' ? 'Pick a day after 1 January 2015.' : from > yesterday() ? 'Pick a day before today.' : null;
 
 export default function Integrations({ ai, business, email, telegram, gmail, mail: out, starling }: Props) {
     const starlingForm = useForm({ token: '' });
@@ -333,13 +346,13 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                     >
                         <HeadingSmall
                             title="Sending email"
-                            description="Used for password reset links and test emails. The app doesn't send anything else."
+                            description="Used for invoices and reminders you email from Expend, password reset links and test emails."
                         />
                         <div className="space-y-2 text-sm">
                             {[
                                 ['server', 'From this web server', 'No setup. Some providers put these in spam.'],
                                 ['smtp', 'From your mailbox (recommended)', 'Sent and signed by your email provider, so it arrives reliably.'],
-                                ['off', 'Off', 'Nothing is sent, so password reset won’t work.'],
+                                ['off', 'Off', 'Nothing is sent: invoices can’t be emailed from here and password reset won’t work.'],
                             ].map(([value, label, hint]) => (
                                 <label key={value} className="flex items-start gap-2">
                                     <input
@@ -459,10 +472,23 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                     </Button>
                                     <Button
                                         variant="outline"
-                                        onClick={() => {
-                                            const from = window.prompt('Import from which date? (YYYY-MM-DD, for catching up on earlier months)', '');
-                                            if (from) router.post('/settings/starling/sync', { from }, { preserveScroll: true, onError: failed });
-                                        }}
+                                        onClick={() =>
+                                            askFirst({
+                                                title: 'Import from a date',
+                                                description:
+                                                    'For catching up on earlier months: each linked account imports from that day to yesterday.',
+                                                field: {
+                                                    kind: 'date',
+                                                    label: 'Import from',
+                                                    required: true,
+                                                    min: '2015-01-02',
+                                                    max: yesterday(),
+                                                    check: importFromProblem,
+                                                },
+                                                confirm: 'Import',
+                                                send: (from, on) => router.post('/settings/starling/sync', { from }, { preserveScroll: true, ...on }),
+                                            })
+                                        }
                                     >
                                         Import from a date…
                                     </Button>

@@ -1,4 +1,6 @@
 import '../css/app.css';
+// First, so Back with a sheet open is heard before Inertia hears it.
+import './lib/back-guard';
 
 import { createInertiaApp } from '@inertiajs/react';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';

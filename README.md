@@ -171,9 +171,9 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   from Gmail (still there? unchanged?) and re-checked. AI suggestions on payments are checked against the payment and
   the job's dates. Each finding shows its result with a Re-check button; everything is re-checked nightly and the
   Gmail searches re-run weekly.
-- **Sending email** (password reset and test emails only): from the web server with no setup, or from your own
-  mailbox (recommended, more reliable), set in Settings › Integrations with a test button. Locked out with no email?
-  `php artisan ledger:reset-link` on the server prints a one-time reset link.
+- **Sending email** (invoices and reminders you email from Expend, password reset and test emails): from the web
+  server with no setup, or from your own mailbox (recommended, more reliable), set in Settings › Integrations with a
+  test button. Locked out with no email? `php artisan ledger:reset-link` on the server prints a one-time reset link.
 - **Spreadsheet export** of any year (return figures, every transaction with its client and invoice, mileage), for
   filing or records.
 - **Security**: one account only (registration closes after you sign up), two-factor sign-in with

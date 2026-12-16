@@ -17,6 +17,7 @@ import { StatusPill } from '@/components/status-pill';
 import { TermsEditor } from '@/components/terms-editor';
 import { Button } from '@/components/ui/button';
 import AppLayout from '@/layouts/app-layout';
+import { useBottomBar } from '@/lib/bottom-room';
 import { day, kindLabels, money, paidIn, paidWith, rateText } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { type Item, type Lookups } from '@/types';
@@ -170,6 +171,7 @@ export default function JobShow({
 }: Props) {
     const link = (data: Record<string, string | number>) => router.post(`/jobs/${job.id}/links`, data, { preserveScroll: true });
     const [editing, setEditing] = useState(false);
+    const nextStep = useBottomBar<HTMLDivElement>();
     const [drawer, setDrawer] = useState<{ source: 'bank' | 'manual'; id: number } | null>(null);
     const [tick, setTick] = useState<AllocatorTick | null>(null);
     const [cost, setCost] = useState<CostRow | null>(null);
@@ -608,8 +610,13 @@ export default function JobShow({
                 )}
 
                 {main && (
-                    // The next step, in reach: clear of the round Add expense button on a phone.
-                    <div className="bg-background/95 supports-[backdrop-filter]:bg-background/85 sticky bottom-0 z-20 -mx-4 flex items-center gap-3 border-t py-3 pr-[88px] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-4 backdrop-blur md:-mx-6 md:px-6">
+                    // The next step, in reach: clear of the round Add expense button on a phone (its corner is kept
+                    // free), and a toast shows above it.
+                    <div
+                        ref={nextStep}
+                        data-bottom-bar
+                        className="bg-background/95 supports-[backdrop-filter]:bg-background/85 sticky bottom-0 z-20 -mx-4 flex items-center gap-3 border-t py-3 pr-[88px] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-4 backdrop-blur md:-mx-6 md:px-6"
+                    >
                         <p className="min-w-0 flex-1 text-sm">
                             <span className="block font-medium break-words">{job.title}</span>
                             {stage && <span className="text-muted-foreground">{stage.chip}</span>}

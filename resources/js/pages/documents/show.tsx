@@ -1,4 +1,5 @@
 import { CheckBadge, type Check } from '@/components/check-badge';
+import { askFirst } from '@/components/confirm-sheet';
 import { DocLine, InvoicedTick, type DocRow } from '@/components/doc-line';
 import { Money } from '@/components/money';
 import { NativeSelect } from '@/components/native-select';
@@ -111,7 +112,8 @@ export default function DocumentShow({ document: d, jobs, kinds, aiReady }: Prop
                 <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                         <h1 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight break-words">
-                            {d.subject ?? d.name}
+                            {/* A long file name with no spaces wraps anywhere, rather than widening the page. */}
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{d.subject ?? d.name}</span>
                             {d.invoiced && <InvoicedTick invoiced={d.invoiced} />}
                         </h1>
                         <p className="text-muted-foreground text-sm">
@@ -147,7 +149,18 @@ export default function DocumentShow({ document: d, jobs, kinds, aiReady }: Prop
                             variant="ghost"
                             size="icon"
                             aria-label="Delete"
-                            onClick={() => window.confirm('Delete this document (and its attachments)?') && router.delete(`/documents/${d.id}`)}
+                            onClick={() =>
+                                askFirst({
+                                    title: 'Delete this document?',
+                                    description:
+                                        d.children.length > 0
+                                            ? `“${d.subject ?? d.name}” and its ${d.children.length === 1 ? 'attachment' : `${d.children.length} attachments`} are deleted. This can’t be undone.`
+                                            : `“${d.subject ?? d.name}” is deleted. This can’t be undone.`,
+                                    confirm: 'Delete',
+                                    destructive: true,
+                                    send: (_, on) => router.delete(`/documents/${d.id}`, { ...on }),
+                                })
+                            }
                         >
                             <Trash2 />
                         </Button>

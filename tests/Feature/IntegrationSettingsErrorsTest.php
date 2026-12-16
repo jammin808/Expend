@@ -202,13 +202,16 @@ class IntegrationSettingsErrorsTest extends TestCase
         // "Save and check now" goes through the same form as Save, so what's refused shows under it too.
         $this->assertSame([], $this->calls($source, "router.put('/settings/integrations/email'"));
 
-        // The Starling buttons aren't forms: a refusal (a date that isn't one, say) is shown as a message.
+        // The Starling buttons aren't forms: a refusal is shown as a message. Import from a date asks for the date in
+        // the app's confirm sheet (askFirst), which says a refusal in the sheet: the call takes the sheet's callbacks.
         $starling = collect([...$this->calls($source, 'router.post('), ...$this->calls($source, 'router.patch(')])
             ->filter(fn ($call) => str_contains($call, "'/settings/starling"));
         $this->assertCount(3, $starling, 'Import now, Import from a date and the account each Starling account goes into');
         foreach ($starling as $call) {
-            $this->assertStringContainsString('onError', $call, $call);
+            $this->assertMatchesRegularExpression(str_contains($call, '{ from }') ? '/\.\.\.on \}\)$/' : '/onError/', $call, $call);
         }
+        $this->assertStringContainsString("askFirst({ title: 'Import from a date',", preg_replace('/\s+/', ' ', $source));
+        $this->assertStringContainsString("kind: 'date', label: 'Import from', required: true, min: '2015-01-02', max: yesterday(), check: importFromProblem", preg_replace('/\s+/', ' ', $source));
     }
 
     public function test_reason_prompts_on_the_year_and_import_pages_show_what_was_refused(): void
@@ -227,7 +230,10 @@ class IntegrationSettingsErrorsTest extends TestCase
         $imports = (string) file_get_contents(resource_path('js/pages/imports/index.tsx'));
         $asks = $this->calls($imports, 'router.post(`/imports/${b.id}/${action}`');
         $this->assertCount(1, $asks);
-        $this->assertStringContainsString('onError', $asks[0]);
+        // Asked in the app's confirm sheet: its callbacks (...on) show a refusal in the sheet, the reason checked first.
+        $this->assertStringContainsString('{ reason }, { preserveScroll: true, ...on })', $asks[0]);
+        $this->assertStringContainsString("label: 'Why? (kept in the audit log)', required: true, maxLength: 250, check: reasonProblem", preg_replace('/\s+/', ' ', $imports));
+        $this->assertStringNotContainsString('window.prompt', $imports);
         // A file that can't be read (not a CSV, or too big) says so rather than going quiet.
         $upload = collect($this->calls($imports, 'router.post('))->filter(fn ($c) => str_contains($c, 'forceFormData'));
         $this->assertCount(1, $upload);

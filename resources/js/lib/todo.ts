@@ -88,24 +88,20 @@ export function noAnswerWords(status: number): string {
     return 'No answer from Expend (no signal?). Reload the page to see whether it was done.';
 }
 
-// How many posts are saying their own "no answer" words now (postQuietly): the toaster's catch-all stays quiet for them.
+// How many visits are saying their own "no answer" words now (hushVisit): the toaster's catch-all stays quiet for them.
 let quiet = 0;
 export const saysItsOwnProblems = () => quiet > 0;
 
 /**
- * A post that always ends in words: on success the page comes back with the server's own message (the toaster shows
- * it, a refusal included: "This changed since…"); a refusal of what was sent gives its first reason; and no answer, or
- * an answer that isn't a page (signed out, a server error), is said in words instead of Inertia covering the page.
+ * While a visit says its own problems (a to-do press, a confirm sheet): Inertia's own error screen and the toaster's
+ * catch-all "no answer" are held back, and an answer that isn't a page (signed out, a server error) is kept for its
+ * words. stop() once the visit has finished; words() says why it got no answer the page could use.
  */
-export function postQuietly(
-    url: string,
-    data: Record<string, string | number | boolean>,
-    on: { problem: (words: string) => void; start?: () => void; finish?: () => void; success?: () => void },
-) {
-    let answered = false;
+export function hushVisit(): { stop: () => void; words: () => string } {
     let status = 0;
     let said: string | null = null;
-    const stop = [
+    let stopped = false;
+    const off = [
         router.on('exception', (e) => {
             e.preventDefault();
         }),
@@ -119,6 +115,29 @@ export function postQuietly(
         }),
     ];
     quiet++;
+    return {
+        stop: () => {
+            if (stopped) return;
+            stopped = true;
+            quiet--;
+            off.forEach((s) => s());
+        },
+        words: () => said ?? noAnswerWords(status),
+    };
+}
+
+/**
+ * A post that always ends in words: on success the page comes back with the server's own message (the toaster shows
+ * it, a refusal included: "This changed since…"); a refusal of what was sent gives its first reason; and no answer, or
+ * an answer that isn't a page (signed out, a server error), is said in words instead of Inertia covering the page.
+ */
+export function postQuietly(
+    url: string,
+    data: Record<string, string | number | boolean>,
+    on: { problem: (words: string) => void; start?: () => void; finish?: () => void; success?: () => void },
+) {
+    let answered = false;
+    const hush = hushVisit();
     router.post(url, data, {
         preserveScroll: true,
         onStart: () => on.start?.(),
@@ -131,9 +150,8 @@ export function postQuietly(
             on.problem(Object.values(errors)[0] || 'That wasn’t accepted, so nothing was done.');
         },
         onFinish: (visit) => {
-            quiet--;
-            stop.forEach((s) => s());
-            if (!answered && !visit.cancelled && !visit.interrupted) on.problem(said ?? noAnswerWords(status));
+            hush.stop();
+            if (!answered && !visit.cancelled && !visit.interrupted) on.problem(hush.words());
             on.finish?.();
         },
     });

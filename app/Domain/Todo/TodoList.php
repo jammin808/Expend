@@ -859,6 +859,8 @@ final class TodoList
             $mailer = $i->bill_to_email && $email !== 'drafted' && $email !== 'pending' ? self::action('inv_send', $i->id, 'Email it') : null;
             // "I sent it myself" here means today; another day is picked on the invoice ("When did it go?").
             $pick = self::link('Pick a date', '/invoices/'.$i->id.'#sent');
+            // No address on it (an issued invoice can't be changed): its page opens "Email it from Expend" to pick one.
+            $askAddress = self::link('Email it…', '/invoices/'.$i->id.'#email', 'default');
             [$detail, $actions] = match (true) {
                 $blind && $email !== null => ['Expend can’t see Gmail: did '.$i->number.' go? '.$to.$after,
                     [self::action('inv_sent_self', $i->id, 'Yes, I sent it'), $pick, self::link('Reconnect Gmail', '/settings/integrations#gmail')]],
@@ -869,13 +871,23 @@ final class TodoList
                     self::action('inv_sent_self', $i->id, 'I sent it myself', 'ghost'), $pick,
                 ]))],
                 $email === 'pending' => [$to.': putting it in your Gmail drafts…'.$after, []],
+                // Deleted in Gmail: back in Gmail while it's connected; without Gmail, emailed from Expend (with no
+                // address on it, the invoice's page asks for one: "Email it…").
                 $email === 'deleted' => [$to.': the Gmail draft was deleted without being sent'.$after,
-                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Put it back in Gmail') : null, self::action('inv_sent_self', $i->id, 'I sent it another way', 'ghost'), $pick]))],
+                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Put it back in Gmail') : null,
+                        $gmail ? null : ($mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend') : ($i->bill_to_email ? null : $askAddress)),
+                        self::action('inv_sent_self', $i->id, 'I sent it another way', 'ghost'), $pick]))],
                 $email === 'failed' => [$to.': it isn’t in your Gmail drafts yet ('.InvoiceEmails::reason((string) ($row->error ?: 'Gmail didn’t answer')).')'.$after,
-                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Try again') : null, $mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend', 'ghost') : null]))],
+                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Try again') : null,
+                        $mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend', 'ghost') : ($i->bill_to_email ? null : $askAddress)]))],
                 $gmail && $email === null && $row === null => [$to.': issued but not in Gmail'.($i->bill_to_email ? ' yet' : ': who should get it?').$after,
                     array_values(array_filter([self::action('inv_to_gmail', $i->id, 'Put it in Gmail'), $mailer !== null ? self::action('inv_send', $i->id, 'Email it from Expend', 'ghost') : null]))],
-                default => [$to.($i->bill_to_email ? ' at '.$i->bill_to_email : ': add their email address on the invoice').$after, $mailer !== null ? [$mailer] : []],
+                // No address on it: the invoice's page opens "Email it from Expend", where the address is typed or
+                // picked, and can be kept as the client's. Worded by whether the client has an address (then it's only
+                // the invoice that hasn't).
+                default => $i->bill_to_email ? [$to.' at '.$i->bill_to_email.$after, $mailer !== null ? [$mailer] : []]
+                    : [$to.(($theirs = InvoiceMailer::clientEmail($i)) !== null ? ': no email address on the invoice (theirs is '.$theirs.')' : ': no email address for them yet').$after,
+                        [$askAddress]],
             };
             $add('invoice', 2, 'unsent:'.$i->id, "Send invoice {$i->number}", $detail, '/invoices/'.$i->id, $actions,
                 ['amount' => $i->total_minor - $paid, 'currency' => $i->currency ?: 'GBP']);

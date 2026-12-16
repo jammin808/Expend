@@ -1,9 +1,11 @@
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { onBack } from '@/lib/back-guard';
+import { onToast, useBottomBar } from '@/lib/bottom-room';
 import { cn } from '@/lib/utils';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 /**
  * A bottom sheet on a phone (most of the screen, a footer that stays put above the keyboard and the home bar, and a
@@ -20,6 +22,8 @@ export function ResponsiveSheet({
     children,
     wide = false,
     discardNote = 'Your picked days are kept. What you changed here is lost.',
+    closeOnBack = false,
+    onCloseAutoFocus,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -33,6 +37,13 @@ export function ResponsiveSheet({
     wide?: boolean;
     /** What "Discard changes?" says is kept and lost (the day picker's own words by default). */
     discardNote?: string;
+    /**
+     * The phone's Back closes the sheet (asking first when something's changed) instead of leaving the page, as the
+     * browser's own pop-ups did.
+     */
+    closeOnBack?: boolean;
+    /** Where focus goes once it's closed (Radix's own event: preventDefault to put it somewhere yourself). */
+    onCloseAutoFocus?: (e: Event) => void;
 }) {
     const mobile = useIsMobile();
     const [asking, setAsking] = useState(false);
@@ -40,6 +51,14 @@ export function ResponsiveSheet({
         if (dirty) setAsking(true);
         else onOpenChange(false);
     };
+    const closing = useRef(close);
+    closing.current = close;
+
+    // Back closes it as Cancel would, and the page stays as it is (see lib/back-guard).
+    useEffect(() => {
+        if (!open || !closeOnBack) return;
+        return onBack(() => closing.current());
+    }, [open, closeOnBack]);
 
     return (
         <DialogPrimitive.Root
@@ -54,13 +73,19 @@ export function ResponsiveSheet({
                 <DialogPrimitive.Content
                     // Without a description, say so (Radix otherwise warns that one is missing).
                     {...(description ? {} : { 'aria-describedby': undefined })}
-                    // Radix closes on a tap outside and on Esc: with changes, ask instead.
+                    // Radix closes on a tap outside and on Esc: with changes, ask instead. A tap on a toast (its Undo,
+                    // Dismiss) is the toast's, and leaves the sheet as it is.
                     onInteractOutside={(e) => {
+                        if (onToast(e.target)) {
+                            e.preventDefault();
+                            return;
+                        }
                         if (dirty) {
                             e.preventDefault();
                             setAsking(true);
                         }
                     }}
+                    onCloseAutoFocus={onCloseAutoFocus}
                     onEscapeKeyDown={(e) => {
                         if (dirty) {
                             e.preventDefault();
@@ -85,9 +110,12 @@ export function ResponsiveSheet({
                 >
                     <div className="flex items-start gap-2 border-b py-2 pr-2 pl-4">
                         <div className="min-w-0 flex-1 py-2">
-                            <DialogPrimitive.Title className="text-lg leading-tight font-semibold">{title}</DialogPrimitive.Title>
+                            <DialogPrimitive.Title className="text-lg leading-tight font-semibold [overflow-wrap:anywhere]">
+                                {title}
+                            </DialogPrimitive.Title>
                             {description && (
-                                <DialogPrimitive.Description className="text-muted-foreground mt-1 text-sm">
+                                // A long file name or address quoted in it wraps, rather than widening the sheet.
+                                <DialogPrimitive.Description className="text-muted-foreground mt-1 text-sm [overflow-wrap:anywhere]">
                                     {description}
                                 </DialogPrimitive.Description>
                             )}
@@ -141,7 +169,12 @@ export function SheetBody({ children, className }: { children: ReactNode; classN
     return <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4', className)}>{children}</div>;
 }
 
-/** The footer that stays at the bottom of the sheet, above the phone's home bar. */
+/** The footer that stays at the bottom of the sheet, above the phone's home bar. A toast shows above it, never on it. */
 export function SheetFooter({ children, className }: { children: ReactNode; className?: string }) {
-    return <div className={cn('bg-background border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]', className)}>{children}</div>;
+    const bar = useBottomBar<HTMLDivElement>();
+    return (
+        <div ref={bar} data-bottom-bar className={cn('bg-background border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]', className)}>
+            {children}
+        </div>
+    );
 }

@@ -79,7 +79,8 @@ export default function Jobs({
                         </Button>
                     </div>
                 </div>
-                {filters.show === 'no_po' ? <PoChasePanel /> : !filters.show && <PoChasePanel limit={5} allHref="/jobs?show=no_po" />}
+                {/* Every client's jobs with no PO: not on one client's list, where it would push their jobs down. */}
+                {filters.show === 'no_po' ? <PoChasePanel /> : !filters.show && !client && <PoChasePanel limit={5} allHref="/jobs?show=no_po" />}
                 <div className="flex flex-wrap gap-2 text-sm" role="radiogroup" aria-label="Show">
                     {(
                         [

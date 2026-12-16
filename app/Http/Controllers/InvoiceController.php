@@ -122,7 +122,7 @@ class InvoiceController extends Controller
                 'closed_reason' => $invoice->closed_reason, 'closed_minor' => $invoice->closed_minor, 'replaced_by_id' => $invoice->replaced_by_id,
             ],
             'draft' => $draft ? $this->draftSheet($invoice, $emails, $threads) : null,
-            'issued' => $draft ? null : $this->issuedView($invoice),
+            'issued' => $draft ? null : $this->issuedView($invoice, $emails),
             'jobs' => WorkJob::query()->orderByDesc('starts_on')->limit(300)->get(['id', 'title', 'starts_on'])->map(fn ($j) => ['id' => $j->id, 'title' => $j->title, 'starts_on' => $j->starts_on->format('Y-m-d')]),
             'clients' => Client::query()->unmerged()->orderBy('name')->get(['id', 'name']),
             // For a payment's drawer ("Link a payment", a cost to add) and a payment's whole split in words.
@@ -669,11 +669,15 @@ class InvoiceController extends Controller
         return to_route('invoices.index')->with('success', 'Draft deleted.');
     }
 
-    /** Email the issued invoice to the client (or a reminder when it's overdue), from your mailbox if set up. */
+    /**
+     * Email the issued invoice to the client (or a reminder when it's overdue), from your mailbox if set up. With
+     * save_for_client ("Keep it as Acme Events’s address for invoices"), once it has gone the address is kept as the
+     * client's when they have none (InvoiceMailer::keepAddress; never over one they have). A refusal keeps nothing.
+     */
     public function send(Request $request, Invoice $invoice, InvoiceMailer $mailer): RedirectResponse
     {
         // Checked as the mailer checks it ('filter' as well as 'rfc'), so a typo such as accounts@client gets this message.
-        $data = $request->validate(['to' => 'nullable|email:rfc,filter|max:200', 'reminder' => 'boolean'], [
+        $data = $request->validate(['to' => 'nullable|email:rfc,filter|max:200', 'reminder' => 'boolean', 'save_for_client' => 'boolean'], [
             'to.email' => 'That email address doesn’t look right. Send to one address at a time, like accounts@client.co.uk.',
             'to.max' => 'That email address is too long.',
         ]);
@@ -685,6 +689,19 @@ class InvoiceController extends Controller
             report($e);
 
             return back()->with('error', 'The email couldn’t be sent: '.$e->getMessage());
+        }
+        // Only when it went from Expend just now, to the address it went to (an answer that isn't a send keeps nothing).
+        // The email has gone by now: a failure keeping the address is said, never turned into an error (that would
+        // invite a second Send).
+        if (($data['save_for_client'] ?? false) && ($to = $mailer->sentTo()) !== null) {
+            try {
+                if (($name = InvoiceMailer::keepAddress($invoice, $to)) !== null) {
+                    $message .= ' It’s now '.$name.'’s address for invoices.';
+                }
+            } catch (Throwable $e) {
+                report($e);
+                $message .= ' The address wasn’t kept: add it on the client’s page.';
+            }
         }
 
         return back()->with('success', $message);
@@ -782,11 +799,13 @@ class InvoiceController extends Controller
     /**
      * An issued (or void) invoice's view: where its money stands (income v3's state), its payments (linked, or waiting
      * in the Inbox, and job income that paid it without naming it), its emails, whether a reminder can be made, and
-     * for a void one with payments, which invoices could have replaced it.
+     * for a void one with payments, which invoices could have replaced it. For "Email it from Expend": whether Expend
+     * can send email now (as the mailer tests it, and why not), the addresses known for the client (theirs, then where
+     * their earlier invoices went), and the client, so the sheet can offer to keep the address when they have none.
      *
      * @return array<string, mixed>
      */
-    private function issuedView(Invoice $invoice): array
+    private function issuedView(Invoice $invoice, InvoiceEmails $emails): array
     {
         $r = InvoicePayments::received([$invoice])[$invoice->id] ?? InvoicePayments::EMPTY;
         $currency = InvoicePayments::currencyOf($invoice);
@@ -815,6 +834,8 @@ class InvoiceController extends Controller
         }
         $overdue = $invoice->status === 'issued' ? ChaseLadder::overdue($invoice) : null;
         $blind = InvoiceEmails::cantSee();
+        $cantSend = InvoiceMailer::cantSend();
+        $client = self::payingClient($invoice);
 
         return [
             'state' => $r['state'], 'paid_minor' => $r['paid'], 'paid_linked_minor' => $r['paid_linked'], 'outstanding_minor' => $r['outstanding'], 'over_minor' => $r['over'],
@@ -823,6 +844,10 @@ class InvoiceController extends Controller
             'payments' => $payments,
             'paid_by_job_minor' => max(0, $r['paid'] - $r['paid_linked']),
             'gmail' => InvoiceEmails::canUse(),
+            'can_email' => $cantSend === null,
+            'cant_email' => $cantSend,
+            'addresses' => array_slice($emails->addresses($invoice), 0, 5),
+            'email_client' => $client ? ['name' => $client->name, 'has_email' => trim((string) $client->billing_email) !== ''] : null,
             'email' => self::emailRow($email),
             'reminder' => self::emailRow($reminder),
             'can_remind' => $invoice->status === 'issued' && $invoice->sent_at !== null && $overdue !== null && $r['outstanding'] > 0,

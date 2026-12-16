@@ -250,6 +250,13 @@ export interface IssuedView {
     /** Paid on the job without naming this invoice. */
     paid_by_job_minor: number;
     gmail: boolean;
+    /** Expend can send email now ("Email it from Expend", a reminder by email); when it can't, why not. */
+    can_email: boolean;
+    cant_email: string | null;
+    /** Addresses known for the client (theirs, then where their earlier invoices went), at most 5. */
+    addresses: string[];
+    /** The invoice's client, and whether they have an address for invoices ("Keep it as … address" when not). */
+    email_client: { name: string; has_email: boolean } | null;
     email: EmailRow | null;
     reminder: EmailRow | null;
     /** "Make a reminder" is offered: it's sent, overdue and something is still to come. */

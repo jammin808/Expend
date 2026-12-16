@@ -1,3 +1,4 @@
+import { askFirst } from '@/components/confirm-sheet';
 import { JobsTabs } from '@/components/jobs-tabs';
 import { NativeSelect } from '@/components/native-select';
 import { DaysEditor, OpportunityForm, type DayRow, type OpportunityFormData } from '@/components/opportunity-form';
@@ -107,13 +108,17 @@ export default function OpportunityShow({
     const [accepting, setAccepting] = useState(false);
     const [editing, setEditing] = useState(false);
     const closed = ['declined', 'dismissed', 'lost', 'expired'].includes(o.status);
-    const decide = (what: 'decline' | 'dismiss') => {
-        const note = window.prompt(
-            what === 'decline' ? 'You said no. Add a note if you like (optional):' : 'Not work? Add a note if you like (optional):',
-            '',
-        );
-        if (note !== null) router.post(`/opportunities/${o.id}/${what}`, { note }, { preserveScroll: true });
-    };
+    const decide = (what: 'decline' | 'dismiss') =>
+        askFirst({
+            title: what === 'decline' ? 'You said no?' : 'Not work?',
+            description:
+                what === 'decline'
+                    ? 'It’s marked as declined here. Nothing is sent: reply to them yourself if you haven’t.'
+                    : 'It’s put away, and later emails about it won’t bring it back.',
+            field: { kind: 'textarea', label: 'A note, if you like', maxLength: 500 },
+            confirm: what === 'decline' ? 'Mark as declined' : 'Not work',
+            send: (note, on) => router.post(`/opportunities/${o.id}/${what}`, { note }, { preserveScroll: true, ...on }),
+        });
 
     const value = (field: string): string | null => {
         switch (field) {

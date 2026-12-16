@@ -1,3 +1,4 @@
+import { askFirst } from '@/components/confirm-sheet';
 import HeadingSmall from '@/components/heading-small';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -63,10 +64,16 @@ export default function Rules({ rules }: { rules: Rule[] }) {
                                         <Button
                                             size="sm"
                                             variant="ghost"
+                                            className="h-10"
                                             title="Remove the rule and put what it decided back in the Inbox"
                                             onClick={() =>
-                                                window.confirm(`Undo this rule? Its ${r.applied} decisions go back to the Inbox.`) &&
-                                                router.post(`/rules/${r.id}/undo`, {}, { preserveScroll: true })
+                                                askFirst({
+                                                    title: 'Undo this rule?',
+                                                    description: `The rule is removed, and the ${r.applied === 1 ? 'payment it decided goes' : `${r.applied} payments it decided go`} back to the Inbox for you to decide.`,
+                                                    confirm: 'Undo the rule',
+                                                    destructive: true,
+                                                    send: (_, on) => router.post(`/rules/${r.id}/undo`, {}, { preserveScroll: true, ...on }),
+                                                })
                                             }
                                         >
                                             Undo ({r.applied})

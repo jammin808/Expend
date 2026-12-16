@@ -20,6 +20,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
 import { ApiError, postJson, problemText } from '@/lib/api';
+import { useBottomBar } from '@/lib/bottom-room';
 import { day, money } from '@/lib/format';
 import { shortMoney } from '@/lib/income';
 import {
@@ -112,6 +113,7 @@ function CheckScreen({
     onOpenPayment,
 }: Props & { draft: DraftSheet; title: string; onOpenPayment: (t: { source: 'bank' | 'manual'; id: number }) => void }) {
     const [openLine, setOpenLine] = useState<number | null>(null);
+    const totalBar = useBottomBar<HTMLDivElement>();
     const [stale, setStale] = useState<Set<number>>(new Set());
     const [busyLine, setBusyLine] = useState<number | null>(null);
     const [seenBusy, setSeenBusy] = useState(false);
@@ -278,8 +280,13 @@ function CheckScreen({
                 </p>
             )}
 
-            {/* Total and Issue…, kept in reach: clear of the round Add expense button on a phone. */}
-            <div className="bg-background/95 supports-[backdrop-filter]:bg-background/85 sticky bottom-0 z-20 -mx-4 flex items-center gap-3 border-t py-3 pr-[88px] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-4 backdrop-blur md:-mx-6 md:px-6">
+            {/* Total and Issue…, kept in reach: clear of the round Add expense button on a phone (its corner is kept
+                free), and a toast shows above it. */}
+            <div
+                ref={totalBar}
+                data-bottom-bar
+                className="bg-background/95 supports-[backdrop-filter]:bg-background/85 sticky bottom-0 z-20 -mx-4 flex items-center gap-3 border-t py-3 pr-[88px] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-4 backdrop-blur md:-mx-6 md:px-6"
+            >
                 <p className="min-w-0 flex-1 text-sm">
                     <span className="block font-semibold tabular-nums">Total {money(invoice.total_minor, invoice.currency)}</span>
                     <span className="text-muted-foreground">
@@ -571,6 +578,9 @@ function IssuedScreen({
     const isVoid = invoice.status === 'void';
     const payable = !isVoid;
     const sent = !!invoice.sent_at;
+    // "Email it from Expend": while Gmail can't be used (or putting it there failed), and only when Expend can send
+    // email now; otherwise the reason, with the way to turn it on.
+    const emailRoute = !sent && payable && (!issued.gmail || email?.status === 'failed');
     // The server's words (Paid, Part paid £500 of £950, Closed · £30 not paid, Overpaid £100, Overdue, Unpaid…).
     const pillStatus =
         issued.state === 'unpaid' && invoice.overdue ? 'overdue' : issued.state === 'paid' && issued.over_minor > 0 ? 'overpaid' : issued.state;
@@ -587,7 +597,9 @@ function IssuedScreen({
         setToLink(issued.to_link);
     }, [issued.to_link]);
 
-    // Links from the to-do list and Telegram: #payments ("Link a payment") and #sent ("Pick a date").
+    // Links from the to-do list and Telegram: #payments ("Link a payment"), #sent ("Pick a date") and #email ("Email
+    // it…": no address on it, so the sheet asks for one). An invoice sent since, or one Expend can't email now, opens
+    // nothing: the page says why.
     useEffect(() => {
         const hash = window.location.hash;
         if (hash === '#payments') {
@@ -595,6 +607,7 @@ function IssuedScreen({
             window.setTimeout(() => document.getElementById('payments')?.scrollIntoView({ block: 'start' }), 100);
         }
         if (hash === '#sent' && !invoice.sent_at && !isVoid) setSheet('sent');
+        if (hash === '#email' && emailRoute && issued.can_email) setSheet('email');
         // Only on arrival.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -734,7 +747,7 @@ function IssuedScreen({
                                               : 'Put it in Gmail'}
                                     </Button>
                                 )}
-                                {(!issued.gmail || email?.status === 'failed') && (
+                                {emailRoute && issued.can_email && (
                                     <Button variant={issued.gmail ? 'outline' : 'default'} className="h-11" onClick={() => setSheet('email')}>
                                         Email it from Expend
                                     </Button>
@@ -743,6 +756,9 @@ function IssuedScreen({
                                     {email?.status === 'deleted' ? 'I sent it another way' : 'I sent it myself'}
                                 </Button>
                             </div>
+                            {emailRoute && !issued.gmail && !issued.can_email && (
+                                <EmailOff why={issued.cant_email}>Turn it on to email {invoice.number ?? 'it'} from here.</EmailOff>
+                            )}
                             {!issued.gmail && (
                                 <p className="text-muted-foreground text-xs">
                                     <a className="underline" href="/settings/integrations#gmail">
@@ -783,9 +799,11 @@ function IssuedScreen({
                                             Make a reminder
                                         </Button>
                                     ) : (
-                                        <Button className="h-11" onClick={() => setSheet('email-reminder')}>
-                                            Send a reminder
-                                        </Button>
+                                        issued.can_email && (
+                                            <Button className="h-11" onClick={() => setSheet('email-reminder')}>
+                                                Send a reminder
+                                            </Button>
+                                        )
                                     ))
                                 )}
                                 {issued.overdue && issued.outstanding_minor > 0 && (
@@ -798,6 +816,9 @@ function IssuedScreen({
                                 <p className="text-muted-foreground text-xs">
                                     A reminder is written in your Gmail drafts for you to send. Nothing goes until you do.
                                 </p>
+                            )}
+                            {issued.can_remind && !issued.gmail && !issued.can_email && (
+                                <EmailOff why={issued.cant_email}>Turn it on to send a reminder from here.</EmailOff>
                             )}
                         </>
                     )}
@@ -1025,6 +1046,20 @@ function IssuedScreen({
             <ReopenSheet open={sheet === 'reopen'} onClose={() => setSheet(null)} invoice={invoice} issued={issued} />
             <ReplacedBySheet open={sheet === 'replaced'} onClose={() => setSheet(null)} invoice={invoice} issued={issued} />
             <VoidSheet open={sheet === 'void'} onClose={() => setSheet(null)} invoice={invoice} issued={issued} />
+        </div>
+    );
+}
+
+/** Expend can't send email now (switched off in Settings): why, and the way to the setting. */
+function EmailOff({ why, children }: { why: string | null; children: ReactNode }) {
+    return (
+        <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            <p>
+                {why ?? 'Expend can’t send email just now.'} {children}
+            </p>
+            <Button variant="outline" className="h-11" asChild>
+                <Link href="/settings/integrations#sending">Turn on email</Link>
+            </Button>
         </div>
     );
 }

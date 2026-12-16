@@ -25,8 +25,8 @@ function jobDetail(j: JobHit): string {
 /**
  * Pick a job by typing its title, venue, PO number or client: searched on Expend, not limited by date. For money in
  * (forIncome, with the client), the client's finished jobs with nothing billed come first ("Still owed by Acme
- * Events"), then the rest nearest the payment's date (on), cancelled jobs last and marked. Nothing is picked until you
- * tap a row.
+ * Events": those that ended on or before the payment's date (on), in the year before it), then the rest nearest that
+ * date, cancelled jobs last and marked. Nothing is picked until you tap a row.
  */
 export function JobCombobox({
     value,

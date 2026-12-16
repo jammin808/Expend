@@ -223,8 +223,10 @@ function Owed({ client, owed, jobs, onSeeCosts }: Props & { onSeeCosts: (chip: C
         owed.invoices.length === 0 &&
         owed.drafts.length === 0 &&
         owed.jobs.length === 0 &&
+        !owed.older_jobs &&
         owed.costs_to_charge.count === 0 &&
         owed.to_claim.count === 0;
+    const older = owed.older_jobs;
 
     return (
         <Section id="owed" title="Owed">
@@ -307,6 +309,20 @@ function Owed({ client, owed, jobs, onSeeCosts }: Props & { onSeeCosts: (chip: C
                             )}
                         </li>
                     ))}
+                    {older && (
+                        // Jobs that finished over a year ago aren't offered to invoice here: only counted, with the way to see them
+                        // (the client's jobs not invoiced yet).
+                        <li className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
+                            <span className="min-w-0 flex-1 text-sm">
+                                {older.count === 1
+                                    ? `1 older job, finished before ${day(older.before)}, has nothing billed or paid.`
+                                    : `${older.count} older jobs, finished before ${day(older.before)}, have nothing billed or paid.`}
+                            </span>
+                            <Button asChild variant="outline" className="h-11">
+                                <Link href={`/jobs?client=${client.id}&show=not_invoiced`}>See them</Link>
+                            </Button>
+                        </li>
+                    )}
                     {owed.costs_to_charge.count > 0 && (
                         <li className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
                             <span className="min-w-0 flex-1 text-sm">

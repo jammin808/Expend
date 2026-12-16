@@ -1,4 +1,5 @@
 import { CheckBadge, type Check } from '@/components/check-badge';
+import { askFirst } from '@/components/confirm-sheet';
 import { JobForm } from '@/components/job-form';
 import { JobsTabs } from '@/components/jobs-tabs';
 import { NativeSelect } from '@/components/native-select';
@@ -358,10 +359,16 @@ function CandidateCard({ c, jobs, onAdd }: { c: Candidate; jobs: JobOption[]; on
                 <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => {
-                        const note = window.prompt('Not a job? Add a note if you like (optional):', '');
-                        if (note !== null) router.post(`/jobs/finder/${c.id}/dismiss`, { note }, { preserveScroll: true });
-                    }}
+                    className="h-10"
+                    onClick={() =>
+                        askFirst({
+                            title: 'Not a job?',
+                            description: 'It won’t be suggested again.',
+                            field: { kind: 'textarea', label: 'A note, if you like', maxLength: 250 },
+                            confirm: 'Not a job',
+                            send: (note, on) => router.post(`/jobs/finder/${c.id}/dismiss`, { note }, { preserveScroll: true, ...on }),
+                        })
+                    }
                 >
                     Not a job
                 </Button>

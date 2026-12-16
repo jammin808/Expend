@@ -241,7 +241,9 @@ class ImportController extends Controller
             return back()->with('error', $e->getMessage());
         }
 
-        return back()->with('success', "Undone: the {$batch->imported_count} transactions from {$batch->original_filename} no longer count. They're kept, and the import can be restored.");
+        return back()->with('success', (int) $batch->imported_count === 1
+            ? "Undone: the 1 transaction from {$batch->original_filename} no longer counts. It's kept, and the import can be restored."
+            : "Undone: the {$batch->imported_count} transactions from {$batch->original_filename} no longer count. They're kept, and the import can be restored.");
     }
 
     public function accept(Request $request, ImportBatch $batch): RedirectResponse
@@ -254,7 +256,7 @@ class ImportController extends Controller
         }
         self::check([$batch]);
 
-        return back()->with('success', "Accepted: {$count} transactions imported.");
+        return back()->with('success', "Accepted: {$count} ".($count === 1 ? 'transaction' : 'transactions').' imported.');
     }
 
     public function discard(Request $request, ImportBatch $batch): RedirectResponse
@@ -279,7 +281,7 @@ class ImportController extends Controller
         }
         self::check([$batch]);
 
-        return back()->with('success', "Restored {$count} transactions, with your decisions on them.");
+        return back()->with('success', $count === 1 ? 'Restored 1 transaction, with your decision on it.' : "Restored {$count} transactions, with your decisions on them.");
     }
 
     /**

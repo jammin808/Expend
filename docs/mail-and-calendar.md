@@ -123,7 +123,21 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   `settings.invoice_emails_blind` keeps since when and why; Telegram says so once, and no "not sent" message goes until
   a check works again. The to-do item reads "did INV-0042 go?" with [Yes, I sent it].
 - **Fallbacks.** With Gmail not connected or without `gmail.modify`, the issued view offers [Email it from Expend]
-  (`InvoiceMailer`, the mail route as before), [Download the PDF] and [I sent it myself]. **I sent it myself** asks "When did
+  (`InvoiceMailer`, the mail route as before), [Download the PDF] and [I sent it myself]. With no address on the
+  invoice, its sheet says so ("There's no email address for Acme Events on this invoice yet.") and offers the addresses
+  the client's invoices went to before as chips (the issued view's `addresses`: the client's billing email, then those,
+  at most 5); while the client has no billing email, a ticked "Keep it as Acme Events's address for invoices" sends
+  `save_for_client`, and once it has gone from Expend (`InvoiceMailer::sentTo`: not after a refusal or an answer that
+  sent nothing) the address it went to becomes the client's billing email (resolving merges; never over one it has;
+  audited `client.updated`, as the client form saves it; `InvoiceMailer::keepAddress`).
+  `/invoices/{id}#email` opens the sheet. While sending email is switched off in Settings (`can_email` false,
+  `InvoiceMailer::cantSend`), neither the sheet nor Send a reminder by email is offered: the page says why, with
+  [Turn on email] (`/settings/integrations#sending`). A reminder by email for an invoice with no address (one marked
+  sent another way) gets the same line and chips. The to-do item for such an invoice reads "£650.00 to Acme Events: no
+  email address for them yet" (or, when the client has a billing email, "…: no email address on the invoice (theirs is
+  accounts@…)") with [Email it…] to `/invoices/{id}#email`; so does one whose Gmail draft was deleted or couldn't be
+  made, while Gmail isn't connected (with an address on it, [Email it from Expend] sends it). If keeping the address
+  fails after the email went, the answer still says it went, and that the address wasn't kept. **I sent it myself** asks "When did
   it go?" (today by default; from the day it was issued to today; `POST invoices/{id}/sent-self` with `on`), and its terms,
   so when it's overdue, count from that day (`InvoiceEmails::markSentSelf`, audited `invoice.marked_sent` with `sent_on`).
   The to-do button `inv_sent_self` says today, with a "Pick a date" link to `/invoices/{id}#sent`.
@@ -156,7 +170,9 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
      weekly while it stays a draft.
   2. "INV-0042 (Arena load-in) is issued but not sent.": day 1 and day 3 after issuing, then weekly until it's sent or
      voided, worded by where its email is, with [Send it] only when safe (above), [Open in Gmail] and [I sent it
-     myself]; or [Email it] with no Gmail.
+     myself]; or [Email it] with no Gmail, and with no address on it ("…: there's no email address for them yet.", or
+     "…: there's no email address on it. Tap Email it… to pick theirs." when the client has one) a link [Email it…] to
+     `/invoices/{id}#email`.
   3. "The Gmail draft for INV-0042 was deleted without being sent", once.
   4. Overdue: at 3, 14 and 30 days overdue, then weekly (`invoices.overdue_nudged_at`), with its number, the bill-to name
      and the amount; [Make a reminder] (or [Send it] when your reminder is in your drafts as Expend made it), [They've

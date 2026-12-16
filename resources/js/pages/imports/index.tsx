@@ -1,3 +1,4 @@
+import { askFirst } from '@/components/confirm-sheet';
 import { Money } from '@/components/money';
 import { NativeSelect } from '@/components/native-select';
 import { toast } from '@/components/toaster';
@@ -201,6 +202,10 @@ function MissingRates({ rates, accountId }: { rates: MissingRate[]; accountId: n
 
 /** Show the first thing the server refused (a reason that's too short, a file it can't read), so nothing goes quiet. */
 const failed = (errors: Record<string, string>) => toast(Object.values(errors)[0] ?? 'That didn’t work. Try again.', 'error');
+
+/** A reason the server will take (3 to 250 characters), in its own words when it won't. */
+const reasonProblem = (reason: string) =>
+    reason === '' ? 'Say why, in a few words.' : reason.length < 3 ? 'Say why in a few more words (3 characters at least).' : null;
 
 const presetNames: Record<string, string> = {
     starling: 'Starling',
@@ -613,10 +618,23 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                     ) : (
                         <ul className="divide-y rounded-xl border text-sm">
                             {batches.map((b) => {
-                                const ask = (action: string, question: string) => {
-                                    const reason = window.prompt(question);
-                                    if (reason) router.post(`/imports/${b.id}/${action}`, { reason }, { preserveScroll: true, onError: failed });
-                                };
+                                // Each asks why (kept in the audit log), and says in the sheet when it's refused.
+                                const ask = (action: string, title: string, description: string, confirm: string, destructive = false) =>
+                                    askFirst({
+                                        title,
+                                        description,
+                                        field: {
+                                            kind: 'textarea',
+                                            label: 'Why? (kept in the audit log)',
+                                            required: true,
+                                            maxLength: 250,
+                                            check: reasonProblem,
+                                        },
+                                        confirm,
+                                        destructive,
+                                        send: (reason, on) => router.post(`/imports/${b.id}/${action}`, { reason }, { preserveScroll: true, ...on }),
+                                    });
+                                const oneRow = b.imported === 1;
                                 const off = b.status === 'reverted' || b.status === 'discarded';
                                 return (
                                     <li
@@ -650,11 +668,17 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                                                 {b.status === 'committed' && (
                                                     <Button
                                                         size="sm"
+                                                        className="h-10"
                                                         variant="ghost"
                                                         onClick={() =>
                                                             ask(
                                                                 'revert',
-                                                                `Undo this import? Its ${b.imported} transactions will stop counting but are kept, and can be restored. Say why (kept in the audit log).`,
+                                                                'Undo this import?',
+                                                                oneRow
+                                                                    ? 'Its 1 transaction stops counting. It’s kept, and the import can be restored.'
+                                                                    : `Its ${b.imported} transactions stop counting. They’re kept, and the import can be restored.`,
+                                                                'Undo import',
+                                                                true,
                                                             )
                                                         }
                                                     >
@@ -664,8 +688,18 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                                                 {b.status === 'reverted' && (
                                                     <Button
                                                         size="sm"
+                                                        className="h-10"
                                                         variant="ghost"
-                                                        onClick={() => ask('restore', 'Restore this import? Say why (kept in the audit log).')}
+                                                        onClick={() =>
+                                                            ask(
+                                                                'restore',
+                                                                'Restore this import?',
+                                                                oneRow
+                                                                    ? 'Its 1 transaction counts again, with your decision on it.'
+                                                                    : `Its ${b.imported} transactions count again, with your decisions on them.`,
+                                                                'Restore',
+                                                            )
+                                                        }
                                                     >
                                                         Restore
                                                     </Button>
@@ -696,10 +730,13 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                                                     <Button
                                                         size="sm"
                                                         variant="outline"
+                                                        className="h-10"
                                                         onClick={() =>
                                                             ask(
                                                                 'accept',
-                                                                'Accept this statement even though its balance doesn’t add up? Say why (kept in the audit log).',
+                                                                'Accept this statement?',
+                                                                'Its balance doesn’t add up. Accept it only if you’re sure every row is right.',
+                                                                'Accept anyway',
                                                             )
                                                         }
                                                     >
@@ -707,8 +744,17 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                                                     </Button>
                                                     <Button
                                                         size="sm"
+                                                        className="h-10"
                                                         variant="ghost"
-                                                        onClick={() => ask('discard', 'Discard this statement? Say why (kept in the audit log).')}
+                                                        onClick={() =>
+                                                            ask(
+                                                                'discard',
+                                                                'Discard this statement?',
+                                                                'Nothing from it counts. The rows are kept for the record.',
+                                                                'Discard',
+                                                                true,
+                                                            )
+                                                        }
                                                     >
                                                         Discard
                                                     </Button>

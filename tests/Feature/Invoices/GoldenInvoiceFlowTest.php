@@ -407,8 +407,11 @@ class GoldenInvoiceFlowTest extends TestCase
                 'href' => '/invoices/'.$unpaid->id, 'actions' => [$action('inv_send', $unpaid->id, 'Email it')], 'amount' => 50000, 'currency' => 'GBP'],
             'with address' => ['group' => 'invoice', 'priority' => 2, 'title' => 'Send invoice INV-0006', 'detail' => '£300.00 to Acme Events at accounts@example.test',
                 'href' => '/invoices/'.$unsent->id, 'actions' => [$action('inv_send', $unsent->id, 'Email it')], 'amount' => 30000, 'currency' => 'GBP'],
-            'no address' => ['group' => 'invoice', 'priority' => 2, 'title' => 'Send invoice INV-0007', 'detail' => '£125.00 to Acme Events: add their email address on the invoice',
-                'href' => '/invoices/'.$noAddress->id, 'actions' => [], 'amount' => 12500, 'currency' => 'GBP'],
+            // Stage 5 (changed on purpose): an issued invoice can't be changed, so one with no address isn't told to
+            // add it there: "Email it…" opens the invoice's "Email it from Expend" (#email) to type or pick one.
+            'no address' => ['group' => 'invoice', 'priority' => 2, 'title' => 'Send invoice INV-0007', 'detail' => '£125.00 to Acme Events: no email address for them yet',
+                'href' => '/invoices/'.$noAddress->id, 'actions' => [['code' => 'link', 'id' => '', 'label' => 'Email it…', 'style' => 'default', 'href' => '/invoices/'.$noAddress->id.'#email']],
+                'amount' => 12500, 'currency' => 'GBP'],
         ], ['overdue' => $got('unsent:'.$unpaid->id), 'with address' => $got('unsent:'.$unsent->id), 'no address' => $got('unsent:'.$noAddress->id)]);
         foreach ([$partPaid, $euros, $waiting, $reminded, $short] as $sent) {
             $this->assertNull($got('unsent:'.$sent->id), $sent->number.' was emailed');

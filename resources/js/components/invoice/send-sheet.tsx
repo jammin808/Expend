@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError, getJson, postJson, problemText } from '@/lib/api';
 import { day, londonToday, money } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import { type GmailPreview, type InvoiceDetail, type IssuedView } from '@/types/invoices';
 import { router } from '@inertiajs/react';
 import { AlertTriangle, Paperclip } from 'lucide-react';
@@ -129,7 +130,9 @@ function Row({ label, value }: { label: string; value: string | null }) {
 
 /**
  * Email it from Expend (when Gmail can't be used), or a reminder that way: the address it goes to, filled in from the
- * invoice, then Send. Nothing goes until you press it.
+ * invoice, then Send. Nothing goes until you press it. An invoice with no address says so, and offers the addresses
+ * known for the client as chips; a client with no address for invoices gets "Keep it as their address" (ticked), so
+ * next time it's filled in.
  */
 export function EmailSheet({
     open,
@@ -142,25 +145,39 @@ export function EmailSheet({
     onClose: () => void;
     invoice: InvoiceDetail;
     reminder: boolean;
-    /** What has come in and what's waiting: a reminder says what its email will claim, and warns before it's wrong. */
-    issued?: Pick<IssuedView, 'paid_minor' | 'outstanding_minor' | 'waiting_pence' | 'currency'>;
+    /**
+     * What has come in and what's waiting: a reminder says what its email will claim, and warns before it's wrong. The
+     * addresses known for the client, and the client (whether they have an address for invoices).
+     */
+    issued?: Pick<IssuedView, 'paid_minor' | 'outstanding_minor' | 'waiting_pence' | 'currency'> &
+        Partial<Pick<IssuedView, 'addresses' | 'email_client'>>;
 }) {
     const [to, setTo] = useState('');
+    const [keep, setKeep] = useState(true);
     const [problem, setProblem] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const known = issued?.addresses ?? [];
+    const client = issued?.email_client ?? null;
+    // No address on the invoice and none it went to (an invoice, or a reminder for one sent another way): say so, and
+    // offer the client's known addresses.
+    const noAddress = !(invoice.bill_to_email ?? '').trim() && !invoice.sent_to;
+    const offerKeep = !!client && !client.has_email;
+    const who = client?.name ?? invoice.bill_to_name ?? 'this client';
 
     useEffect(() => {
         if (!open) return;
         setTo(invoice.sent_to ?? invoice.bill_to_email ?? '');
+        setKeep(true);
         setProblem(null);
     }, [open, invoice.sent_to, invoice.bill_to_email]);
 
     const send = () => {
-        if (to.trim() === '') return setProblem('Type the address it goes to.');
+        if (to.trim() === '')
+            return setProblem(known.length > 0 && noAddress ? 'Pick an address, or type the one it goes to.' : 'Type the address it goes to.');
         setBusy(true);
         router.post(
             `/invoices/${invoice.id}/send`,
-            { to: to.trim(), reminder },
+            { to: to.trim(), reminder, save_for_client: offerKeep && keep },
             {
                 preserveScroll: true,
                 onSuccess: () => onClose(),
@@ -178,8 +195,36 @@ export function EmailSheet({
             description={reminder ? 'A reminder with the invoice attached again, from Expend.' : 'The invoice as a PDF, from Expend.'}
         >
             <SheetBody className="space-y-3">
+                {noAddress && (
+                    <p className="text-sm">
+                        There’s no email address for {who} on this invoice yet.{' '}
+                        {known.length > 0 ? 'Pick one they’ve used, or type it.' : 'Type the address it goes to.'}
+                    </p>
+                )}
                 <div className="space-y-1.5">
                     <Label htmlFor="email-to">To</Label>
+                    {noAddress && known.length > 0 && (
+                        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Addresses they’ve used">
+                            {known.map((a) => (
+                                <button
+                                    key={a}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={to.trim() === a}
+                                    onClick={() => {
+                                        setTo(a);
+                                        setProblem(null);
+                                    }}
+                                    className={cn(
+                                        'min-h-11 max-w-full truncate rounded-full border px-3 text-sm',
+                                        to.trim() === a ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-muted',
+                                    )}
+                                >
+                                    {a}
+                                </button>
+                            ))}
+                        </div>
+                    )}
                     <Input
                         id="email-to"
                         className="h-11"
@@ -187,9 +232,20 @@ export function EmailSheet({
                         inputMode="email"
                         value={to}
                         onChange={(e) => setTo(e.target.value)}
-                        placeholder="accounts@client.co.uk"
+                        placeholder={noAddress && known.length > 0 ? 'Or type another address' : 'accounts@client.co.uk'}
                     />
                 </div>
+                {offerKeep && (
+                    <label className="flex min-h-11 items-start gap-3 rounded-lg border p-3 text-sm">
+                        <input
+                            type="checkbox"
+                            className="accent-primary mt-0.5 size-5 shrink-0"
+                            checked={keep}
+                            onChange={(e) => setKeep(e.target.checked)}
+                        />
+                        <span>Keep it as {client.name}’s address for invoices</span>
+                    </label>
+                )}
                 {reminder && issued && (
                     <p className="text-sm">
                         {issued.paid_minor > 0

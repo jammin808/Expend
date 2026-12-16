@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Domain\Intel\Cycle\MorningReport;
 use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceEmails;
+use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoicePayments;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\Dismissals;
@@ -372,8 +373,13 @@ class InvoiceNudges extends Command
                         $invoice->bill_to_email ? ['Email it from Expend', 'inv_send', (string) $invoice->id] : null]))],
                 $gmail => [$name.' is issued but not in Gmail'.($invoice->bill_to_email ? '.' : ': who should get it?'),
                     [['Put it in Gmail', 'inv_to_gmail', (string) $invoice->id], ['I sent it myself', 'inv_sent_self', (string) $invoice->id]]],
-                default => [$name.' is issued but not sent.', array_values(array_filter([$invoice->bill_to_email ? ['Email it', 'inv_send', (string) $invoice->id] : null,
-                    ['I sent it myself', 'inv_sent_self', (string) $invoice->id]]))],
+                // No address on it: "Email it…" opens the invoice's "Email it from Expend" to type or pick one. Worded
+                // by whether the client has an address (then it's only the invoice that hasn't; the chat never shows
+                // an address, MorningReport::clean).
+                default => [$name.' is issued but not sent'.($invoice->bill_to_email ? '.'
+                    : (InvoiceMailer::clientEmail($invoice) !== null ? ': there’s no email address on it. Tap Email it… to pick theirs.' : ': there’s no email address for them yet.')), [
+                        $invoice->bill_to_email ? ['Email it', 'inv_send', (string) $invoice->id] : ['url' => url('/invoices/'.$invoice->id.'#email'), 'text' => 'Email it…'],
+                        ['I sent it myself', 'inv_sent_self', (string) $invoice->id]]],
             };
             if ($this->send($chat, MorningReport::clean($text), [$buttons, [['url' => url('/invoices/'.$invoice->id), 'text' => 'Open the invoice']]])) {
                 $this->mark($key, $today, self::NOT_SENT_DAYS, $issued);

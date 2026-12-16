@@ -571,10 +571,18 @@ export function taxYearOf(date: string): string {
  * "Send them first, Delete them, or Keep them".
  */
 export async function waitingOnPhone(): Promise<number> {
-    const s = await whenStore(1000);
-    if (!s) return 0;
-    const c = await s.counts().catch(() => EMPTY_COUNTS);
+    const c = await onPhone();
     return c.waiting + c.needs_you + c.shared;
+}
+
+/**
+ * What's still on this phone, by kind: waiting (ready to send: "Send it now" sends these), needs_you and shared (they
+ * need finishing on the Add expense screen before they can be sent).
+ */
+export async function onPhone(): Promise<Counts> {
+    const s = await whenStore(1000);
+    if (!s) return EMPTY_COUNTS;
+    return s.counts().catch(() => EMPTY_COUNTS);
 }
 
 /**

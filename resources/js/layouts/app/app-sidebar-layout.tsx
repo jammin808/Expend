@@ -2,6 +2,7 @@ import { AppContent } from '@/components/app-content';
 import { AppShell } from '@/components/app-shell';
 import { AppSidebar } from '@/components/app-sidebar';
 import { AppSidebarHeader } from '@/components/app-sidebar-header';
+import { ConfirmHost } from '@/components/confirm-sheet';
 import { QuickAddButton } from '@/components/quick-add-button';
 import { OldIconNote, QuickPill } from '@/components/quick/quick-pill';
 import { Toaster } from '@/components/toaster';
@@ -24,6 +25,8 @@ export default function AppSidebarLayout({ children, breadcrumbs = [] }: { child
             </AppContent>
             <QuickAddButton />
             <Toaster />
+            {/* "Are you sure?" sheets (askFirst), instead of the browser's own pop-ups. */}
+            <ConfirmHost />
         </AppShell>
     );
 }
