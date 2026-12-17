@@ -357,7 +357,8 @@ final class Assistant
         preg_match_all(self::URL_PATTERN, $answer, $m);
         $out = [];
         foreach (array_unique($m[0]) as $url) {
-            $clean = rtrim($url, '.,;:!?*');
+            // A full stop, a closing curly quote or the like after it is the sentence's (as Telegram\Links reads it).
+            $clean = preg_replace('/[.,;:!?*…”’»]+$/u', '', $url) ?? rtrim($url, '.,;:!?*');
             $norm = self::normaliseUrl($clean);
             if (isset($set[$norm])) {
                 continue;
@@ -429,7 +430,7 @@ final class Assistant
         $today = now('Europe/London')->format('l j F Y');
         $name = Setting::get('business_name') ?: 'the owner';
         $style = $channel === 'telegram'
-            ? 'Reply in plain text for a phone message: short, no tables, under 1,500 characters.'
+            ? 'Reply in plain text for a phone message: short, no tables, under 1,500 characters. Links to Expend become buttons under your message, named by where they go: put each at the end of its own line after a colon, never in brackets or quotes, and don’t write "here" or "click". For a list of jobs or invoices, start each line with • and its name, then its link.'
             : 'Use short paragraphs or bullet lists. Use a small table only when comparing figures.';
         $boundary = TaxLaw::planningBoundary();
         $allowed = implode("\n", array_map(fn ($l) => '  - '.$l, $boundary['allowed'] ?? []));

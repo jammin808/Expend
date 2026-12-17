@@ -261,7 +261,8 @@ class JobFinishedNudges extends Command
             $ok = (bool) (Telegram::api('sendMessage', ['chat_id' => $chat, 'text' => $text, 'disable_web_page_preview' => true]
                 + ($keyboard !== [] ? ['reply_markup' => ['inline_keyboard' => $keyboard]] : []))['ok'] ?? false);
 
-            return $ok || (bool) (Telegram::api('sendMessage', ['chat_id' => $chat, 'text' => $fallback, 'disable_web_page_preview' => true])['ok'] ?? false);
+            // Sent again as written, its link left in the words: with no buttons, the only way to get you there.
+            return $ok || Telegram::sendPlain($chat, $fallback);
         } catch (Throwable $e) {
             report($e);
 

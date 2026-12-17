@@ -141,6 +141,24 @@ class QuickTelegramTest extends TestCase
         $this->assertSame([], $this->ai->requests, 'Never the assistant');
     }
 
+    /** Its link is "Open the expense" (as a reply about it says), and stays under the message once a press has added it. */
+    public function test_adding_it_keeps_its_open_the_expense_button(): void
+    {
+        $this->message(['text' => '£12.50 parking'], 9);
+        $offer = $this->botSaid()[0];
+        $entry = QuickEntry::query()->sole();
+        $link = ['text' => 'Open the expense', 'url' => url('/go?to=/quick/entries/'.$entry->id)];
+        $this->assertContains($link, $offer['rows'][1]);
+
+        // Pressed as Telegram sends a press: with the message's words and keyboard as shown.
+        Telegram::handleButton(['id' => 'q1', 'data' => $this->button($offer['rows'], 'Cash'), 'message' => ['message_id' => 101, 'chat' => ['id' => 42],
+            'date' => now()->timestamp, 'text' => $offer['text'], 'reply_markup' => ['inline_keyboard' => $offer['rows']]]], app(TodoActions::class));
+
+        $this->assertSame('added', $entry->fresh()->status);
+        $this->assertStringContainsString('✓ Added as a cash expense', $this->lastEdit()['text']);
+        $this->assertSame([[$link]], $this->lastEdit()['rows'], 'Its buttons go; its link stays');
+    }
+
     public function test_a_question_still_goes_to_the_assistant(): void
     {
         $this->message(['text' => 'How much did I spend on parking?'], 8);
@@ -166,6 +184,23 @@ class QuickTelegramTest extends TestCase
         $fresh = $this->lastEdit();
         $this->press($this->button($fresh['rows'], 'Cash'), 101);
         $this->assertSame(-1500, ManualExpense::query()->sole()->amount_pence);
+    }
+
+    public function test_a_reply_to_one_already_added_says_so_with_a_button_to_it(): void
+    {
+        $this->message(['text' => '£12.50 parking'], 9);
+        $this->press($this->button($this->botSaid()[0]['rows'], 'Cash'), 101);
+        $entry = QuickEntry::query()->sole();
+        $this->assertSame('added', $entry->status);
+
+        $this->message(['text' => '£15', 'reply_to_message' => ['message_id' => 101]], 10);
+
+        // The link to it is a button, not an address in the words (Telegram::api).
+        $said = $this->botSaid();
+        $last = end($said);
+        $this->assertSame('That one is added as a cash expense already: change it in Expend.', $last['text']);
+        $this->assertSame([[['text' => 'Open the expense', 'url' => url('/go?to=/quick/entries/'.$entry->id)]]], $last['rows']);
+        $this->assertSame(1250, $entry->fresh()->amount_minor, 'Not changed');
     }
 
     public function test_change_shows_category_job_and_day_buttons_that_redraw_with_fresh_buttons(): void

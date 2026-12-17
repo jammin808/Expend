@@ -160,7 +160,7 @@ class PossibleJobTodoTest extends TestCase
 
         $awards->update(['ends_on' => '2026-12-06']); // the job moved since the message
         Telegram::handleButton(['id' => 'q1', 'data' => $button, 'message' => ['message_id' => 7, 'chat' => ['id' => 42], 'date' => now()->timestamp, 'text' => 'To do']], app(TodoActions::class));
-        Http::assertSent(fn (Request $r) => str_contains($r->url(), 'answerCallbackQuery') && str_contains((string) ($r['text'] ?? ''), 'This changed since: open it in Expend'));
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), 'answerCallbackQuery') && str_contains((string) ($r['text'] ?? ''), 'This has changed since this message, so nothing was done'));
         $this->assertSame('open', $c->fresh()->status);
     }
 

@@ -161,7 +161,11 @@ class AlertsTest extends TestCase
         foreach (['alex.smith', 'acme.example', 'AB12345678', '4029357733'] as $secret) {
             $this->assertStringNotContainsString($secret, $all, $secret);
         }
-        $this->assertContains("⚠ Send invoice INV-0001 (£650.00)\n".url('/invoices/1'), $texts, 'Title, amount and its own link');
-        $this->assertContains("⚠ Charged twice? TFL TRAVEL REF:[ref] (£20.00)\n".url('/todo'), $texts, 'A link carrying a reference goes to the to-do list instead');
+        // The link is a button under the words (Telegram::api), never a bare address in them.
+        $links = fn (string $text) => array_column(array_merge(...(collect($this->sends())->firstWhere('text', $text)['reply_markup']['inline_keyboard'] ?? [[]])), 'url', 'text');
+        $this->assertContains('⚠ Send invoice INV-0001 (£650.00)', $texts, 'Title and amount');
+        $this->assertSame(url('/invoices/1'), $links('⚠ Send invoice INV-0001 (£650.00)')['Open the invoice'] ?? null, 'Its own link');
+        $this->assertContains('⚠ Charged twice? TFL TRAVEL REF:[ref] (£20.00)', $texts);
+        $this->assertSame(url('/todo'), $links('⚠ Charged twice? TFL TRAVEL REF:[ref] (£20.00)')['Open the to-do list'] ?? null, 'A link carrying a reference goes to the to-do list instead');
     }
 }

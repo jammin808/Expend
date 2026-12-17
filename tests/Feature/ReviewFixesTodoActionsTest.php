@@ -171,8 +171,8 @@ class ReviewFixesTodoActionsTest extends TestCase
         $this->post("/todo/inv_send/{$invoice->id}", ['fp' => Fingerprints::of('inv_send', (string) $invoice->id)])->assertSessionHas('success', fn ($m) => str_contains($m, 'already emailed'));
 
         Mail::assertQueued(InvoiceEmail::class, 1);
-        Http::assertSent(self::answered('q1', 'This changed since: open it in Expend'));
-        Http::assertSent(self::answered('q2', 'This changed since: open it in Expend'));
+        Http::assertSent(self::answered('q1', 'This has changed since this message, so nothing was done'));
+        Http::assertSent(self::answered('q2', 'This has changed since this message, so nothing was done'));
         Http::assertSent(self::answered('q3', 'already emailed to pay@client.example'));
         $this->assertSame('pay@client.example', $invoice->fresh()->sent_to);
     }
@@ -221,7 +221,7 @@ class ReviewFixesTodoActionsTest extends TestCase
         // In the app, or an old button on another message: still one draft.
         $this->post("/todo/job_invoice/{$job->id}", ['fp' => Fingerprints::of('job_invoice', (string) $job->id)])->assertSessionHas('success', fn ($m) => str_contains($m, 'already has a draft invoice'));
         $this->press($button, 4, 'q3'); // offered before the draft: refused as changed since
-        Http::assertSent(self::answered('q3', 'This changed since'));
+        Http::assertSent(self::answered('q3', 'This has changed since this message'));
         $this->assertSame(1, $drafts());
 
         // Once it's issued, no new full-fee draft.
@@ -496,7 +496,7 @@ class ReviewFixesTodoActionsTest extends TestCase
         // Monday's digest went before that reminder: its button, pressed afterwards, doesn't send another (since M7 it's
         // refused as changed since: the invoice was chased after it was offered).
         $this->press($digest, 49, 'q2', Carbon::parse('2026-11-02 08:47:00'));
-        Http::assertSent(self::answered('q2', 'This changed since'));
+        Http::assertSent(self::answered('q2', 'This has changed since this message'));
         $this->assertSame(1, (int) $invoice->fresh()->reminder_count);
 
         // Next week's nudge, pressed earlier in the day than last week's reminder went: it sends.

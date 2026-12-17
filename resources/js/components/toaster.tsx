@@ -106,7 +106,7 @@ export function toast(text: string, tone: 'success' | 'error' = 'success', actio
 /**
  * Press a to-do button (posted to /todo/{code}/{id} with the fingerprint of what it was shown on). The answer comes
  * back as the page's message: what was done, with its Undo and what to do next, or why it wasn't ("This changed
- * since: open it in Expend. Nothing was done"). No answer at all is said in words too.
+ * since the page was shown, so nothing was done"). No answer at all is said in words too.
  */
 export function pressTodo(
     b: { code: string; id: string; fp?: string | null },
@@ -206,7 +206,7 @@ export function Toaster() {
 
     useEffect(() => {
         push = (raw) => {
-            // An address in the words (Telegram needs them written out) becomes a button, unless one already goes there.
+            // An address in the words (the server writes them out) becomes a button, unless one already goes there.
             const { text, hrefs } = withoutLinks(raw.text);
             const extra = hrefs
                 .filter((h) => !raw.actions.some((a) => a.href && localPath(a.href) === localPath(h)))

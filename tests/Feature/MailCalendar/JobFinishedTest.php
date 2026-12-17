@@ -165,6 +165,13 @@ class JobFinishedTest extends TestCase
         $this->artisan('ledger:job-finished')->assertSuccessful();
         $this->assertSame('Acme Awards: last day was yesterday. All done? Marking it done gets its invoice ready to check.'."\n".url('/jobs/'.$job->id), end($this->sent)['text']);
         $this->assertSame([$job->id.'@2026-12-04T23:59'], array_keys(JobFinishedNudges::told()));
+        // Only the message sent again as plain text, after Telegram refused the buttons, has the link in its words
+        // (Telegram::sendPlain): the one with buttons had it as a button.
+        $messages = $this->messages();
+        $this->assertCount(2, $messages);
+        $this->assertStringNotContainsString(url('/'), $messages[0]['text']);
+        $this->assertContains(['text' => 'Open the job', 'url' => url('/jobs/'.$job->id)], array_merge(...$messages[0]['reply_markup']['inline_keyboard']));
+        $this->assertArrayNotHasKey('reply_markup', $messages[1]);
     }
 
     public function test_three_jobs_on_one_morning_go_as_one_message_and_not_yet_asks_again_when_it_ends(): void

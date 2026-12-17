@@ -144,7 +144,11 @@ class MorningReportTest extends TestCase
         $this->assertStringContainsString('Invoice '.$invoice->number, $reports[0]);
         // Unpaid and not yet sent are two things to do about one invoice: its money is counted once.
         $this->assertStringContainsString('You may be owed £450.00', $reports[0]);
-        $this->assertStringContainsString(url('/intel'), $reports[0]);
+        // Its link is the button under it, not an address in the words.
+        $this->assertStringEndsWith("\n\nMore in the overnight report.", $reports[0]);
+        $this->assertStringNotContainsString(url('/'), $reports[0]);
+        $report = Http::recorded(fn (Request $r) => str_contains($r->url(), '/sendMessage') && str_starts_with((string) $r['text'], 'What Expend found'))->first()[0];
+        $this->assertSame([[['text' => 'Open the overnight report', 'url' => url('/intel')]]], $report['reply_markup']['inline_keyboard']);
         // Long overdue is critical, but not alerted on its own: the weekday nudge carries it, with its reminder button.
         $this->assertCount(0, array_filter($sent, fn ($t) => str_starts_with($t, '⚠ Invoice '.$invoice->number)));
     }
@@ -189,7 +193,7 @@ class MorningReportTest extends TestCase
 
         Setting::put('intel_report_detail', 'counts');
         $short = MorningReport::telegram($report, 'counts');
-        $this->assertSame("What Expend found and did overnight\n".$report['line']."\nMore: ".url('/intel'), $short);
+        $this->assertSame("What Expend found and did overnight\n".$report['line']."\nMore in the overnight report: ".url('/intel'), $short);
         $this->assertStringNotContainsString('ACME', $short);
     }
 

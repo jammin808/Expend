@@ -7,6 +7,7 @@ use App\Domain\Intel\AuditContext;
 use App\Domain\Intel\ReceiptMatch;
 use App\Domain\Ledger\ManualExpenses;
 use App\Domain\Matching\Categoriser;
+use App\Domain\Telegram\Links;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\ChangedSince;
 use App\Domain\Todo\TodoActions;
@@ -32,7 +33,7 @@ use Throwable;
  * Expenses texted to the Telegram bot ("£12.50 parking Leeds"), or sent as a photo with such a caption: a draft
  * (a quick entry with status draft, keyed tg:<chat>:<message id>, so an update delivered twice makes one) and one
  * message with buttons that decide in the chat: how you paid (or Add it, when the text said), Change… (category, job
- * and day, redrawn with fresh buttons after each press), Not an expense, and Open in Expend. Nothing is added until a
+ * and day, redrawn with fresh buttons after each press), Not an expense, and Open the expense. Nothing is added until a
  * button is pressed.
  *
  * Every button is the to-do action qx ("<entry>:<verb>"), bound to what it was shown on (Todo\Fingerprints): a press
@@ -243,14 +244,14 @@ final class QuickTelegram
         return implode("\n", $lines);
     }
 
-    /** @return list<list<array>> how you paid (or Add it), then Change…, Not an expense and Open in Expend */
+    /** @return list<list<array>> how you paid (or Add it), then Change…, Not an expense and Open the expense */
     public function mainKeyboard(QuickEntry $e): array
     {
         $pay = $e->paid_with
             ? [['Add it', 'qx', $e->id.':add']]
             : [['Business card', 'qx', $e->id.':card'], ['Personal card', 'qx', $e->id.':personal'], ['Cash', 'qx', $e->id.':cash']];
 
-        return [$pay, [['Change…', 'qx', $e->id.':edit'], ['Not an expense', 'qx', $e->id.':cancel'], ['url' => url('/go?to=/quick/entries/'.$e->id), 'text' => 'Open in Expend']]];
+        return [$pay, [['Change…', 'qx', $e->id.':edit'], ['Not an expense', 'qx', $e->id.':cancel'], ['url' => $url = url('/go?to=/quick/entries/'.$e->id), 'text' => Links::words($url)]]];
     }
 
     /** @return list<list<array>> six categories (your chips), up to three jobs near the day and No job, Today and Yesterday, Back */
@@ -296,7 +297,7 @@ final class QuickTelegram
             : 'telegram_press:'.$chatId.':'.$messageId.':'.($query['data'] ?? '');
         if (! Cache::add($press, '', now()->addMinutes(10))) {
             $earlier = (string) Cache::get($press);
-            Telegram::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => mb_substr($earlier !== '' ? $earlier : 'Already on it.', 0, 190)]);
+            Telegram::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => $earlier !== '' ? $earlier : 'Already on it.']);
 
             return;
         }
@@ -349,22 +350,25 @@ final class QuickTelegram
             Cache::forget($press);
         }
         TodoList::forget();
-        Telegram::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => mb_substr($answer, 0, 190)]);
+        // The words are cut to Telegram's limits once their links are buttons (Telegram::api): a refusal's "open it…"
+        // keeps its link as a button under the message.
+        Telegram::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => $answer]);
         if ($keyboard !== null) {
-            Telegram::api('editMessageText', ['chat_id' => $chatId, 'message_id' => $messageId, 'text' => mb_substr((string) $text, 0, 4000), 'disable_web_page_preview' => true,
+            Telegram::api('editMessageText', ['chat_id' => $chatId, 'message_id' => $messageId, 'text' => (string) $text, 'disable_web_page_preview' => true,
                 'reply_markup' => ['inline_keyboard' => Telegram::keyboard($keyboard)]]);
 
             return;
         }
+        // Its buttons go, as a press can't be made twice; its link (Open the expense) stays.
         Telegram::api('editMessageText', ['chat_id' => $chatId, 'message_id' => $messageId, 'disable_web_page_preview' => true,
-            'text' => mb_substr(($query['message']['text'] ?? '')."\n\n".$answer, 0, 4000)]);
+            'text' => ($query['message']['text'] ?? '')."\n\n".$answer], Telegram::pressedLinks($query));
     }
 
     /** Show a draft's message again (after a reply changed it), with fresh buttons. */
     private function redraw(QuickEntry $e, string $text, array $rows): void
     {
         if ($e->telegram_message_id) {
-            Telegram::api('editMessageText', ['chat_id' => $e->telegram_chat_id, 'message_id' => $e->telegram_message_id, 'text' => mb_substr($text, 0, 4000),
+            Telegram::api('editMessageText', ['chat_id' => $e->telegram_chat_id, 'message_id' => $e->telegram_message_id, 'text' => $text,
                 'disable_web_page_preview' => true, 'reply_markup' => ['inline_keyboard' => Telegram::keyboard($rows)]]);
 
             return;

@@ -97,7 +97,7 @@ class FingerprintReviewTest extends TestCase
         $button = Telegram::callbackData('opp_decline', (string) $other->id);
         $other->update(['starts_on' => '2025-07-27', 'ends_on' => '2025-07-27']);
         $this->press($button, 'q2', 8);
-        Http::assertSent(self::answered('q2', 'This changed since: open it in Expend'));
+        Http::assertSent(self::answered('q2', 'This has changed since this message, so nothing was done'));
         $this->assertSame('offered', $other->fresh()->status);
     }
 
@@ -121,7 +121,7 @@ class FingerprintReviewTest extends TestCase
         $button = Telegram::callbackData('fnd_snooze', $g->id.':later');
         $g->update(['reopened' => 1, 'title' => 'Fines and interest for 2024-25: £100.03']);
         $this->press($button, 'q2', 8);
-        Http::assertSent(self::answered('q2', 'This changed since'));
+        Http::assertSent(self::answered('q2', 'This has changed since this message'));
         $this->assertSame(1, TodoDismissal::query()->count());
     }
 

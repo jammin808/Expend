@@ -1019,7 +1019,7 @@ on, or suggested on, a line in a locked year.
 **Android share sheet and iPhone through Telegram.** On Android, Expend is in the share sheet for photos, PDFs and text
 (a bank notification such as "You spent £7.20 at Pret" is read into the form). On an iPhone, share photos and PDFs to
 your Telegram bot, or text it "£12.50 parking Leeds": the bot answers with how you paid as buttons ([Cash] [Personal
-card] [Business card], or [Add it]; [Change…], [Not an expense], [Open in Expend]). The same text rules run on the
+card] [Business card], or [Add it]; [Change…], [Not an expense], [Open the expense]). The same text rules run on the
 phone and on the server (`QuickText::parse` and `parseText`, both checked against `tests/fixtures/quick-text.json`). A
 question ("how much can I claim for parking") goes to the assistant, not into a draft.
 
@@ -1347,11 +1347,44 @@ Links within Expend to a part of a page (Connect Gmail and Turn on email to Sett
 within the app without reloading it and scroll to that part. The demo statement records how many rows it holds and
 its dates, so its Undo sheet says "Its 7 transactions stop counting."
 
+**Links in Telegram** (17 Dec 2026). Telegram never shows a bare link to Expend. Everything Expend sends there (a
+message, the message a press changes, the toast a press gets, and a caption) goes through `Telegram::api`, which takes
+links to Expend and to Gmail out of the words (`Telegram\Links::split`) and puts each on a button with words under the
+message, on a row of its own after the press buttons, and never twice for the same address. A reply sent in parts has
+them under its last part. The button's words come from the same table as the web toaster's Open button (`Links::WORDS`
+and `OPEN_WORDS` in `resources/js/lib/todo.ts`, kept the same by a test): `/todo` is "Open the to-do list", an
+invoice's `#payments` "Link a payment", `/intel` "Open the overnight report", `/jobs/finder` "Open Possible jobs",
+a quick entry "Open the expense", anything else of Expend "Open in Expend", Gmail "Open in Gmail". Two links that would
+get the same words are named by their list items when each is a line of its own ("• Arena load-in, Mon: …" is [Open
+Arena load-in]), otherwise numbered ("Open the job (1)"). A link is read as the assistant's own check reads one: it ends
+at a space, a closing bracket or quote or `>`, and a full stop, comma, ! or ? after it is the sentence's. A bracket,
+quote or bold mark round it goes with it ("Arena load-in (https://…)." reads "Arena load-in."), a comma or "and" that
+brought it in goes when the sentence ends there ("…you mean, https://…?" reads "…you mean?"), "The job is “https://…”."
+reads "The job is below.", links listed with commas or "and" go with what's between them, and "…open it here: https://…"
+reads "…open it below". The web reads the server's words
+the same way (`withoutLinks()`, run on the same messages by the test). Links to other sites stay in the words as
+written. A toast can't hold a button, so its link just goes from the words and the message the press changes gets the
+button, a refusal's included ("It's been decided since this message, so it wasn't changed: check it in Transactions."
+with [Open Transactions]). A press keeps the links the message had (Telegram sends its keyboard with the press): Snooze
+a week or Not relevant… on an alert leaves its [Open the invoice] under the answer or the reasons, and a quick entry
+keeps [Open the expense] once added. The server's words keep their address, so the web toaster still shows the same
+words and its Open button; refusals that send you to a page carry its address for both ("This one needs a look: open it
+in Stays & travel." [Open Stays & travel], "That cost's job has no client: say who it's for on the job's page." [Open the
+job], "Decide on the possible job in Connections" [Open Connections]). Messages that read badly without the link were
+reworded: the Monday list ends "The most urgent below; everything is on the to-do list." [Open the to-do list], the
+morning report "More in the overnight report." [Open the overnight report], and a press on something changed since
+"This has changed since this message, so nothing was done: check it on the to-do list." [Open the to-do list]. When
+Telegram refuses a message because of those buttons, it's sent again as written, links in the words; so is "finished
+yesterday"'s plain message when Telegram refuses its buttons (`Telegram::sendPlain`). A link to Expend in an assistant
+answer that nothing it looked at has is written as its path (`/jobs/99`) wherever it is, in quotes or brackets too,
+never a button, and flagged under the answer as before. The assistant is told that its links to Expend become buttons:
+each at the end of its own line after a colon, never in brackets or quotes, with no "here".
+
 **Not built** (owner decisions or later): credit notes and automatic credits; disbursements; VAT on invoices; a VAT
 watch on supplies made; the claim pack; Expend learning an arrangement by itself; converting costs into another
 currency for a foreign invoice (they're listed unpriced); receipts attached to invoice emails; statutory interest;
 "Record a past invoice"; per-row "costs to charge" on the client list (one batched figure per client); a "which
-client was this cost for?" button; server replies worded for Telegram (a refusal in Telegram can still carry a bare link); the price form with source chips, the PO
+client was this cost for?" button; the price form with source chips, the PO
 prompts ("Ask for it", "Use its lines") and the "statements behind" warning on the check screen; and "Recharge to the
 client" on the quick add screen (§6.12).
 

@@ -1317,7 +1317,9 @@ totals. Notes (the AI spent, routine double-checks, reads waiting for budget, a 
 message on their own.
 
 Telegram carries merchant names and amounts, as the Monday digest does today, but no account numbers, references
-or addresses. `intel_report_detail = counts` reduces it to counts and a link.
+or addresses. `intel_report_detail = counts` reduces it to counts and a link. The report ends "More in the overnight
+report." with its link as a button, [Open the overnight report] (since 17 Dec 2026 no Telegram text carries a bare link
+to Expend: docs/PLAN.md, "Links in Telegram").
 
 ### 7.2 The to-do list (same page and buttons)
 
@@ -1409,13 +1411,17 @@ for an invoice-to-job link (an issued invoice is never changed).
   64-byte limit (M7). `handleButton` splits into 4 parts and still accepts old 3-part buttons for codes that don't
   decide anything. A press on changed state answers "This changed since: open it in Expend". **As built:** a button
   whose data wouldn't fit is left out, never cut; "Snooze a week" decides something, so an old 3-part snooze button is
-  refused; a press on something already settled says "Already dealt with".
+  refused; a press on something already settled says "Already dealt with". Since 17 Dec 2026 a press on changed state
+  answers "This has changed since this message, so nothing was done: check it on the to-do list.", with [Open the
+  to-do list] under the message (the toast has the words only).
 - Only the paired chat is accepted (as today). The channel is recorded in the audit context.
 - **As built (clients, jobs and invoices, 25 Nov 2026):** `ledger:job-finished` asks "Arena load-in: last day was
   yesterday. All done?" with [Done] [Not yet] / [Cancelled] [Open the job], once per job and finish
   (`settings.job_finished_told`), and once more the morning a "Not finished yet" snooze ends; three or more jobs on one
   morning go as one message. Only the jobs' names (cleaned by `MorningReport::clean`) and links are sent. After a press,
-  `Telegram::handleButton` edits the message with `TodoActions::followUp`'s buttons (links and Undo). Invoice messages
+  `Telegram::handleButton` edits the message with `TodoActions::followUp`'s buttons (links and Undo), a link in the
+  press's answer, a refusal's included, as its button, and the links the message already had (an alert's [Open the
+  invoice] stays after Snooze a week or Not relevant…; docs/PLAN.md, "Links in Telegram"). Invoice messages
   (`ledger:invoice-nudges`) and their quiet rules are in docs/mail-and-calendar.md.
 
 ### 7.7 The assistant

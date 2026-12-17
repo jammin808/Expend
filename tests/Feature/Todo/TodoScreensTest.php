@@ -197,7 +197,7 @@ class TodoScreensTest extends TestCase
         $this->assertSame('OK: Expend won’t ask about INV-0002 for a week. Link the payment when it’s in.', $out['wait']['text']);
         $this->assertSame(['text' => 'That doesn’t fit Acme any more: open it in the Inbox.', 'hrefs' => ['http://127.0.0.1:8624/inbox']], $out['inbox']);
         $this->assertSame(['text' => 'Marked done. Its invoice is ready to check.', 'hrefs' => []], $out['plain']);
-        $this->assertSame(['Link a payment', 'Open the invoice', 'Open the job', 'Open the Inbox', 'Open it'], $out['words']);
+        $this->assertSame(['Link a payment', 'Open the invoice', 'Open the job', 'Open the Inbox', 'Open the enquiry or offer'], $out['words']);
         $this->assertSame(['/jobs/5#days', null], $out['path']);
         $this->assertSame([true, false, false], $out['here']);
         $this->assertSame('/todo/cost_no_charge/tx%3A181%3Aj12', $out['url']);

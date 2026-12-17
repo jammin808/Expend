@@ -43,7 +43,130 @@ final class Telegram
         return Setting::get('telegram_bot_token');
     }
 
-    public static function api(string $method, array $params = []): array
+    /**
+     * The longest text each way of sending words takes, cut after its links are taken out (Links): a message (reply()
+     * sends a longer one in parts), a message changed in place, and the toast a button press gets.
+     */
+    public const TEXT_LIMITS = ['sendMessage' => 3900, 'editMessageText' => 4000, 'answerCallbackQuery' => 190];
+
+    /** The same for the words under a photo or file (its caption), which Expend doesn't send today: Telegram's limit. */
+    public const CAPTION_LIMITS = ['sendPhoto' => 1024, 'sendDocument' => 1024, 'sendVideo' => 1024, 'sendAnimation' => 1024,
+        'sendAudio' => 1024, 'sendVoice' => 1024, 'editMessageCaption' => 1024];
+
+    /**
+     * Call the bot API. Every text Expend sends goes through here (sendMessage, editMessageText, answerCallbackQuery,
+     * and a caption), so none can show a bare link to this site: its links are taken out of the words (Links::split)
+     * and become buttons with words, each on its own row after the message's own buttons, without repeating one already
+     * there for the same address; then $links (as Links::split gives them: reply()'s, already taken out of its words, or
+     * the ones a pressed message had, pressedLinks()). A toast can't hold a button, so there the link only goes (the
+     * message the press changes gets it). When Telegram refuses a message because of those buttons, it's sent again as
+     * it was written, links and all (with $links each on a line of its own): the only way left to get you there (as
+     * JobFinishedNudges' plain-text message, sendPlain()).
+     *
+     * @param  list<array{url: string, text: string}>  $links
+     */
+    public static function api(string $method, array $params = [], array $links = []): array
+    {
+        [$field, $limit] = self::wordsOf($method);
+        if ($field === null || ! is_string($params[$field] ?? null)) {
+            return self::post($method, $params);
+        }
+        $written = $params;
+        $extra = array_column(array_filter($links, fn (array $l) => ! str_contains($params[$field], $l['url'])), 'url');
+        if ($extra !== []) {
+            $written[$field] = implode("\n", array_filter([rtrim($params[$field]), ...array_unique($extra)], fn (string $l) => $l !== ''));
+        }
+        $params = self::withLinkButtons($method, $params, $links);
+        $sent = self::post($method, $params);
+        $added = ($params['reply_markup'] ?? null) !== ($written['reply_markup'] ?? null);
+        if ($added && ! ($sent['ok'] ?? false) && preg_match('/url|button|keyboard/i', (string) ($sent['description'] ?? '')) === 1) {
+            return self::post($method, [$field => mb_substr($written[$field], 0, $limit)] + $written);
+        }
+
+        return $sent;
+    }
+
+    /**
+     * A message sent exactly as written, its links left in the words: only for one sent again as plain text because
+     * Telegram refused its buttons (JobFinishedNudges), where a link in the words is the only way to get you there.
+     */
+    public static function sendPlain(string|int $chatId, string $text): bool
+    {
+        return (bool) (self::post('sendMessage', ['chat_id' => $chatId, 'text' => mb_substr($text, 0, self::TEXT_LIMITS['sendMessage']), 'disable_web_page_preview' => true])['ok'] ?? false);
+    }
+
+    /**
+     * A text's links to this site (or Gmail) out of its words and on buttons (api()), then $links: for a toast, only out
+     * of its words. The words are cut to their limit afterwards, so a cut never splits a link.
+     *
+     * @param  list<array{url: string, text: string}>  $links
+     */
+    public static function withLinkButtons(string $method, array $params, array $links = []): array
+    {
+        [$field, $limit] = self::wordsOf($method);
+        if ($field === null) {
+            return $params;
+        }
+        $split = Links::split((string) ($params[$field] ?? ''));
+        $all = [];
+        foreach ([...$split['links'], ...$links] as $link) {
+            $all[$link['url']] ??= $link;
+        }
+        // A message that was only a link still says where it goes.
+        $text = $split['text'] !== '' ? $split['text'] : implode(' · ', array_column($all, 'text'));
+        $params[$field] = mb_substr($text, 0, $limit);
+        $markup = $params['reply_markup'] ?? null;
+        if ($method === 'answerCallbackQuery' || $all === [] || ($markup !== null && ! isset($markup['inline_keyboard']))) {
+            return $params;
+        }
+        $keyboard = $markup['inline_keyboard'] ?? [];
+        $there = array_filter(array_column(array_merge([], ...array_values($keyboard)), 'url'));
+        foreach ($all as $link) {
+            if (! in_array($link['url'], $there, true)) {
+                $keyboard[] = [['text' => $link['text'], 'url' => $link['url']]];
+                $there[] = $link['url'];
+            }
+        }
+        $params['reply_markup'] = ['inline_keyboard' => $keyboard];
+
+        return $params;
+    }
+
+    /** Which field of a call holds words (text or caption) and the longest they may be, or [null, 0] for none. */
+    private static function wordsOf(string $method): array
+    {
+        return match (true) {
+            isset(self::TEXT_LIMITS[$method]) => ['text', self::TEXT_LIMITS[$method]],
+            isset(self::CAPTION_LIMITS[$method]) => ['caption', self::CAPTION_LIMITS[$method]],
+            default => [null, 0],
+        };
+    }
+
+    /**
+     * The link buttons on the message a press was made on (Telegram sends its keyboard with the press), for the message
+     * the press changes to keep: a press never takes away the way to the page it's about (an alert's "Open the
+     * invoice", whose address is no longer in its words). Only links to this site or Gmail, each address once.
+     *
+     * @return list<array{url: string, text: string}>
+     */
+    public static function pressedLinks(array $query): array
+    {
+        $links = [];
+        foreach ((array) ($query['message']['reply_markup']['inline_keyboard'] ?? []) as $row) {
+            foreach ((array) $row as $b) {
+                $url = is_array($b) ? ($b['url'] ?? null) : null;
+                if (is_string($url) && Links::ours($url)) {
+                    $words = is_string($b['text'] ?? null) && trim($b['text']) !== '' ? $b['text'] : Links::words($url);
+                    $links[$url] ??= ['url' => $url, 'text' => mb_substr($words, 0, 64)];
+                }
+            }
+        }
+
+        return array_values($links);
+    }
+
+    /** The bot API itself: only api() and sendPlain() call it. */
+    private static function post(string $method, array $params): array
     {
         $token = self::token();
         if (! $token) {
@@ -108,7 +231,7 @@ final class Telegram
             self::allowButtons();
         }
 
-        return (bool) (self::api('sendMessage', ['chat_id' => $chatId, 'text' => mb_substr($text, 0, 3900), 'disable_web_page_preview' => true]
+        return (bool) (self::api('sendMessage', ['chat_id' => $chatId, 'text' => $text, 'disable_web_page_preview' => true]
             + ($rows ? ['reply_markup' => ['inline_keyboard' => $rows]] : []))['ok'] ?? false);
     }
 
@@ -124,7 +247,7 @@ final class Telegram
         if ($keyboard) {
             self::allowButtons();
         }
-        $sent = self::api('sendMessage', ['chat_id' => $chatId, 'text' => mb_substr($text, 0, 3900), 'disable_web_page_preview' => true]
+        $sent = self::api('sendMessage', ['chat_id' => $chatId, 'text' => $text, 'disable_web_page_preview' => true]
             + ($keyboard ? ['reply_markup' => ['inline_keyboard' => $keyboard]] : []));
 
         return ($sent['ok'] ?? false) && is_numeric($sent['result']['message_id'] ?? null) ? (int) $sent['result']['message_id'] : null;
@@ -142,7 +265,7 @@ final class Telegram
             self::allowButtons();
         }
 
-        return (bool) (self::api('sendMessage', ['chat_id' => $chatId, 'text' => mb_substr($text, 0, 3900), 'disable_web_page_preview' => true]
+        return (bool) (self::api('sendMessage', ['chat_id' => $chatId, 'text' => $text, 'disable_web_page_preview' => true]
             + ($keyboard ? ['reply_markup' => ['inline_keyboard' => $keyboard]] : []))['ok'] ?? false);
     }
 
@@ -188,7 +311,7 @@ final class Telegram
         foreach ($buttons as $b) {
             if (isset($b['url'])) {
                 // A link (Open in Expend, Open in Gmail): only to this site, or to your Gmail.
-                if (is_string($b['url']) && (str_starts_with($b['url'], url('/')) || str_starts_with($b['url'], self::GMAIL))) {
+                if (is_string($b['url']) && Links::ours($b['url'])) {
                     $row[] = ['text' => (string) ($b['text'] ?? 'Open in Expend'), 'url' => $b['url']];
                 }
 
@@ -269,7 +392,7 @@ final class Telegram
             return 0;
         }
         $summary = collect($list['counts'])->map(fn ($n, $g) => '• '.$n.' '.mb_strtolower(TodoList::GROUPS[$g]))->implode("\n");
-        self::reply($chatId, "This week: {$list['total']} ".($list['total'] === 1 ? 'thing needs' : 'things need')." you.\n{$summary}\n\nThe most urgent below. Everything: ".url('/todo'));
+        self::reply($chatId, "This week: {$list['total']} ".($list['total'] === 1 ? 'thing needs' : 'things need')." you.\n{$summary}\n\nThe most urgent below; everything is on the to-do list: ".url('/todo'));
         $items = array_slice($list['items'], 0, $max);
         // Findings (not routine items) can be snoozed or set aside from the chat, by the finding's id.
         $findings = Finding::query()->whereIn('key', array_column($items, 'key') ?: [''])->pluck('id', 'key');
@@ -316,8 +439,9 @@ final class Telegram
     /**
      * A button press: only from your paired chat, and only the to-do actions. Its data is t|code|id|fp: a button that
      * decides something carries the fingerprint of what it was offered on, and is refused when that has changed since
-     * ("This changed since: open it in Expend"). An old button without one (t|code|id) still works for what decides
-     * nothing (a re-check, or "Not relevant…" asking why); for anything else it's refused, with the same advice.
+     * ("This has changed since this message, so nothing was done: check it on the to-do list.", with its button). An
+     * old button without one (t|code|id) still works for what decides nothing (a re-check, or "Not relevant…" asking
+     * why); for anything else it's refused, with the same advice.
      */
     public static function handleButton(array $query, TodoActions $actions): void
     {
@@ -350,8 +474,10 @@ final class Telegram
                 return;
             }
             self::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => 'Why isn’t it relevant?']);
+            // The message's links stay under the reasons (an alert's Open the invoice), as the press's answer keeps them.
+            $kept = array_map(fn (array $l) => [['text' => $l['text'], 'url' => $l['url']]], self::pressedLinks($query));
             self::api('editMessageReplyMarkup', ['chat_id' => $chatId, 'message_id' => $query['message']['message_id'] ?? 0,
-                'reply_markup' => ['inline_keyboard' => self::reasonButtons($finding)]]);
+                'reply_markup' => ['inline_keyboard' => [...self::reasonButtons($finding), ...$kept]]]);
 
             return;
         }
@@ -367,7 +493,7 @@ final class Telegram
         if (! Cache::add($press, '', now()->addMinutes(10))) {
             // The same answer as the first press, without doing it again.
             $earlier = (string) Cache::get($press);
-            self::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => mb_substr($earlier !== '' ? $earlier : 'Already on it.', 0, 190)]);
+            self::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => $earlier !== '' ? $earlier : 'Already on it.']);
 
             return;
         }
@@ -390,14 +516,17 @@ final class Telegram
             Cache::forget($press); // didn't happen: pressing again (once it's sorted out) tries again
         }
         TodoList::forget();
-        self::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => mb_substr($result, 0, 190)]);
+        // The toast: its words only (a link in them goes; the message below gets its button).
+        self::api('answerCallbackQuery', ['callback_query_id' => $query['id'] ?? '', 'text' => $result]);
         // What to offer next, after a press that did something: a link to what it made, and Undo (TodoActions::followUp),
-        // each bound to what the press left. Otherwise the buttons go, as a press can't be made twice.
+        // each bound to what the press left. Otherwise the press buttons go, as a press can't be made twice. Either way
+        // a link in the answer ("…open it in the Inbox") stays as its button (api()), a refusal's included, and so do
+        // the message's own links (pressedLinks(): an alert's Open the invoice, no longer in its words).
         $next = str_starts_with($result, '✓ ') ? self::keyboard(array_map(fn (array $b) => [$b], self::followUpButtons($code, $id))) : [];
         self::api('editMessageText', [
             'chat_id' => $chatId, 'message_id' => $query['message']['message_id'] ?? 0,
-            'text' => mb_substr(($query['message']['text'] ?? '')."\n\n".$result, 0, 4000), 'disable_web_page_preview' => true,
-        ] + ($next !== [] ? ['reply_markup' => ['inline_keyboard' => self::rows($next)]] : []));
+            'text' => ($query['message']['text'] ?? '')."\n\n".$result, 'disable_web_page_preview' => true,
+        ] + ($next !== [] ? ['reply_markup' => ['inline_keyboard' => self::rows($next)]] : []), self::pressedLinks($query));
     }
 
     /** A press's follow-up buttons; nothing when working them out goes wrong (the press itself is done). */
@@ -427,16 +556,27 @@ final class Telegram
         return [...array_chunk($presses, 2), ...array_map(fn (array $b) => [$b], $links)];
     }
 
-    /** What a press on something changed since it was sent (or on an old button) is told: nothing was done. */
+    /**
+     * What a press on something changed since it was sent (or on an old button) is told: nothing was done. Its link is
+     * the to-do list's button under the message (in a toast, the words alone still say where to look).
+     */
     public static function changedText(): string
     {
-        return 'This changed since: open it in Expend. Nothing was done. '.url('/todo');
+        return 'This has changed since this message, so nothing was done: check it on the to-do list. '.url('/todo');
     }
 
+    /**
+     * Send words, in parts when they're longer than a message takes. Their links to this site become buttons under the
+     * last part: the words are split first, and the links (with their words) go to api() with the last part, which
+     * makes them buttons (or, if Telegram refuses those, writes them under its words as they are).
+     */
     public static function reply(string|int $chatId, string $text): void
     {
-        foreach (str_split($text, 3900) as $chunk) {
-            self::api('sendMessage', ['chat_id' => $chatId, 'text' => $chunk, 'disable_web_page_preview' => true]);
+        $split = Links::split($text);
+        $chunks = mb_str_split($split['text'], self::TEXT_LIMITS['sendMessage']) ?: [''];
+        $last = array_key_last($chunks);
+        foreach ($chunks as $n => $chunk) {
+            self::api('sendMessage', ['chat_id' => $chatId, 'text' => $chunk, 'disable_web_page_preview' => true], $n === $last ? $split['links'] : []);
         }
     }
 
@@ -525,7 +665,7 @@ final class Telegram
             $history = AssistantLog::query()->where('channel', 'telegram')->latest()->limit(3)->get()->reverse()
                 ->map(fn ($l) => ['question' => $l->question, 'answer' => (string) $l->answer])->values()->all();
             $answer = $assistant->ask($text, 'telegram', $history);
-            $reply = $answer['answer'];
+            $reply = self::unverifiedAsPaths($answer['answer'], $answer['unmatched']);
             $reply .= self::answerWarnings($answer['unmatched'], $answer['notes'] ?? []);
             self::reply($chatId, $reply);
         } catch (Throwable $e) {
@@ -581,18 +721,41 @@ final class Telegram
             : 'Kept the message from '.$name.'. Nothing in it looks like work offered: '.url('/documents/'.$document->id);
     }
 
-    /** Lines under an assistant answer: figures and links not found anywhere, then things to check before relying on it. */
+    /**
+     * Lines under an assistant answer: figures and links not found anywhere, then things to check before relying on it.
+     * A link to this site among them is named by its path (/jobs/99), so it's never made a button (Links).
+     */
     public static function answerWarnings(array $unmatched, array $notes): string
     {
         $out = '';
         if ($unmatched) {
-            $out .= "\n\n⚠ Not found in your records: ".implode(', ', $unmatched).'. Treat these as unverified.';
+            $named = array_map(fn ($u) => is_string($u) && str_starts_with($u, 'link ') && ($path = Links::path(Links::address(substr($u, 5)) ?? '')) !== null ? 'link '.$path : $u, $unmatched);
+            $out .= "\n\n⚠ Not found in your records: ".implode(', ', $named).'. Treat these as unverified.';
         }
         if ($notes) {
             $out .= "\n\nℹ Check before relying on: ".implode('; ', $notes).'.';
         }
 
         return $out;
+    }
+
+    /**
+     * An assistant answer with its links to this site that nothing it looked at has (Assistant::unmatchedLinks: "link
+     * https://…/jobs/99") written as their paths, wherever they are (in quotes or brackets too): an address it may have
+     * made up is never one tap away. They're flagged under it (answerWarnings()).
+     *
+     * @param  list<string>  $unmatched
+     */
+    public static function unverifiedAsPaths(string $answer, array $unmatched): string
+    {
+        $urls = [];
+        foreach ($unmatched as $u) {
+            if (is_string($u) && str_starts_with($u, 'link ') && ($url = Links::address(substr($u, 5))) !== null) {
+                $urls[] = $url;
+            }
+        }
+
+        return Links::asPaths($answer, $urls);
     }
 
     /**

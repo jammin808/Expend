@@ -42,7 +42,7 @@ Where section 2 or 5 says "every 2 minutes", read "hourly, or on Check now".
   `2026_12_17_000001_add_message_id_to_invoices.php`); the invoice goes with it each time it's sent, and each reminder
   points back to it (In-Reply-To, References), by either mail route.
 - **"Finished yesterday"** (the first step of idea 1). `ledger:job-finished`, daily at 08:37 London: "Acme Awards
-  finished yesterday. Invoice it?" on Telegram with a link to the job, once per job (`settings.job_finished_told`), not
+  finished yesterday. Invoice it?" on Telegram with a button to the job, once per job (`settings.job_finished_told`), not
   for a cancelled or invoiced job or one whose Invoice item you snoozed. No draft is prepared yet (batch 4). *Since 25
   November it asks "All done?" with [Done], which gets the draft ready: see "The money end of batch 4" below.*
 - **Tax pot, phase 1** (idea 2). The dashboard shows what to put aside at the average rate of income tax and Class 4
@@ -80,12 +80,15 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   shown). A job finishes at the end of its last day in London time (`Jobs\JobStage::finishAt`); only jobs that finished
   in the last 60 days are asked about (`JobStage::DONE_WINDOW_DAYS`). It's asked once per job and finish
   (`settings.job_finished_told`, keyed `{job}@{finish}`, so days added later ask again), and once more the morning a
-  "Not finished yet" snooze ends (`{job}@{finish}#{day}`). Three or more jobs on one morning go as one message. A job
-  already done reads "its invoice is ready to check", or with no draft and nothing billed "Draft its invoice?" [Draft it]
-  (`job_invoice`). Done makes or reuses the draft (`Jobs\JobStatus::markDone`, then `InvoiceService::draftForJob`) and
-  `Invoices\InvoiceDraftSync` fills it: the work, the job's travel and expenses (each one listed, ticked where the client
-  usually pays it), mileage, and the client's late costs from earlier jobs. Nothing is issued or sent by it. Issuing takes
-  your two presses on the check screen: **Issue…**, then one of the sheet's buttons.
+  "Not finished yet" snooze ends (`{job}@{finish}#{day}`). Three or more jobs on one morning go as one message. If
+  Telegram refuses the message with its buttons, it's sent again as plain text with its link (the job's, or its draft
+  invoice's; the to-do list's for several jobs) in the words (`Telegram::sendPlain`), as the only way left to get you
+  there (docs/PLAN.md, "Links in Telegram"). A job already done reads "its invoice is ready to check", or with no draft and nothing billed "Draft
+  its invoice?" [Draft it] (`job_invoice`). Done makes or reuses the draft (`Jobs\JobStatus::markDone`, then
+  `InvoiceService::draftForJob`) and `Invoices\InvoiceDraftSync` fills it: the work, the job's travel and expenses (each
+  one listed, ticked where the client usually pays it), mileage, and the client's late costs from earlier jobs. Nothing
+  is issued or sent by it. Issuing takes your two presses on the check screen: **Issue…**, then one of the sheet's
+  buttons.
 - **The booking conversation (section D, step 2).** `Invoices\BookingThread::candidates` picks, in order: the job's PO
   email's conversation (`Gmail\GmailLabeller::poMessages`), the conversation its enquiry or offer came in
   (`opportunities.thread_key`), then other conversations linked to the job from the client's own domains, newest first.

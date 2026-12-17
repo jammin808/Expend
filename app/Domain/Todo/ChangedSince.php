@@ -7,7 +7,7 @@ use InvalidArgumentException;
 /**
  * A to-do press on something that has changed since the button was shown (its fingerprint no longer matches:
  * Fingerprints). Nothing was done; the message says so in plain words. This is the web's wording (you're in Expend
- * already); Telegram says to open it in Expend (Telegram::changedText()).
+ * already); Telegram points to the to-do list (Telegram::changedText()).
  */
 final class ChangedSince extends InvalidArgumentException
 {

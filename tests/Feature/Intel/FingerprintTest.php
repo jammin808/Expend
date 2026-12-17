@@ -91,7 +91,7 @@ class FingerprintTest extends TestCase
         $writer->clear($tx, 'Looked at again', 'matcher');
         $writer->decide($tx->fresh(), AllocationWriter::lines(-4500, 'business_expense', (int) Category::query()->where('code', 'travel_car_hire')->value('id')), 'matcher', false, 'Looks like car hire');
         $this->press($button);
-        Http::assertSent(self::answered('q1', 'This changed since: open it in Expend'));
+        Http::assertSent(self::answered('q1', 'This has changed since this message, so nothing was done'));
         $this->assertSame('suggested', $tx->fresh()->review_status);
 
         // On the web too: refused with a message, nothing done.
@@ -122,7 +122,7 @@ class FingerprintTest extends TestCase
     {
         $doc = Document::query()->create(['source' => 'email', 'original_name' => 'po.pdf', 'sha256' => str_repeat('b', 64), 'stored_path' => 'x', 'kind' => 'po', 'status' => 'extracted']);
         $this->press('t|recheck|document:'.$doc->id, 1, 'q1');
-        Http::assertNotSent(self::answered('q1', 'This changed since'));
+        Http::assertNotSent(self::answered('q1', 'This has changed since this message'));
         Http::assertSent(fn (Request $r) => str_contains($r->url(), 'editMessageText') && str_contains((string) $r['text'], 'To do'));
 
         // "Not relevant…" by a finding's id only asks why: an old one still does.
@@ -133,7 +133,7 @@ class FingerprintTest extends TestCase
         // Anything that decides, from before buttons carried a fingerprint: refused, with what to do.
         $candidate = JobCandidate::query()->create(['title' => 'Maybe a job', 'starts_on' => '2025-08-01', 'ends_on' => '2025-08-01', 'sources' => [], 'reasons' => ['why' => []]]);
         $this->press('t|cand_add|'.$candidate->id, 3, 'q3');
-        Http::assertSent(self::answered('q3', 'This changed since: open it in Expend'));
+        Http::assertSent(self::answered('q3', 'This has changed since this message, so nothing was done'));
         $this->assertSame('open', $candidate->fresh()->status);
         $this->assertSame(0, WorkJob::query()->count());
         // A fingerprint that isn't one: an unknown button.

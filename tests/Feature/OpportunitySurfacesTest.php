@@ -322,7 +322,7 @@ class OpportunitySurfacesTest extends TestCase
             'message' => ['message_id' => (int) $id, 'chat' => ['id' => 777], 'date' => $sentAt, 'text' => 'Offer: Acme Awards']], app(TodoActions::class));
         $press('1', $sentAt, $button);
         $this->assertSame(0, WorkJob::query()->count());
-        Http::assertSent(fn (HttpRequest $r) => str_contains($r->url(), 'answerCallbackQuery') && str_contains($r['text'], 'This changed since'));
+        Http::assertSent(fn (HttpRequest $r) => str_contains($r->url(), 'answerCallbackQuery') && str_contains($r['text'], 'This has changed since this message'));
 
         // A fresh message's button does, and it's recorded as yours in Telegram.
         $press('2', now()->addMinute()->timestamp, Telegram::callbackData('opp_add', (string) $offer->id));

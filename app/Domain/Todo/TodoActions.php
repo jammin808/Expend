@@ -60,6 +60,7 @@ use App\Models\Verification;
 use App\Models\Veto;
 use App\Models\WorkJob;
 use App\Support\Money;
+use App\Support\UkTaxYear;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -298,7 +299,7 @@ final class TodoActions
     private function undo(string $key): string
     {
         if (preg_match(self::UNDOABLE, $key) !== 1) {
-            throw new InvalidArgumentException('That can’t be undone from here: open the to-do list.');
+            throw new InvalidArgumentException('That can’t be undone from here: open the to-do list. '.url('/todo'));
         }
         Dismissals::undo($key, AuditContext::channel() ?? 'web');
 
@@ -568,11 +569,27 @@ final class TodoActions
         $ref = CostRef::fromId($id) ?? throw new InvalidArgumentException('Unknown cost.');
         $client = self::clientOfCost($ref);
         if ($client === null) {
-            throw new InvalidArgumentException('That cost’s job has no client: open it to say who it’s for.');
+            $job = self::jobOfCost($ref);
+            throw new InvalidArgumentException($job !== null
+                ? 'That cost’s job has no client: say who it’s for on the job’s page. '.url('/jobs/'.$job)
+                : 'That cost has no client, so there’s nothing to invoice: check it on the to-do list. '.url('/todo'));
         }
         $draft = app(InvoiceService::class)->draftForClient($client);
 
         return 'A draft for '.$client->name.' is ready with it: check it and press Issue: '.url('/invoices/'.$draft->id);
+    }
+
+    /** The job a cost is on (its own, or its stay's or trip's), or null. */
+    private static function jobOfCost(string $ref): ?int
+    {
+        $p = CostRef::parse($ref);
+        $job = $p['job'] ?? match ($p['type']) {
+            'travel' => TravelItem::query()->whereKey($p['id'])->value('work_job_id'),
+            'trip' => MileageTrip::query()->whereKey($p['id'])->value('work_job_id'),
+            default => null,
+        };
+
+        return $job !== null && WorkJob::query()->whereKey($job)->exists() ? (int) $job : null;
     }
 
     /** The client a cost is charged to: its job's paying client, or the client it's for (merges resolved). */
@@ -855,7 +872,7 @@ final class TodoActions
         }
         $changed = $tx->allocations->map(fn ($a) => $a->updated_at ?? $a->created_at)->filter()->max();
         if ($offeredAt && $changed && $changed->gt($offeredAt)) {
-            throw new InvalidArgumentException('It’s been decided since this message, so it wasn’t changed. Open it in Expend to check: '.url('/transactions?year='.$tx->tax_year));
+            throw new InvalidArgumentException('It’s been decided since this message, so it wasn’t changed: check it in Transactions. '.url('/transactions?year='.$tx->tax_year));
         }
         $r = $this->decisions->apply(['kind' => 'tax_payment', 'reason' => 'From the to-do list: a payment to HMRC'], collect([$tx]));
         if ($r['errors']) {
@@ -924,7 +941,13 @@ final class TodoActions
         $c = JobCandidate::query()->where('status', 'open')->findOrFail((int) $m[1]);
         $job = WorkJob::query()->find((int) $m[2]);
         if (! $job || $job->status === 'cancelled') {
-            throw new InvalidArgumentException('That job has been cancelled or deleted since, so nothing was added to it. Open the possible job to decide: '.url(CandidateText::href($c)));
+            $href = CandidateText::href($c);
+            $where = match (true) {
+                str_starts_with($href, '/connections') => 'in Connections',
+                str_starts_with($href, '/jobs/calendar') => 'on the calendar',
+                default => 'in Possible jobs',
+            };
+            throw new InvalidArgumentException('That job has been cancelled or deleted since, so nothing was added to it. Decide on the possible job '.$where.': '.url($href));
         }
         $refused = CandidateText::refused($c);
         if ($refused['all'] || in_array($job->id, $refused['jobs'], true)) {
@@ -949,7 +972,7 @@ final class TodoActions
     {
         $o = $this->openOpportunity($id, $offeredAt, $bound);
         if (! in_array($o->status, ['offered', 'confirmed'], true)) {
-            throw new InvalidArgumentException('It isn’t offered or booked yet: open it under Jobs › Enquiries & offers to add it as a job.');
+            throw new InvalidArgumentException('It isn’t offered or booked yet, so it wasn’t added: open it to add it as a job. '.url('/opportunities/'.$o->id));
         }
         // Only on details found word for word in its emails (every day, the title, client and rate); otherwise it's
         // checked on its page first (as the list says).
@@ -991,7 +1014,7 @@ final class TodoActions
             throw (new ModelNotFoundException)->setModel(Opportunity::class, [$id]); // decided, a job, or closed since
         }
         if (! $bound && $offeredAt && $o->updated_at && $o->updated_at->gt($offeredAt)) {
-            throw new InvalidArgumentException('It’s changed since this message. Open it in Expend to check: '.url('/opportunities/'.$o->id));
+            throw new InvalidArgumentException('It’s changed since this message, so nothing was done: check it first. '.url('/opportunities/'.$o->id));
         }
 
         return $o;
@@ -1024,7 +1047,7 @@ final class TodoActions
         $item = TravelItem::query()->whereNull('decided_at')->findOrFail($id);
         $s = $item->suggestion ?? [];
         if (! in_array($s['decision'] ?? null, ['business', 'personal', 'mixed', 'client_booked'], true)) {
-            throw new InvalidArgumentException('This one needs a look: open it in Stays & travel.');
+            throw new InvalidArgumentException('This one needs a look: open it in Stays & travel. '.url('/travel?year='.UkTaxYear::fromDate($item->starts_on)->label()));
         }
 
         return $this->stayDecide($item, $s['decision'], $s['job_id'] ?? null, $s['business_nights'] ?? null);

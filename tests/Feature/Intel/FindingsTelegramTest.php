@@ -158,7 +158,7 @@ class FindingsTelegramTest extends TestCase
         $candidate = JobCandidate::query()->create(['title' => 'Maybe a job', 'starts_on' => '2025-08-01', 'ends_on' => '2025-08-01', 'sources' => [], 'reasons' => ['why' => []]]);
         $this->press('t|cand_dismiss|'.$candidate->id);
         $this->assertSame('open', $candidate->fresh()->status);
-        Http::assertSent(fn (Request $r) => str_contains($r->url(), 'answerCallbackQuery') && str_starts_with((string) ($r['text'] ?? ''), 'This changed since: open it in Expend.'));
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), 'answerCallbackQuery') && str_starts_with((string) ($r['text'] ?? ''), 'This has changed since this message, so nothing was done: check it on the to-do list.'));
         $this->press(Telegram::callbackData('cand_dismiss', (string) $candidate->id), 11);
         $this->assertSame('dismissed', $candidate->fresh()->status);
         // A finding button with a reason it doesn't offer is refused.

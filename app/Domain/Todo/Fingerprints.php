@@ -35,7 +35,7 @@ use App\Models\WorkJob;
 /**
  * Actions bound to what was shown (docs/intelligence-cycle.md 4.5 and 7.6, M7): a to-do button carries a short
  * fingerprint of the state it was offered on (the payment's lines, the invoice's status and total, the finding's
- * amount…), and a press is refused when the state has changed since: "This changed since: open it in Expend". On the
+ * amount…), and a press is refused when the state has changed since ("…changed since…, so nothing was done"). On the
  * web it's sent with the action; in Telegram it's the fourth part of a button's data (t|code|id|fp), within Telegram's
  * 64 bytes.
  *

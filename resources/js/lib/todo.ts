@@ -44,37 +44,117 @@ export function openLink(href: string) {
     else window.location.assign(href);
 }
 
+/** An address: up to a space, a closing bracket, an angle bracket, a quote or a backslash (as the server reads one). */
+const ADDRESS = String.raw`https?:\/\/[^\s)\]>"'<\\“”‘’«»]+`;
+
+/** A link with what goes before it (": " or a space) and a bracket, quote or bold mark round it. */
+const LINK = new RegExp(String.raw`(:\s*|\s+)?(\*\*|[*(\["'“‘<«])?(` + ADDRESS + ')', 'gu');
+
+/** What closes each bracket, quote or mark that can go round a link. */
+const CLOSE: Record<string, string> = { '(': ')', '[': ']', '"': '"', "'": "'", '“': '”', '‘': '’', '<': '>', '«': '»', '**': '**', '*': '*' };
+
 /**
- * A message as the web shows it. Telegram needs its addresses written out ("…give it on the job’s page:
- * https://…/jobs/5#cancel"); here each becomes a button, so the words come back without them, and the addresses in
- * the order they came.
+ * A message as the web shows it. The server's messages carry their addresses written out ("…give it on the job’s
+ * page: https://…/jobs/5#cancel"); here each becomes a button, as in Telegram (App\Domain\Telegram\Links::split, which
+ * reads a message the same way: Tests\Feature\Telegram\LinksTest runs both), so the words come back without them, and
+ * the addresses in the order they came. A ": " or space before a link goes with it, and so does a bracket, quote or
+ * bold mark round it; a full stop, comma, ! or ? after it stays; a comma or "and" that brought it in goes when the
+ * sentence ends with it, and "…is https://…." reads "…is below."; links listed with commas or "and" go with what's
+ * between them; and "…open it here" reads "…open it below".
  */
 export function withoutLinks(text: string): { text: string; hrefs: string[] } {
     const hrefs: string[] = [];
-    const words = text
-        .replace(/(?::\s*|\s+)?(https?:\/\/\S+?)([.,;)]?)(?=\s|$)/g, (_all, href: string, tail: string) => {
-            hrefs.push(href);
-            return tail;
-        })
-        .replace(/\s{2,}/g, ' ')
-        .trim();
+    let out = '';
+    let pos = 0;
+    let listAt: number | null = null;
+    for (const m of text.matchAll(LINK)) {
+        const at = m.index ?? 0;
+        if (at < pos) continue;
+        const [all, lead = '', open = '', raw] = m;
+        const href = raw.replace(/[.,;:!?*…]+$/u, '');
+        let trail = raw.slice(href.length);
+        let end = at + all.length;
+        let paired = open === '';
+        if (!paired) {
+            const close = CLOSE[open];
+            if (trail.startsWith(close)) {
+                trail = trail.slice(close.length);
+                paired = true;
+            } else if (text.startsWith(close, end)) {
+                end += close.length;
+                paired = true;
+            }
+        }
+        let between = text.slice(pos, at);
+        pos = end;
+        if (listAt !== null && /^[ \t]*(?:(?:and|or|&)[ \t]*)?$/iu.test(between)) {
+            out = out.slice(0, listAt);
+            between = '';
+        }
+        out += between;
+        listAt = null;
+        hrefs.push(href);
+        if (!paired) {
+            // A bracket or quote that nothing closes stays, with the words after it.
+            out += lead + open + trail;
+            while (text[pos] === ' ' || text[pos] === '\t') pos++;
+            continue;
+        }
+        const endsLine = /^[ \t]*(?:\n|$)/.test(text.slice(pos));
+        const tail = trail.replace(/\*/g, '');
+        out = out.replace(/(\s)here$/u, '$1below');
+        if (tail !== '' ? /^[.!?…]/u.test(tail) : endsLine || /^[.!?…]/u.test(text.slice(pos))) {
+            out = out.replace(/(?:[ \t]*[,;:]|[ \t]+(?:and|or|&))[ \t]*$/iu, '').replace(/(\s)(is|are)$/u, '$1$2 below');
+        }
+        out += tail;
+        listAt = tail === '' || tail === ',' || tail === ';' ? out.length - tail.length : null;
+    }
+    const words = (out + text.slice(pos)).replace(/\s{2,}/g, ' ').trim();
     return { text: words === '' || /[.!?…)]$/.test(words) ? words : `${words}.`, hrefs };
 }
 
+/**
+ * Where a link goes, in a few words, by its path here (with its ?query and #part): the first that matches. Telegram
+ * words its buttons from the same list, in the same order (App\Domain\Telegram\Links::WORDS; a test checks they agree).
+ */
 const OPEN_WORDS: [RegExp, string][] = [
     [/^\/invoices\/\d+#payments/, 'Link a payment'],
     [/^\/invoices\/\d+/, 'Open the invoice'],
-    [/^\/jobs\/finder/, 'Open the job finder'],
+    [/^\/invoices/, 'Open Invoices'],
+    [/^\/jobs\/finder/, 'Open Possible jobs'],
+    [/^\/jobs\/calendar/, 'Open the calendar'],
     [/^\/jobs\/\d+#cancel/, 'Give the fee'],
+    [/^\/jobs\/\d+#days/, 'Add days'],
     [/^\/jobs\/\d+/, 'Open the job'],
+    [/^\/opportunities\/\d+/, 'Open the enquiry or offer'],
+    [/^\/opportunities/, 'Open Enquiries & offers'],
+    [/^\/documents\/\d+/, 'Open the document'],
+    [/^\/documents/, 'Open Documents'],
+    [/^\/clients\/\d+/, 'Open the client'],
+    [/^\/(?:go\?to=\/)?quick\/entries\/\d+/, 'Open the expense'],
     [/^\/inbox/, 'Open the Inbox'],
     [/^\/transactions/, 'Open Transactions'],
     [/^\/mileage/, 'Open Mileage'],
-    [/^\/settings\/integrations/, 'Open Connections'],
+    [/^\/travel/, 'Open Stays & travel'],
+    [/^\/todo\/history/, 'Open the findings history'],
+    [/^\/todo/, 'Open the to-do list'],
+    [/^\/intel\/runs/, 'Open the run log'],
+    [/^\/intel/, 'Open the overnight report'],
+    [/^\/years\//, 'Open the tax year'],
+    [/^\/accounts/, 'Open Accounts'],
+    [/^\/imports/, 'Open Import'],
+    [/^\/connections/, 'Open Connections'],
+    [/^\/assistant/, 'Open the Assistant'],
+    [/^\/settings\/integrations#gmail/, 'Open Gmail settings'],
+    [/^\/settings\/integrations#sending/, 'Open email settings'],
+    [/^\/settings\/integrations/, 'Open Integrations'],
+    [/^\/settings\/rules/, 'Open Rules'],
+    [/^\/settings\/ledger/, 'Open Ledger settings'],
 ];
 
 /** What a button for an address in a message says: where it goes, in a few words. */
 export function openWords(href: string): string {
+    if (href.startsWith('https://mail.google.com/')) return 'Open in Gmail';
     const path = localPath(href) ?? '';
     return OPEN_WORDS.find(([re]) => re.test(path))?.[1] ?? 'Open it';
 }

@@ -349,10 +349,11 @@ final class MorningReport
      */
     public static function telegram(array $report, string $detail = 'full'): string
     {
-        // The link is added after the text is cleaned, so it's never broken by it.
+        // The link is added after the text is cleaned, so it's never broken by it. Telegram shows it as a button
+        // ("Open the overnight report": Telegram::api()), so the words before it say where it goes.
         $link = url('/intel');
         if ($detail === 'counts' || ! empty($report['quiet'])) {
-            return self::clean("What Expend found and did overnight\n".$report['line'])."\nMore: ".$link;
+            return self::clean("What Expend found and did overnight\n".$report['line'])."\nMore in the overnight report: ".$link;
         }
         $out = ['What Expend found and did overnight', $report['line']];
         if (($found = $report['found'] ?? null) && $found['count'] > 0) {
@@ -390,7 +391,7 @@ final class MorningReport
             $out[] = 'Health: '.implode(' ', $lines);
         }
 
-        return self::clean(implode("\n", $out))."\n\nMore: ".$link;
+        return self::clean(implode("\n", $out))."\n\nMore in the overnight report: ".$link;
     }
 
     /**

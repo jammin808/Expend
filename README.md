@@ -92,7 +92,8 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   It also finds money you may be owed: an invoice for less than its PO, part-paid invoices past due, stays you
   decided to recharge to the client, and the same amount charged twice in a day. Any item can be snoozed for a week or
   marked not relevant (with undo). The top items show on the Overview. The same list comes to **Telegram every Monday** with buttons that act in the
-  chat (only from your paired chat); send `/todo` any time. Invoices get a daily Telegram nudge at their own pace
+  chat (only from your paired chat); send `/todo` any time. A link to Expend in a Telegram message comes as a button
+  with words ("Open the to-do list"), not a bare address (unless Telegram refuses the buttons). Invoices get a daily Telegram nudge at their own pace
   (a draft waiting, issued but not sent, overdue at 3, 14 and 30 days, then weekly), with buttons; nothing between
   21:00 and 08:00. The morning after a job finishes, Telegram asks "Arena load-in: last day was yesterday. All done?"
   with [Done] [Not yet] [Cancelled] [Open the job], once per job (not when you've snoozed or set aside its to-do item).
