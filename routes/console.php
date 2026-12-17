@@ -24,6 +24,7 @@ use App\Domain\Quick\ReceiptAttacher;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\FindingsRegistry;
 use App\Domain\Verification\Verifier;
+use App\Jobs\CheckGmail;
 use App\Jobs\CheckInvoiceEmails;
 use App\Jobs\ScanGmail;
 use App\Jobs\SyncGmailLabels;
@@ -385,6 +386,9 @@ Schedule::call(function () {
 })->weeklyOn(0, '05:23')->timezone('Europe/London')->name('gmail-rescan');
 // Catch-up for the Gmail "✓ Invoiced" label (POs linked after invoicing, or a run that failed).
 Schedule::job(new SyncGmailLabels)->hourly()->name('gmail-labels')->withoutOverlapping();
+// The hourly Gmail check (Stage M): what's new since the last run, work mail kept, the rest only counted. Only queued
+// here: the worker runs it within 50 seconds. :11 is free (gmail-labels :00, invoice-emails-check :23, intel :37).
+Schedule::job(new CheckGmail('hourly'))->hourlyAt(11)->name('gmail-check')->withoutOverlapping();
 // Failed background work is kept 90 days (the to-do list's health check looks at the last 7).
 Schedule::command('queue:prune-failed --hours=2160')->weeklyOn(0, '05:43')->timezone('Europe/London');
 // The cycle's tick, before the worker: it starts a run when one is due and queues its next step for the worker below.

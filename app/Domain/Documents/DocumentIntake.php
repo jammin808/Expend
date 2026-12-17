@@ -3,11 +3,14 @@
 namespace App\Domain\Documents;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Gmail\AutoReads;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Jobs\OpportunityRules;
 use App\Jobs\ReadDocument;
 use App\Models\Document;
 use App\Models\Setting;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
 use ZBateson\MailMimeParser\MailMimeParser;
@@ -18,6 +21,11 @@ use ZBateson\MailMimeParser\MailMimeParser;
  * and queues the AI read when AI reading is switched on. An email is also checked for work it may
  * offer (an availability check, a hold, an offer): read with AI when that's on, otherwise spotted
  * by its words (OpportunityRules). Either way it's only proposed, never made a job.
+ *
+ * Work mail Expend kept by itself (the hourly Gmail check, a PO search, a kept email's conversation, the forwarding
+ * mailbox: meta auto_read) is read with AI without a press unless reading is Off, within the monthly cap and the hourly
+ * allowance (Gmail\AutoReads), on the reads queue. Each top-level arrival is written to the read log
+ * (document_arrivals): by which route, why it was kept and by which check.
  */
 final class DocumentIntake
 {
@@ -29,7 +37,8 @@ final class DocumentIntake
     /**
      * Keep a document. Besides who it's from and when, $meta may say what kind it is when you said so ('kind': a
      * receipt from the phone, rather than 'unknown' until it's read), and 'read' => false when the caller queues the
-     * AI read itself.
+     * AI read itself. For the read log: 'external_id' (the Gmail message id, or the mailbox's Message-ID), 'reason' (why
+     * it was kept), 'mail_check_id' (the hourly check that kept it) and 'auto_read' (work mail read with AI on its own).
      *
      * @throws \RuntimeException when the file couldn't be written (nothing is kept then)
      */
@@ -41,6 +50,10 @@ final class DocumentIntake
 
         $sha = hash('sha256', $contents);
         if ($existing = Document::query()->where('sha256', $sha)->first()) {
+            if ($parentId === null) {
+                self::arrived($existing, $source, $meta); // another arrival of the same file
+            }
+
             return $existing;
         }
 
@@ -72,7 +85,7 @@ final class DocumentIntake
         ]);
 
         if ($isEmail) {
-            $this->unpackEmail($document, $contents);
+            $this->unpackEmail($document, $contents, (bool) ($meta['auto_read'] ?? false));
         } else {
             $extracted = TextExtractor::extract(Storage::disk('local')->path($path), $mime, $name);
             $document->update(['text' => $extracted['text'], 'text_status' => $extracted['status']]);
@@ -82,18 +95,79 @@ final class DocumentIntake
         // Telegram is yours.
         AuditLog::record('document.received', $document, null, ['name' => $name, 'source' => $source, 'size' => strlen($contents)], null,
             in_array($source, self::ARRIVES_BY_ITSELF, true) ? 'system' : null);
+        if ($parentId === null) {
+            self::arrived($document, $source, $meta);
+        }
 
         // 'read' => false: the caller reads it itself (the phone's receipts are read on their own queue: Quick\QuickEntries).
+        $auto = (bool) ($meta['auto_read'] ?? false);
         if (($meta['held'] ?? false) === false && ($meta['read'] ?? true) !== false && ! self::readByCaller($source, $parentId)) {
             if ($isEmail) {
-                $this->readOrSpot($document->fresh());
-            } elseif (Setting::get('ai_extraction') === 'on' && AiConfig::ready()) {
-                $document->update(['status' => 'queued']);
-                ReadDocument::dispatch($document->id);
+                $this->readOrSpot($document->fresh(), false, $auto);
+            } elseif (self::aiReads($meta)) {
+                $this->queueRead($document, $auto);
             }
         }
 
         return $document->fresh();
+    }
+
+    /**
+     * Whether a document is read with AI as it arrives: everything when reading is "Everything automatically"; work mail
+     * Expend kept by itself (auto_read) unless reading is Off.
+     */
+    private static function aiReads(array $meta): bool
+    {
+        $setting = Setting::get('ai_extraction');
+
+        return AiConfig::ready() && ($setting === 'on' || (($meta['auto_read'] ?? false) && $setting !== 'off'));
+    }
+
+    /**
+     * Queue the AI read: work mail Expend kept by itself on the reads queue, within the hourly allowance (when the hour
+     * is full it stays new and the next check queues it: AutoReads::drain); anything else as before.
+     *
+     * @return bool whether it was queued
+     */
+    private function queueRead(Document $document, bool $auto): bool
+    {
+        if ($auto) {
+            return AutoReads::dispatch($document);
+        }
+        $document->update(['status' => 'queued']);
+        ReadDocument::dispatch($document->id);
+
+        return true;
+    }
+
+    /**
+     * The read log (M5): one row each time a top-level document arrives, by which route (channel), why it was kept and
+     * by which check. The same Gmail message (or mailbox Message-ID) seen twice is one row (unique channel and
+     * external_id). A problem writing it never stops a document being kept.
+     */
+    private static function arrived(Document $document, string $source, array $meta): void
+    {
+        try {
+            $external = isset($meta['external_id']) && $meta['external_id'] !== '' ? mb_substr((string) $meta['external_id'], 0, 191) : null;
+            $at = $meta['received_at'] ?? $document->received_at;
+            $from = $meta['from'] ?? $document->email_from;
+            $subject = $meta['subject'] ?? $document->email_subject;
+            DB::table('document_arrivals')->insertOrIgnore([
+                'document_id' => $document->id,
+                'channel' => in_array($source, ['gmail', 'email', 'telegram'], true) ? $source : 'upload',
+                'external_id' => $external,
+                'sender' => $from !== null && $from !== '' ? mb_substr((string) $from, 0, 300) : null,
+                'subject' => $subject !== null && $subject !== '' ? mb_substr((string) $subject, 0, 500) : null,
+                'occurred_at' => $at ? Carbon::parse($at)->format('Y-m-d H:i:s') : null,
+                'observed_at' => now()->format('Y-m-d H:i:s'),
+                'reason' => isset($meta['reason']) && $meta['reason'] !== '' ? mb_substr((string) $meta['reason'], 0, 40) : null,
+                'mail_check_id' => isset($meta['mail_check_id']) ? (int) $meta['mail_check_id'] : null,
+                'auto_read' => isset($meta['auto_read']) ? (bool) $meta['auto_read'] : null,
+                'created_at' => now()->format('Y-m-d H:i:s'),
+            ]);
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     /**
@@ -104,20 +178,18 @@ final class DocumentIntake
      * in it to read. Anything else (a hotel booking a filter forwarded, say) isn't sent to the AI. When the AI won't
      * read it, the rules look for an obvious offer of work by its words.
      *
-     * @return 'read'|'spotted'|null
+     * $auto: work mail Expend kept by itself, read with AI unless reading is Off, within the hourly allowance; when the
+     * hour has no room it waits (left new) for the next check, and isn't spotted meanwhile (the read will be).
+     *
+     * @return 'read'|'waiting'|'spotted'|null
      */
-    public function readOrSpot(Document $email, bool $readLong = false): ?string
+    public function readOrSpot(Document $email, bool $readLong = false, bool $auto = false): ?string
     {
         if ($email->kind !== 'email' || $email->status !== 'new') {
             return null; // held for your approval, or already read
         }
-        $long = mb_strlen((string) $email->text) > 300;
-        if (Setting::get('ai_extraction') === 'on' && AiConfig::ready() && (OpportunityRules::worthReading($email)
-            || ($long && ($readLong || (self::fromYou($email) && ! $email->children()->where('kind', '!=', 'email')->exists()))))) {
-            $email->update(['status' => 'queued']);
-            ReadDocument::dispatch($email->id);
-
-            return 'read';
+        if (self::aiReads(['auto_read' => $auto]) && self::worthReading($email, $readLong)) {
+            return $this->queueRead($email, $auto) ? 'read' : 'waiting';
         }
         try {
             return app(OpportunityRules::class)->spot($email) ? 'spotted' : null;
@@ -126,6 +198,18 @@ final class DocumentIntake
 
             return null;
         }
+    }
+
+    /**
+     * Whether an email's own words are worth the AI's read (readOrSpot): it may be about work, or (with $readLong, as
+     * Gmail's searches pick job emails) it has enough to say, or you forwarded it with nothing else in it to read.
+     */
+    public static function worthReading(Document $email, bool $readLong = false): bool
+    {
+        $long = mb_strlen((string) $email->text) > 300;
+
+        return OpportunityRules::worthReading($email)
+            || ($long && ($readLong || (self::fromYou($email) && ! $email->children()->where('kind', '!=', 'email')->exists())));
     }
 
     /** Sent (or forwarded) by you, from one of your own addresses. */
@@ -149,7 +233,7 @@ final class DocumentIntake
         return $source === 'gmail' || ($source === 'telegram' && Setting::get('ai_extraction') !== 'off' && AiConfig::ready());
     }
 
-    private function unpackEmail(Document $document, string $raw): void
+    private function unpackEmail(Document $document, string $raw, bool $auto = false): void
     {
         $message = (new MailMimeParser)->parse($raw, false);
 
@@ -169,6 +253,7 @@ final class DocumentIntake
             $this->store($content, $name, $part->getContentType(), $document->source, [
                 'from' => $document->email_from, 'subject' => $document->email_subject, 'received_at' => $document->received_at,
                 'work_job_id' => $document->work_job_id, 'job_linked_by' => $document->job_linked_by, 'held' => $document->status === 'held', 'held_reason' => $document->error,
+                'auto_read' => $auto,
             ], $document->id);
         }
     }

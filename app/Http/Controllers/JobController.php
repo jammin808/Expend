@@ -17,6 +17,7 @@ use App\Domain\Jobs\JobDays;
 use App\Domain\Jobs\JobGatherer;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Jobs\JobStatus;
+use App\Domain\Jobs\PoRequests;
 use App\Domain\Jobs\PoStatus;
 use App\Domain\Matching\OwnAccounts;
 use App\Domain\Tax\MileageCalculator;
@@ -157,6 +158,11 @@ class JobController extends Controller
             'days_to_come' => $job->status === 'booked' ? JobStage::daysToCome($job) : [],
             // "Not yet" on "All done?" (the to-do list's job_not_yet), tied to the job as shown.
             'not_yet_fp' => $job->status === 'booked' ? Fingerprints::of('job_not_yet', (string) $job->id) : null,
+            // "No PO needed" on the job page (the to-do list's job_no_po) and its Undo, tied to the job as shown.
+            'no_po_fp' => Fingerprints::of('job_no_po', (string) $job->id),
+            'po_needed_fp' => Fingerprints::of('job_po_needed', (string) $job->id),
+            // The PO request Expend last put in your Gmail drafts (M10): its status and a link to it in Gmail.
+            'po_request' => PoRequests::present(PoRequests::latest($job->id)),
             'cancel_charges' => WorkJob::CANCEL_CHARGES,
             // Its costs and where each stands (owed, on a draft, charged, not charged), and its arrangement for travel
             // and expenses (its own rows, else its client's).

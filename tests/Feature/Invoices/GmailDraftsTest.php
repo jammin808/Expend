@@ -158,7 +158,8 @@ class GmailDraftsTest extends TestCase
             GmailClient::get('drafts/r1');
         } catch (RuntimeException) {
         }
-        $this->assertSame(2, count($this->gmail->calls) - $before, 'Without: Google’s own errors are tried again');
+        // Stage M (M0, GoogleAuth::request): two more tries after the first, 500 ms apart (it was one more).
+        $this->assertSame(3, count($this->gmail->calls) - $before, 'Without: Google’s own errors are tried again');
 
         $this->gmail->status = 500;
         try {

@@ -8,6 +8,7 @@ use App\Domain\Intel\Cycle\MorningReport;
 use App\Domain\Intel\Cycle\Stage;
 use App\Domain\Intel\Cycle\StepOutcome;
 use App\Domain\Intel\DetectorLevels;
+use App\Domain\Intel\ToDoOnly;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\TodoList;
 use App\Models\Finding;
@@ -38,7 +39,10 @@ final class RecommendAlerts implements CycleStep
 
     public const SENT = 'intel_alerts_sent';
 
-    /** Never alerted here: the audit log's alarm goes on its own; overdue invoices are the weekday nudge's. */
+    /**
+     * Never alerted here: the audit log's alarm goes on its own; overdue invoices are the weekday nudge's. Nor what
+     * stays on the to-do list (Intel\ToDoOnly: invoice replies and remittances, and what never goes to Telegram).
+     */
     public const NOT_ALERTED = ['health.audit_chain', 'invoice.overdue'];
 
     /** Due within this many days: alerted before anything else. */
@@ -72,7 +76,9 @@ final class RecommendAlerts implements CycleStep
         $levels = self::levels();
 
         $due = Finding::query()->whereNull('resolved_at')->where('severity', 'critical')->where(fn ($q) => $q->whereNull('state')->orWhereIn('state', ['open', 'unseen']))
-            ->where(fn ($q) => $q->whereNull('code')->orWhereNotIn('code', self::NOT_ALERTED))->where('key', 'not like', 'invoice_overdue:%')->get()
+            ->where(fn ($q) => $q->whereNull('code')->orWhereNotIn('code', [...self::NOT_ALERTED, ...ToDoOnly::notAlerted()]))
+            ->when(ToDoOnly::groups() !== [], fn ($q) => $q->where(fn ($q) => $q->whereNull('group')->orWhereNotIn('group', ToDoOnly::groups())))
+            ->where('key', 'not like', 'invoice_overdue:%')->get()
             ->reject(fn (Finding $f) => isset($alerted[self::episode($f)]) || self::belowFold($f->code, $levels))->values();
 
         // The first real run: what's long known and not close to its date is taken as known, not sent.

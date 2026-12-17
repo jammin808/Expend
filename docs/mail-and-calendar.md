@@ -101,7 +101,33 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   `reminder{stage}` for a reminder). The email stands on its own: invoice and PO numbers, the job and dates, the amount
   and due date, and travel and expenses at cost by kind; no card digits, references or postcodes. Each draft and send is
   a row in `invoice_emails` (kind `invoice` or `reminder`; route `gmail`, `mailer` or `by_hand`; status `drafted`, `sent`,
-  `deleted`, `failed`, `replaced` or `removed`), audited as `invoice.gmail_drafted` or `invoice.reminder_drafted`.
+  `deleted`, `failed`, `replaced`, `removed` or `elsewhere`), audited as `invoice.gmail_drafted` or
+  `invoice.reminder_drafted`.
+- **Another Google account.** Connecting another account leaves an invoice's draft where it is, in the account you
+  connected before: the row becomes `elsewhere`, never "deleted without being sent" and not audited, and the to-do item
+  and the nudge say "its Gmail draft is in the Google account you connected before" with [Put it in Gmail] and [I sent
+  it myself]. Expend keeps which drafts were left in which account (`settings.gmail_drafts_elsewhere`); connecting that
+  account again reopens the newest of each invoice's (and of each reminder's) when nothing is open there, the invoice
+  is still issued, and it isn't an invoice already marked sent, so the next check sees whether it went, a send from
+  there is recorded, and **Put it in Gmail** finds it and makes no second draft. Its other drafts there (one a newer
+  draft took the place of, a reminder a newer one sent since replaced, or one of an invoice sent another way, paid or
+  voided) are taken out at the next invoice check while that account is the one connected (`settings.gmail_drafts_back`,
+  kept by account), never one you changed; one already gone from your drafts is noted, not counted as taken out
+  (`invoice.gmail_draft_gone`), unless it was sent from there: that is recorded as sent, as the check would. Looking for
+  a send from there skips the emails already recorded for the invoice, so a second reminder at the same stage is never
+  taken for the first. Looking back past a draft's own time, for the draft left in the other account (or one still open),
+  takes an invoice's send only when it went To, Cc or Bcc one of the client's (any address its invoices went to, its
+  billing email, or anyone at its own domain, such as the producer who booked you; with no address or domain known at
+  all, anyone but you), never the PDF you sent your accountant; every such send is judged, not only the first, so a
+  forward to your accountant doesn't hide the send to the client after it. In a reminder's conversation, a send counts
+  as the reminder only with its own `X-Expend-Ref`, with the reminder's own subject (Gmail drops the `X-Expend-Ref`
+  when you edit the draft, so a reminder you sent on to someone new, such as their payables team, still counts) or
+  when it went to the client, so the invoice you forwarded there ("Fwd: …") isn't taken for it. An open draft speaks
+  for the invoice over any newer closed row, so the page, the to-do and the job show the draft that's open. While a
+  draft is in the other account, **I sent it myself** says "Its Gmail draft is still in the Google account you
+  connected before: delete it there so it isn’t sent twice (Expend takes it out if you connect that account
+  again).", and the invoice page keeps a note saying so. A reminder in the other account's drafts is "A reminder is in
+  the drafts of the Google account you connected before" on the invoice's timeline.
 - **When Gmail is slow.** `prepare` runs in the issuing request and waits at most 10 seconds (`InvoiceEmails::TIMEOUT`);
   meanwhile the page says "Putting it in Gmail…". If Gmail doesn't answer, `App\Jobs\PrepareInvoiceEmail` tries again a
   minute later, then twice more ($tries 3, backoff 180 and 360 seconds: about ten minutes). A retry adopts the draft an
@@ -124,7 +150,10 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   it another way] (`invoice.gmail_draft_deleted`).
 - **Expend can't see Gmail.** While a check can't read Gmail (Google's 7-day cut-off in Testing mode, for example),
   `settings.invoice_emails_blind` keeps since when and why; Telegram says so once, and no "not sent" message goes until
-  a check works again. The to-do item reads "did INV-0042 go?" with [Yes, I sent it].
+  a check works again. The to-do item reads "did INV-0042 go?" with [Yes, I sent it]. A connection that can only read
+  is worded as what it is (`GmailHealth`): "Gmail can only be read since 6 Jun", and once on Telegram "Expend can read
+  your Gmail but can’t check its drafts since 6 Jun, so it can’t tell whether the invoice waiting there went. It still
+  looks for POs. …"; the "not sent" message is held back the same way.
 - **Fallbacks.** With Gmail not connected or without `gmail.modify`, the issued view offers [Email it from Expend]
   (`InvoiceMailer`, the mail route as before), [Download the PDF] and [I sent it myself]. With no address on the
   invoice, its sheet says so ("There's no email address for Acme Events on this invoice yet.") and offers the addresses
@@ -170,14 +199,19 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   `ChaseLadder::NOT_SENT`). One reminder draft is open at a time: asked again at a later stage, Expend's earlier unedited
   draft is replaced; one you edited stays. Expend takes its own unedited reminder out again once the invoice is paid,
   closed or voided, or a payment that may be for it waits in the Inbox (`ChaseLadder::tidy`, run by `CheckInvoiceEmails`;
-  `invoice.gmail_draft_removed`), and leaves one you edited, saying so. With no usable Gmail, `inv_chase` emails the
+  `invoice.gmail_draft_removed`, or `invoice.gmail_draft_gone` when you had deleted it already; one you had sent from
+  Gmail before Expend looked is recorded as the reminder sent, never moving the last reminder's day back), and leaves one
+  you edited, saying so. With no usable Gmail, `inv_chase` emails the
   reminder through `InvoiceMailer` instead (its label then reads "Send a reminder", on the invoice page too; with Gmail,
   "Make a reminder"). That email starts as the Gmail reminder does (`ChaseLadder::opening`): part paid, it thanks them
   for what came in and asks for what's still to come, never "I can't see a payment yet" for the whole amount; its sheet
   says what it will claim, and warns when a payment that may be for it is waiting in the Inbox.
   [They've paid] (`inv_paid_wait`, `POST invoices/{id}/paid-wait`) snoozes the overdue item for 7 days, takes Expend's
   own reminder draft out and points to Link a payment (the invoice page's `#payments`, with a waiting payment that may be
-  for it picked); only your press links the payment.
+  for it picked); only your press links the payment. When the reminder's draft is already gone and Gmail then fails
+  before Expend can see whether it was sent, the words say so ("Its reminder isn’t in your Gmail drafts any more. Expend
+  couldn’t check whether it was sent: it looks again within the hour.", `InvoiceEmails::GONE_UNCHECKED`), never "delete
+  it" for a draft that isn't there.
 - **Telegram, persistent but not spammy** (`ledger:invoice-nudges`, daily at 09:13 London, now every day rather than
   weekdays; `app/Console/Commands/InvoiceNudges.php`). It only tells you; every button is yours to press:
   1. "The invoice for Arena load-in is still a draft." [Check the invoice] [Remind me Monday]: 2 days after Done, then
@@ -193,16 +227,180 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
      and the amount; [Make a reminder] (or [Send it] when your reminder is in your drafts as Expend made it; without
      Gmail [Send a reminder], or [Turn on email] while sending is switched off), [They've paid] and [Not yet]. No reminder button while a payment that may be for it waits in the Inbox, or while the
      invoice's own Gmail draft is open. Overdue counts only once an invoice was sent (`ChaseLadder::daysOverdue`).
-  5. "Expend can't see your Gmail", once.
+  5. "Expend can't see your Gmail", once (since stage M `Gmail\GmailHealth::tellOnce`, which the hourly Gmail check
+     calls too).
   6. A reminder Expend took out of your drafts, and one you edited that it left there, once each.
 
   Quiet rules: nothing between 21:00 and 08:00 London; messages 1 to 3 wait while today is one of your job days, for at
   most 2 days; at most one message per invoice a day. Late costs and draft changes go only in the Monday digest. What was
   told is kept in `settings.invoice_nudges` (`{key: {at, n}}`), not the audit log: a message isn't a change.
 
-Not built from section D and ideas 1 and 4: the change check watching unpaid invoices' threads and remittance emails; the
-mailto PO request as a draft; statutory interest (the decision below is still open); receipts attached to invoice
-emails (the email says "Receipts are available if you need them.").
+Not built from section D and ideas 1 and 4: statutory interest (the decision below is still open); receipts attached to
+invoice emails (the email says "Receipts are available if you need them."). The change check watching unpaid invoices'
+threads and remittance emails, and the PO request as a draft, came with stage M (below).
+
+**Continuous mail (stage M) is built (17 December 2026):** sections 2A, 2C (one label) and the rest of 2D, with the
+owner's answers of 17 December (deleting the label in Gmail switches it off; the forwarding mailbox is read
+automatically too; a 14-day look-back; a remittance counts only from a client's address or domain, or in an invoice's
+conversation; the PO request is a reply in the enquiry's conversation, else a new email). Nothing new to set up
+(section 4): the connection you have is enough, and a read-only one gets everything but the label and the drafts. As
+built:
+
+- **The hourly check** (`gmail-check`, `App\Jobs\CheckGmail` running `Gmail\GmailChangeCheck`, hourly at :11 on the
+  default queue; **Check now** in Settings › Integrations, `POST settings/gmail/check`, at most 6 a minute, with its own
+  place in the queue, so a follow-up already waiting never swallows the press). It asks
+  Gmail's change log (history.list) which emails were added or deleted since the last run (ids only: one added and
+  deleted between two runs, as each save of a draft is, is never fetched); with nothing to start from (the first run, a new
+  account, or Gmail no longer keeping the changes) it looks back 14 days. Each new email is judged by its headers,
+  labels and attachment names only (`Gmail\MailSieve`), never its words: headers and labels first, and the attachment
+  names only when those would skip it and its type says a file may be there (`MailSieve::mayHoldFiles`), so most
+  newsletters cost a third of a full fetch. Kept, by the first rule that fits: a reply in
+  an unpaid invoice's conversation, in a PO request's, in one carrying Expend/Needs you, in an enquiry's or in a job's;
+  a calendar invitation; from a client's address or own domain; remittance words; PO words; a document attached
+  (outside Promotions, Social and Forums); a forward you sent yourself. Your Sent mail and drafts, spam, trash, chats
+  and your own mail are dropped, and the rest is skipped as promotions or not work. Skipped mail is only counted,
+  never fetched or stored; your own Sent mail and drafts aren't counted at all (they aren't new mail to you). A run
+  keeps to 50 seconds: every call to Google in it waits at most the time left and none starts after it
+  (`GoogleAuth::within`), and so does each Telegram message it sends ("PO found", "can't see Gmail": at most 20 seconds,
+  none with under 6 left, `Telegram::within`; what isn't sent goes with the next run), so a Gmail or Telegram that hangs
+  can't hold the job past its time. It also keeps to 3,500 of the 6,000 units a minute Gmail allows one user
+  (`Google\GmailQuota`: an email's headers cost 20, a full fetch 60, a page of the change log 2), which leaves room
+  for a PO search; what doesn't fit waits for the follow-up, so the first 14-day look-back may take a few runs. Runs
+  that meet in one minute (the hourly check, Check now, a PO search) share the 6,000: each takes only what the others
+  haven't used in the last 60 seconds (`GmailQuota::lastMinute`, kept in the cache), so together they stay under
+  Gmail's limit. When
+  Gmail asks Expend to slow down (a 429, a rate limit, or a daily or project quota refusal, which is never "can't see
+  Gmail"), the run makes no more calls to Gmail and keeps its place, and the follow-up carries on. It fetches at most 15 emails; what it
+  can't finish waits (`settings.gmail_check_backlog`; the check stops reading the change log at 200 waiting, and nothing is ever dropped
+  from it) and a follow-up runs
+  two minutes later, at most five in a row. Gmail's place in the change log only moves past what was fully looked at,
+  so a run cut short loses nothing. Each run is a `mail_checks` row (seen, kept, skipped by reason, PO searches,
+  conversations, labels), and Settings › Integrations shows the last one ("Last check 10:11: 12 new, 3 kept, 9
+  skipped."; with its day when it wasn't today, "Last check 14 Dec 10:11: …"). One that didn't finish says so in red:
+  "Last check 10:11 didn’t finish: Gmail didn’t answer in time. It tries again next hour.", or, cut short with some
+  emails left, "… Gmail didn’t answer in time: some emails wait for the next check." A step after keeping that stops
+  says which, in plain words: "Gmail asked Expend to slow down (PO searches)", "Gmail had a problem at its end (PO
+  request drafts)" or "Expend hit a problem of its own (the Expend/Needs you label)". One trouble is said once: when
+  Gmail had a problem at its end for the check and for a later step, the line says "Gmail had a problem at its end",
+  not the same words twice. From the press of Check now until the check has finished it says "Checking now…". Right
+  after you connect Gmail again, a check that failed before is no longer the news: the line says "Connected again
+  10:42: the next check shows here in a minute or two." (connecting queues a check at once).
+- **After keeping, in the same run:** each linked email's conversation is fetched (3 a run, each at most once a day,
+  within 120 days; `Gmail\ConversationFetch`), and the other emails in it are offered as possible finds ("In the same
+  email conversation as “…”"), never linked on that alone; open PO requests are checked; replies and remittances are
+  looked at (below); PO searches are queued; waiting reads are queued; the label is brought up to date; and "PO found"
+  is told.
+- **PO searches in passes** (`Jobs\PoSearch`, `GatherFromGmail` on the `reads` queue): the PO number; "PO" or
+  "purchase order" from the client's domains; then the broad search, never your Sent mail, drafts, chats or spam. Up
+  to 8 jobs a check, each at most every 6 hours, for jobs from 120 days ago to 180 days ahead, until the job has a PO
+  document or you press **No PO needed** (which now has an Undo, `job_po_needed`). The searches are queued a minute
+  apart, and each keeps to 45 seconds and 2,000 of Gmail's units a minute (`PoSearch::SPACING_SECONDS`,
+  `GmailQuota::SEARCH_UNITS`); one cut short carries on from where it stopped.
+- **Read automatically** (`Gmail\AutoReads`): kept work mail from the check, a conversation, a PO search's PO passes
+  and the forwarding mailbox is read with AI without a press, on the `reads` queue, within the monthly AI cap and at most
+  10 reads an hour, so a burst of mail can't spend the month at once; what waits is read the next hour, oldest first.
+  Not while AI isn't set up or reading is Off, and only mail from the last 60 days. An invitation isn't read on its
+  own; when one is read, every address in it but the sender's is masked first.
+- **What Expend read** (Settings › Integrations): every email kept, by Gmail or the forwarding mailbox, with why
+  (`document_arrivals`, with `reason` and the check that kept it). The forwarding mailbox now tries a message that
+  fails three times, then leaves it read and lists it.
+- **"PO found" on Telegram** (`Jobs\PoFound`, the one new message): "PO 4471 found for Arena load-in" with [Open the
+  job], and for a done job not yet invoiced [Check the invoice] or [Draft the invoice]; a number that already says PO
+  ("PO-4471") isn't given a second one. Only when Expend's own rules
+  linked it (never AI alone), once per job and email or PO number, at most 3 a check, never in quiet hours, and not for
+  what was already there the first time it ran: that run notes every document the rules had linked to a job by then
+  (and the files in it, and the email a linked file came in), read as a PO or not yet, so an old PO whose PDF is read
+  later isn't news, even when one email carries POs for two jobs. When Telegram's answer doesn't come in time but the message may have
+  gone (a read timeout, not a refused or unresolved connection), it counts as told, so it is never sent twice; one that
+  never reached Telegram goes with the next check: only cURL's "Operation timed out after … with … bytes received"
+  counts as may have gone; a connect timeout, a refused or unresolved connection never left.
+- **Gmail's health** (`Gmail\GmailHealth`, the `health.gmail` finding, key `health:gmail`): Google ended the
+  connection, Gmail turned Expend away, the connection can only read, no check has finished for 3 hours, or kept mail
+  has waited over 24 hours for a read. The once-only "Expend can't see your Gmail" message now comes from the hourly
+  check as well as the morning nudges, with [Reconnect Gmail], which opens the Gmail card: while Gmail turns Expend
+  away the card says "Expend can’t see your Gmail since 15 Dec: …" with **Connect Gmail** beside it. A check that
+  reads Gmail clears "can't see Gmail" only when no invoice waits in drafts that Expend can't check (a connection that
+  may only read), so the morning nudges never say an invoice wasn't sent while that's so. That case isn't called "can't
+  see": the card says "Gmail can only be read since 6 Jun: Expend reads your Gmail and still looks for POs, but it can’t
+  check its drafts, …" with **Connect Gmail** below, and the message is "Expend can read your Gmail but can’t check its
+  drafts since 6 Jun, …". Gmail asking Expend to slow down, a daily quota included, is never "can't see Gmail".
+  Connecting Gmail again clears "can't see Gmail" at once (on the card and the to-do, not at the next hourly check),
+  unless the new connection may only read and an invoice waits in drafts; and the 3 hours without a check count from
+  when it was connected (`settings.gmail_connected_at`), so an old failure isn't "not checked since".
+- **The label, Expend/Needs you** (orange; `Gmail\NeedsYouLabel`): on the emails behind an open to-do item (a reply
+  about an unpaid invoice, a remittance, an email that may be a job's missing PO, an enquiry to answer or one that needs
+  a job), and on the emails Expend kept later in the same conversations (never the older ones). A possible PO counts
+  only for a job still without one (not invoiced, not finished over 120 days ago), only when the email may be a PO (read
+  as one, or PO words in its subject or a file's name) and isn't linked to another job, and the label stays on that
+  email alone, not on the replies to it. It comes off when you deal with the item or
+  set it aside, and stays while it's snoozed. Settings › Integrations has **Use this label** (on by default); switched
+  off, Expend takes it off its emails once. If you delete the label in Gmail, Expend stops (Settings says so) and never
+  makes it again until you switch it back on. Every change is audited (`gmail.label_created`, `gmail.needs_you_added`,
+  `gmail.needs_you_removed`, `gmail.needs_you_off`). "Expend/Not a PO" and "Expend/Paid" weren't built. Expend makes
+  only this label, not a parent "Expend" one (your answers allow two labels: this and "✓ Invoiced"). Google doesn't
+  say whether Gmail nests a label whose parent doesn't exist; if it doesn't, it shows as one label named
+  "Expend/Needs you". Unchecked on a live account. After going back to an older release and forward again (which
+  empties `gmail_flags`), the first sync finds the label in Gmail (by the id kept, whatever you renamed it to, while
+  the account connected is the one it was kept for, `settings.gmail_needs_you_label_account`; else by its name) and
+  takes the emails carrying it as Expend's, so it comes off those that no longer want it and no second label is made; a
+  label of yours that took the old id in another account is left alone, and a label you deleted meanwhile is made again
+  for what still needs you, never taken as switched off.
+  Replies and remittances kept by the release before (or before going back and forward) become items too: the 14-day
+  look-back owes a catch-up (`settings.mail_events_catch_up`), which the check's later steps run (`MailEvents::catchUp`)
+  until it's done, within the run's time and Gmail units (a reply's conversation is 40; 300 are kept for the label
+  after it). A reply whose conversation Gmail can't show then (it said "slow down", or the run's share is spent) waits
+  for the next run, with no item, rather than becoming one you had already answered; the run asks for a follow-up. An
+  email is judged as an email by its type, whatever kind an AI reading gave it. The to-do items are keyed by the email
+  (`inv_reply:{invoice}:{email}`, `remit:{email}`), so a "Not relevant" given before still holds and never hides
+  another email; deleting the email from Expend's Documents closes its item (`deleted`), so it never comes back under
+  another key.
+- **Replies and remittances** (`Invoices\MailEvents`, for every email kept, whichever search kept it: the check, a
+  conversation or a PO search): a reply in an unpaid invoice's conversation (or, from the forwarding mailbox, one
+  pointing back to the invoice's email), written after the invoice went out (for one you sent yourself, from the start
+  of the day you gave, or from when it was issued if that was later that day), is the to-do item "Acme Events replied
+  about INV-0042" with [Open in Gmail] (from the forwarding mailbox, [Open the email] and "read it and reply from your
+  own email"; one kept from the Google account you connected before, [Open the email] and "It’s in the Google account
+  you connected before: reply from there"). A newer reply closes the older; an older one found later is kept, already
+  closed. One you had already answered in the conversation when Expend found it (the first check looks back 14 days)
+  is kept as `answered` and is no item: Expend looks once at the conversation's headers for a message of yours sent
+  after it (when Gmail can't say, it's an item; in the catch-up above it waits for the next run). A remittance from a
+  client's address or domain, or in an invoice's conversation, sent in the last 60 days, is "Remittance from Acme
+  Events for £1,380: look for the payment" with [Link a payment] (with no invoice found, [Open the client] and "link it
+  to the right invoice from the client’s page"). The invoice is the one unpaid invoice the sender's words name, else the
+  conversation's newest unpaid one, else one the quoted email names, else (named nowhere and in no invoice's
+  conversation) the client's only unpaid one of that amount. One that names only invoices already paid, closed or voided, or comes in such an invoice's
+  conversation, is no item and no label: there's nothing to look for, and it's never moved onto another invoice of the
+  same amount. Remittance words count only in the sender's own words: not in the
+  email quoted below them, a forwarded email's headers or the signature. A greeting ("Hi Alex,", "Dear Sir or Madam",
+  "Morning all", "hi alex," in small letters when a comma or nothing ends it, "Hi Will," when a name that is also a word
+  has its capital and a comma) or "Thanks!" before them doesn't end those words, while a short reply after a greeting is
+  something said ("Hi Alex, got it.", "Hello, received with thanks.", "Hello, Sorted.", "Hi Alex Noted"). A sign-off ends them once
+  something was said ("Hi Alex, could you add our PO number?" on one line is something said, so a sign-off after it
+  ends the sender's words and a remittance line in the signature below doesn't count); a forward's headers count only
+  above the quoted email, the amount and invoice number are taken from the
+  sender's own words first (the quoted email's only when they give none), and "has been paid" counts only beside an
+  invoice word ("your invoice has been paid", not "your room has been paid"). Nothing is marked paid from an email
+  (the bank stays the proof), neither is ever a Telegram alert (`Intel\ToDoOnly::NOT_ALERTED`), and both close once the invoice
+  is paid, closed or voided.
+- **The PO request as your Gmail draft** (`Jobs\PoRequests`): **Put the request in Gmail** on the job's PO panel, or
+  **Ask for it in Gmail** on the no-PO to-do item (Telegram too), writes the short request as Expend's own draft: a
+  reply ("Re: …") in the enquiry's conversation (else another of the job's) when Expend has one from that person,
+  else a new email, "PO for Arena load-in (20 to 21 March 2027)", To that one address. One is open at a time; you send it from
+  Gmail. The hourly check sees it sent (the item then says "you asked on 1 Mar."), or deleted unsent, so it can be
+  asked again; while it's in your drafts the no-PO item has [Open in Gmail]. Who to ask comes from the enquiry, the
+  job's documents, the client's other work, and last the email on the client ("from the email on the client"): a
+  client on a free-mail address counts as itself, so it can be asked too. Connecting another Google account closes
+  an open request as `old_account` (it's in the other account's drafts), never taken as sent or deleted, so the job can
+  be asked again; connecting that account again reopens it (one asked from the other account is closed the same way),
+  so asking again there finds it in your drafts and makes no second one. **Email it yourself** (or, without Gmail's drafts, **Ask for the PO**) opens your own mail program
+  with it, as before. Audited `job.po_request_drafted`, `job.po_request_sent` and `job.po_request_deleted`.
+- **The Google connection** (`Google\GoogleAuth`): one place for the token, the permissions granted and the Connect
+  Gmail button; connecting another account starts the check afresh (`GoogleAccountChanged`). Audited
+  `settings.google_connected` (it was `settings.gmail_connected`). Each email kept from Gmail remembers its account
+  (`gmail_messages.account`; one kept before any change is the current account's), so after a change the old
+  account's emails get no Expend/Needs you label writes and no Open in Gmail link. Open in Gmail opens the connected
+  account (`https://mail.google.com/mail/u/<account>/…`, not the browser's first signed-in account, `u/0`); in
+  Telegram, where an address may not be shown, the link keeps `u/0`.
 
 *For the owner, 24 November 2026. Code facts come from the repository at commit 3384b60. Google and legal facts were checked against official pages (section 6). "Unverified" marks anything nobody could confirm.*
 
@@ -225,6 +423,7 @@ Effort: small = a day or less; medium = 2–4 days; large = a week or more. "M" 
 - **Needs from you and access:** the reconnect; gmail.modify, which you already granted.
 - **Your rules:** only firm rules link (PO number, or date plus name); everything else is a proposal with "Not this", and rejections stick. Every kept email is logged with its reason, newly including the forwarding mailbox.
 - **Risks, effort:** AI spend (capped); a PO linked to another job of the same client (never on AI alone). Medium, inside M8.
+- **As built (17 Dec 2026, stage M):** (1) to (5), hourly and on Check now rather than every 2 minutes, with a 14-day look-back when Gmail's change log can't be used; the forwarding mailbox is read automatically too. Push (6) isn't built. See "Continuous mail (stage M) is built" at the top.
 
 ### B. Fallbacks: forwarding filters and label-only reading (B-2c, B-2d)
 
@@ -243,6 +442,7 @@ Effort: small = a day or less; medium = 2–4 days; large = a week or more. "M" 
 - **Needs from you and access:** amend law 4 and switch each label on; gmail.modify (held).
 - **Your rules:** the labels are Expend's own; you confirm the read-back.
 - **Risks, effort:** loops with push (Expend reacts only to new mail); stale labels while Expend is down. Medium, after A. Record each label as an action kind for M9.
+- **As built (17 Dec 2026, stage M):** only "Expend/Needs you", on by default with a switch in Settings › Integrations; deleting it in Gmail switches it off. Nothing is read back. "Expend/Not a PO" and "Expend/Paid" aren't built. See the top.
 
 ### D. Invoices and chasers in the booking conversation (M-4, B-5c)
 
@@ -253,7 +453,7 @@ Effort: small = a day or less; medium = 2–4 days; large = a week or more. "M" 
 - **Access:** gmail.modify already allows drafts and sending, so "never without you" is Expend's rule, not Google's; the plan's security notes, which assume read-only, need updating.
 - **Your rules:** sending is always your press, even under M9–M10.
 - **Risks, effort:** the booking contact may not be accounts. Threading on the client's side isn't guaranteed (Gmail groups automated mail only within a week), so each email must stand alone. Drafts can be forgotten, so the "not sent" to-do keeps burning. Step 1 small, now; step 2 medium, with M8.
-- **As built (25 Nov 2026):** both steps, as described under "The money end of batch 4" at the top: drafts in the booking conversation from the connected Gmail, To the billing address only, per client `invoice_route` (`thread`, `new` or `none`); the mail route stays as the fallback, one route at a time. A draft's lines come from what's linked to the job (`InvoiceDraftSync`), each with its source. The change check on unpaid invoices' threads and remittance emails, and the mailto PO request as a draft, aren't built.
+- **As built (25 Nov 2026):** both steps, as described under "The money end of batch 4" at the top: drafts in the booking conversation from the connected Gmail, To the billing address only, per client `invoice_route` (`thread`, `new` or `none`); the mail route stays as the fallback, one route at a time. A draft's lines come from what's linked to the job (`InvoiceDraftSync`), each with its source. The change check on unpaid invoices' threads and remittance emails, and the mailto PO request as a draft, came with stage M (17 Dec 2026): replies and remittances are to-do items only, and the PO request is Expend's own draft, a reply in the enquiry's conversation or a new email. See the top.
 
 ### E. The calendar as a source of possible jobs (C-1, B-1, B-5a, B-5b)
 
@@ -329,8 +529,8 @@ Smaller extras: a VAT watch on invoices rather than cash; weekly 10-minute year-
 
 - [x] Invoices and chasers as Gmail drafts in the booking thread, from the connected Gmail (chosen 24 Nov; built 25 Nov). A business "Send mail as" alias is still your choice in Gmail.
 - [x] Amend plan law 4 so Expend may write its own labels, calendar and drafts (done: section 5.1 of docs/intelligence-cycle.md).
-- [ ] Which labels to switch on; whether amounts show on your calendar.
-- [ ] Automatic AI reading of job mail, and the monthly AI cap.
+- [x] Which labels: only "Expend/Needs you", on by default; deleting it in Gmail switches it off (17 Dec). Whether amounts show on your calendar is still open.
+- [x] Automatic AI reading of job mail, within the monthly AI cap, the forwarding mailbox included (17 Dec; built in stage M).
 - [ ] Statutory interest: opt in per invoice?
 - [ ] Watch: Google's AI tools terms (from 1 February 2027) may cover apps that pass Workspace data to AI. Whether they cover Expend is unclear; re-check in January.
 

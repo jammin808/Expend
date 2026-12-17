@@ -8,18 +8,28 @@ use App\Domain\Banks\StarlingScopeMissing;
 use App\Domain\Banks\StarlingSpaces;
 use App\Domain\Banks\StarlingSync;
 use App\Domain\Documents\AiConfig;
+use App\Domain\Gmail\AutoReads;
+use App\Domain\Gmail\GmailChangeCheck;
 use App\Domain\Gmail\GmailClient;
+use App\Domain\Gmail\GmailHealth;
 use App\Domain\Gmail\GmailLabeller;
 use App\Domain\Gmail\GmailScanner;
+use App\Domain\Gmail\NeedsYouLabel;
+use App\Domain\Google\GoogleAuth;
+use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Mail\MailboxFetcher;
 use App\Domain\Mail\OutgoingMail;
 use App\Domain\Tax\TaxPot;
 use App\Domain\Telegram\Telegram;
+use App\Jobs\CheckGmail;
 use App\Jobs\SyncGmailLabels;
 use App\Mail\TestEmail;
 use App\Models\Account;
+use App\Models\DocumentArrival;
+use App\Models\GmailFlag;
 use App\Models\GmailLabel;
 use App\Models\Setting;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
@@ -56,6 +66,26 @@ class IntegrationSettingsController extends Controller
                 'can_label' => GmailClient::canModify(), 'label' => GmailLabeller::LABEL,
                 'label_on' => Setting::get('gmail_label_invoiced') !== false, 'label_status' => Setting::get('gmail_label_status'),
                 'labelled' => GmailLabel::query()->count(),
+                // Expend's own "Expend/Needs you" label (M8): your switch, how many emails carry it now, and how the last
+                // change went (deleted_by_you when you deleted the label in Gmail and Expend stopped).
+                'needs_you' => [
+                    'label' => NeedsYouLabel::LABEL, 'on' => NeedsYouLabel::on(), 'colour' => NeedsYouLabel::COLOUR['backgroundColor'],
+                    'status' => Setting::get('gmail_needs_you_status'),
+                    'count' => GmailFlag::query()->whereNotNull('labelled_at')->whereNull('unlabelled_at')->count(),
+                ],
+                // "Expend can't see your Gmail" while it's connected (M7, GmailHealth's blind): the card says since when and
+                // why, with Connect Gmail again, the one way to let it back in.
+                'blind' => ($health = GmailHealth::state()) !== null && $health['kind'] === 'blind'
+                    ? ['since' => $health['since'], 'why' => InvoiceEmails::reason((string) ($health['why'] ?? 'Gmail didn’t let it in'))] : null,
+                // Read only, with an invoice waiting in drafts it can't check: reading works, the drafts can't be seen.
+                'drafts_unchecked' => $health !== null && $health['kind'] === 'scope' && ($health['drafts'] ?? false),
+                // The hourly check (Stage M): whether one is going, the last one's counts, and what waits to be kept; how
+                // many kept emails wait for the hourly reading allowance (M2).
+                'check' => GmailChangeCheck::summary() + ['can_check' => GmailClient::connected(), 'reading' => AutoReads::waiting()['count'], 'per_hour' => AutoReads::PER_HOUR],
+                // What Expend read (M5): the newest arrivals by Gmail and the forwarding mailbox, with why each was kept,
+                // and forwarded emails it gave up on. Skipped mail is never listed (it isn't stored).
+                'reads' => self::readLog(),
+                'mailbox_given_up' => MailboxFetcher::givenUp(),
                 'searches' => collect(GmailScanner::SEARCHES)->map(fn ($s, $key) => [
                     'key' => $key, 'label' => $s['label'], 'query' => GmailScanner::query($key), 'default' => $s['query'],
                 ])->values(),
@@ -305,6 +335,7 @@ class IntegrationSettingsController extends Controller
                 }
             }],
             'label_invoiced' => 'boolean',
+            'label_needs_you' => 'boolean',
         ], ['client_id.regex' => 'The client ID ends in .apps.googleusercontent.com. Copy it from the Google Cloud console.']);
 
         $clientId = ($data['client_id'] ?? null) ? trim($data['client_id']) : null;
@@ -330,7 +361,14 @@ class IntegrationSettingsController extends Controller
             Setting::put('gmail_query_'.$key, $query === '' || $query === GmailScanner::SEARCHES[$key]['query'] ? null : $query);
         }
         Setting::put('gmail_label_invoiced', (bool) ($data['label_invoiced'] ?? true));
-        AuditLog::record('settings.gmail', 'Settings', null, ['client_id' => $data['client_id'] ?? null, 'secret_changed' => ! empty($data['client_secret']), 'label_invoiced' => (bool) ($data['label_invoiced'] ?? true)]);
+        // "Expend/Needs you" (M8): a page that doesn't send the switch leaves it as it is. Turned back on after you deleted
+        // the label in Gmail, the old "you deleted it" line goes and the next check makes the label again.
+        $needsYou = array_key_exists('label_needs_you', $data) ? (bool) $data['label_needs_you'] : NeedsYouLabel::on();
+        if ($needsYou && ! NeedsYouLabel::on()) {
+            Setting::put('gmail_needs_you_status', null);
+        }
+        Setting::put('gmail_label_needs_you', $needsYou);
+        AuditLog::record('settings.gmail', 'Settings', null, ['client_id' => $data['client_id'] ?? null, 'secret_changed' => ! empty($data['client_secret']), 'label_invoiced' => (bool) ($data['label_invoiced'] ?? true), 'label_needs_you' => $needsYou]);
 
         return back()->with('success', match (true) {
             $switched && $clientId === null => 'Gmail settings saved. With no client ID, the Gmail connection has been removed.',
@@ -345,7 +383,7 @@ class IntegrationSettingsController extends Controller
             return back()->with('error', 'Add your Google client ID and secret first.');
         }
 
-        return Inertia::location(GmailClient::authUrl());
+        return Inertia::location(GoogleAuth::authUrl());
     }
 
     /**
@@ -355,7 +393,7 @@ class IntegrationSettingsController extends Controller
      */
     public function gmailCallback(Request $request): \Illuminate\Http\Response
     {
-        $verifier = GmailClient::acceptState((string) $request->query('state'));
+        $verifier = GoogleAuth::acceptState((string) $request->query('state'));
         if ($verifier === null) {
             // Not a sign-in this app started: show a message, but record nothing.
             return response()->view('gmail-return', ['result' => ['ok' => false, 'message' => 'That sign-in link isn’t valid or has expired. Start again from Settings › Integrations.']])
@@ -368,9 +406,9 @@ class IntegrationSettingsController extends Controller
                     ? 'You didn’t allow access on Google’s screen.'
                     : 'Google returned an error ('.preg_replace('/[^a-z_]/', '', strtolower(substr((string) $error, 0, 40))).').');
             }
-            $account = GmailClient::complete((string) $request->query('code'), $verifier);
+            $account = GoogleAuth::complete((string) $request->query('code'), $verifier);
             $result = ['ok' => true, 'message' => GmailClient::canModify()
-                ? "Gmail connected for {$account}: Expend can read your email and add its own labels. It never sends, moves or deletes anything."
+                ? "Gmail connected for {$account}: Expend can read your email and add its own labels. It never sends, moves or deletes your email."
                 : "Gmail connected for {$account}, to read only: Google didn’t allow adding labels, so the ✓ Invoiced label is off. Connect again and allow it to switch it on."];
         } catch (Throwable $e) {
             $result = ['ok' => false, 'message' => $e->getMessage()];
@@ -397,6 +435,42 @@ class IntegrationSettingsController extends Controller
         SyncGmailLabels::dispatch();
 
         return back()->with('success', 'Updating the “✓ Invoiced” labels in Gmail. It takes a minute or two.');
+    }
+
+    /** Check now: the hourly Gmail check, straight away (one at a time). */
+    public function checkGmail(): RedirectResponse
+    {
+        if (! GmailClient::connected()) {
+            return back()->with('error', 'Connect Gmail first: press '.GoogleAuth::BUTTON.' in Settings › Integrations.');
+        }
+        if (GmailChangeCheck::running()) {
+            return back()->with('success', 'Expend is already checking your Gmail. The result shows here in a minute or two.');
+        }
+        CheckGmail::dispatch('button');
+
+        return back()->with('success', 'Checking your Gmail now. The result shows here in a minute or two.');
+    }
+
+    /**
+     * The read log: the 30 newest emails Expend kept from Gmail or the forwarding mailbox, each with who it's from (a
+     * name, or the domain when there's none: never an address), its subject and why it was kept.
+     *
+     * @return list<array{id:int, document_id:int, at:?string, route:string, sender_name:?string, subject:?string, reason_words:?string}>
+     */
+    private static function readLog(): array
+    {
+        return DocumentArrival::query()->whereIn('channel', ['gmail', 'email'])->orderByDesc('observed_at')->orderByDesc('id')->limit(30)->get()
+            ->map(fn (DocumentArrival $a) => [
+                'id' => $a->id, 'document_id' => $a->document_id, 'at' => ($a->observed_at ?? $a->created_at)?->toIso8601String(),
+                'route' => $a->channel === 'email' ? 'forwarded' : 'gmail', 'sender_name' => DocumentArrival::senderName($a->sender),
+                'subject' => $a->subject, 'reason_words' => DocumentArrival::words($a->reason),
+            ])->values()->all();
+    }
+
+    /** For the page's poll while a check runs: whether it's still going, and the last one's counts. */
+    public function checkStatus(): JsonResponse
+    {
+        return response()->json(GmailChangeCheck::summary());
     }
 
     public function updateMail(Request $request): RedirectResponse

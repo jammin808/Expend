@@ -29,6 +29,7 @@ use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Jobs\JobStatus;
 use App\Domain\Jobs\Opportunities;
+use App\Domain\Jobs\PoRequests;
 use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Ledger\DecisionService;
 use App\Domain\Ledger\RuleLearner;
@@ -87,7 +88,7 @@ use InvalidArgumentException;
  */
 final class TodoActions
 {
-    public const CODES = ['rule_make', 'rule_no', 'tx_accept', 'tx_personal', 'tx_tax', 'cand_add', 'cand_merge', 'cand_dismiss', 'job_invoice', 'job_no_po', 'stay_accept', 'stay_personal', 'doc_approve', 'recheck', 'inv_chase', 'inv_send', 'transfers_ok',
+    public const CODES = ['rule_make', 'rule_no', 'tx_accept', 'tx_personal', 'tx_tax', 'cand_add', 'cand_merge', 'cand_dismiss', 'job_invoice', 'job_no_po', 'job_po_needed', 'po_request', 'stay_accept', 'stay_personal', 'doc_approve', 'recheck', 'inv_chase', 'inv_send', 'transfers_ok',
         'opp_add', 'opp_decline', 'opp_dismiss', 'fnd_snooze', 'fnd_dismiss', 'trips_add', 'det_raise', 'det_lower', 'veto_lift', 'qx',
         // Income (income design v3): a payment for an invoice, a client or a job, a fee taken off, and an invoice's closing.
         'tx_invoice', 'tx_client', 'tx_fee', 'tx_job', 'inv_close', 'inv_over_keep', 'inv_replace',
@@ -143,6 +144,9 @@ final class TodoActions
             'cand_dismiss' => $this->candidateDismiss((int) $id),
             'job_invoice' => $this->jobInvoice((int) $id),
             'job_no_po' => $this->noPoNeeded((int) $id),
+            'job_po_needed' => $this->poNeeded((int) $id),
+            // The PO request as your own Gmail draft: safe as one tap, it only writes Expend's own draft (never sends).
+            'po_request' => app(PoRequests::class)->draft(WorkJob::query()->findOrFail((int) $id))['message'],
             'stay_accept' => $this->stayAccept((int) $id),
             'stay_personal' => $this->stayDecide(TravelItem::query()->whereNull('decided_at')->findOrFail((int) $id), 'personal', null, null),
             'doc_approve' => $this->approve((int) $id),
@@ -219,6 +223,8 @@ final class TodoActions
             in_array($code, ['inv_chase', 'inv_to_gmail'], true) && $invoice !== null => [['url' => url('/invoices/'.$invoice->id), 'text' => 'Open the invoice']],
             $costRef !== null && in_array($code, ['cost_charge', 'cost_no_charge', 'cost_elsewhere', 'cost_claimed', 'cost_invoiced'], true)
                 && CostCharge::query()->where('cost_ref', $costRef)->whereNotNull('charge')->exists() => [['Undo', 'cost_clear', CostRef::toId($costRef)]],
+            $code === 'job_no_po' && ctype_digit($id) && (bool) WorkJob::query()->whereKey((int) $id)->value('po_not_required') => [['Undo', 'job_po_needed', $id]],
+            $code === 'po_request' && ctype_digit($id) => [['url' => PoRequests::link(PoRequests::latest((int) $id)), 'text' => 'Open in Gmail']],
             $code === 'cost_invoice_now' => ($d = self::clientDraftFor($costRef ?? CostRef::fromId($id))) ? [['url' => url('/invoices/'.$d), 'text' => 'Check the invoice']] : [],
             default => [],
         }));
@@ -357,12 +363,13 @@ final class TodoActions
         Dismissals::dismiss('invoice_overdue:'.$invoice->id, self::CHASE_LATER_DAYS, 'They’ve paid: waiting for the payment', AuditContext::channel() ?? 'web');
         $note = '';
         if ($row = InvoiceEmails::open($invoice, 'reminder')) {
+            $gone = null;
             try {
-                $note = app(InvoiceEmails::class)->whileYouWait()->takeOut($row, 'you said they’ve paid', 'you');
+                $note = app(InvoiceEmails::class)->whileYouWait()->takeOut($row, 'you said they’ve paid', 'you', 'removed', $gone);
                 $note = $note === '' ? ' Your edited reminder is still in your Gmail drafts: delete it so it isn’t sent.' : ' '.$note;
             } catch (\Throwable $e) {
                 report($e);
-                $note = ' Its reminder may still be in your Gmail drafts: delete it so it isn’t sent.';
+                $note = $gone ? ' '.InvoiceEmails::GONE_UNCHECKED : ' Its reminder may still be in your Gmail drafts: delete it so it isn’t sent.';
             }
         }
 
@@ -1038,7 +1045,20 @@ final class TodoActions
         $job->update(['po_not_required' => true]);
         AuditLog::record('job.updated', $job, $before, ['po_not_required' => true], 'No PO needed');
 
-        return "{$job->title}: marked as needing no PO.";
+        return "{$job->title}: marked as needing no PO. Expend stops looking for one.";
+    }
+
+    /** The Undo of "No PO needed": the job needs a PO after all, and Expend looks for it again. */
+    private function poNeeded(int $id): string
+    {
+        $job = WorkJob::query()->findOrFail($id);
+        if (! $job->po_not_required) {
+            return "{$job->title} already needs a PO.";
+        }
+        $job->update(['po_not_required' => false]);
+        AuditLog::record('job.updated', $job, ['po_not_required' => true], ['po_not_required' => false], 'PO needed after all');
+
+        return "{$job->title}: Expend will look for its PO again.";
     }
 
     private function stayAccept(int $id): string

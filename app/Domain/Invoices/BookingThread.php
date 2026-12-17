@@ -2,10 +2,11 @@
 
 namespace App\Domain\Invoices;
 
+use App\Domain\Clients\ClientDomains;
 use App\Domain\Clients\ClientIds;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailLabeller;
-use App\Domain\Jobs\PoStatus;
+use App\Domain\Jobs\Opportunities;
 use App\Models\Client;
 use App\Models\Document;
 use App\Models\GmailMessage;
@@ -54,8 +55,9 @@ final class BookingThread
         }
         $add($po['thread'], 'po');
 
-        Opportunity::query()->where('work_job_id', $job->id)->where('thread_key', 'like', 'gmail:%')->orderByDesc('last_seen_at')->orderByDesc('id')
-            ->pluck('thread_key')->each(fn (string $key) => $add(substr($key, 6), 'enquiry'));
+        // The enquiry's conversations, found through its emails (its thread key is rarely a Gmail one).
+        Opportunity::query()->where('work_job_id', $job->id)->orderByDesc('last_seen_at')->orderByDesc('id')->get()
+            ->each(fn (Opportunity $o) => array_map(fn (string $thread) => $add($thread, 'enquiry'), Opportunities::gmailThreads($o)));
 
         $domains = $this->domains($invoice, $job);
         if ($domains !== []) {
@@ -70,6 +72,40 @@ final class BookingThread
         return array_values($out);
     }
 
+    /**
+     * The conversation a job's PO request goes in (Jobs\PoRequests), from what Expend holds (no Gmail call): a
+     * conversation of the job's enquiry or offer (found through its emails) with an email from $to in it; else the
+     * newest email from $to that Expend kept and linked to the job; else none (a new email).
+     *
+     * @return array{thread:string, subject:?string}|null
+     */
+    public static function forJob(WorkJob $job, string $to): ?array
+    {
+        $to = mb_strtolower(trim($to));
+        if ($to === '') {
+            return null;
+        }
+        $from = fn (?string $header) => preg_match('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', (string) $header, $m) === 1 && mb_strtolower($m[0]) === $to;
+
+        $threads = Opportunity::query()->where('work_job_id', $job->id)->orderByDesc('last_seen_at')->orderByDesc('id')->get()
+            ->flatMap(fn (Opportunity $o) => Opportunities::gmailThreads($o))->unique()->values()->all();
+        if ($threads !== []) {
+            $hit = GmailMessage::query()->whereIn('thread_id', $threads)->whereNotNull('email_from')->orderByDesc('sent_at')->orderByDesc('id')
+                ->get(['thread_id', 'email_from', 'subject'])->first(fn (GmailMessage $m) => $from($m->email_from));
+            if ($hit !== null) {
+                return ['thread' => (string) $hit->thread_id, 'subject' => $hit->subject];
+            }
+        }
+
+        $hit = GmailMessage::query()->join('documents', 'documents.id', '=', 'gmail_messages.document_id')
+            ->where('documents.work_job_id', $job->id)->whereNotNull('gmail_messages.thread_id')
+            ->orderByDesc('gmail_messages.sent_at')->orderByDesc('gmail_messages.id')
+            ->get(['gmail_messages.thread_id', 'gmail_messages.email_from', 'gmail_messages.subject'])
+            ->first(fn ($m) => $from($m->email_from));
+
+        return $hit === null ? null : ['thread' => (string) $hit->thread_id, 'subject' => $hit->subject];
+    }
+
     /** How the invoice's client gets invoices: thread (the default), new or none. */
     public function route(Invoice $invoice, ?WorkJob $job = null): string
     {
@@ -82,25 +118,18 @@ final class BookingThread
     /** The domain of the address in a From or To header ("Acme Buyer <buyer@acme.example>"), lower case. */
     public static function domainOf(?string $address): ?string
     {
-        return preg_match('/@([A-Z0-9.\-]+\.[A-Z]{2,})/i', (string) $address, $m) === 1 ? strtolower($m[1]) : null;
+        return ClientDomains::domainOf($address);
     }
 
     /**
      * The client's own email domains: the invoice's and the client's billing addresses, the job's PO emails' senders
-     * and its offers' contacts.
+     * and its offers' contacts (Clients\ClientDomains::forInvoice, so the two always agree).
      *
      * @return list<string>
      */
     private function domains(Invoice $invoice, WorkJob $job): array
     {
-        $client = $invoice->client_id ?? $job->client_id;
-        $addresses = collect([$invoice->bill_to_email, $client ? Client::query()->find(ClientIds::resolve((int) $client))?->billing_email : null]);
-        $pos = Document::query()->where('work_job_id', $job->id)->get()->filter(fn (Document $d) => PoStatus::isPo($d));
-        $addresses = $addresses->merge($pos->pluck('email_from'))
-            ->merge(Document::query()->whereIn('id', $pos->pluck('parent_id')->filter())->pluck('email_from'))
-            ->merge(Opportunity::query()->where('work_job_id', $job->id)->pluck('contact_email'));
-
-        return $addresses->map(fn ($a) => self::domainOf($a))->filter()->unique()->values()->all();
+        return ClientDomains::forInvoice($invoice, $job);
     }
 
     /**

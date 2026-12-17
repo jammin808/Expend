@@ -147,6 +147,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('jobs/calendar', [JobCalendarController::class, 'index'])->name('jobs.calendar');
     Route::post('calendar/link-job', [JobCalendarController::class, 'linkToJob'])->name('calendar.linkJob');
     Route::post('jobs/{job}/gather', [JobCalendarController::class, 'gather'])->middleware('throttle:20,1,jobs-gather')->name('jobs.gather');
+    // The PO request as your own Gmail draft (Stage M, M10): written for you to check and send; never sent by Expend.
+    Route::post('jobs/{job}/po-request', [OpportunityController::class, 'draftPoRequest'])->whereNumber('job')->middleware('throttle:10,1,po-request')->name('jobs.poRequest');
     Route::post('jobs/{job}/days', [JobCalendarController::class, 'addDay'])->name('jobs.days.store');
     Route::patch('job-days/{day}', [JobCalendarController::class, 'updateDay'])->name('jobs.days.update');
     Route::delete('job-days/{day}', [JobCalendarController::class, 'removeDay'])->name('jobs.days.destroy');

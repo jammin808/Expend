@@ -546,6 +546,13 @@ export default function Travel({
                             {log.length === 0 && <li className="text-muted-foreground p-3">Nothing read yet.</li>}
                         </ul>
                     )}
+                    <p className="text-muted-foreground text-xs">
+                        Work emails Expend read are listed in{' '}
+                        <Link className="underline underline-offset-2" href="/settings/integrations#gmail">
+                            Settings › Integrations › Gmail
+                        </Link>
+                        .
+                    </p>
                 </section>
             </div>
         </AppLayout>

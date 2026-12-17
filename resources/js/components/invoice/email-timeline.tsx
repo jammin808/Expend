@@ -28,6 +28,12 @@ export function EmailTimeline({ invoice, issued }: { invoice: InvoiceDetail; iss
             });
         if (email.status === 'deleted')
             steps.push({ at: email.drafted_at ?? invoice.issue_date ?? '', text: 'Its Gmail draft was deleted without being sent', tone: 'bad' });
+        if (email.status === 'elsewhere' && !invoice.sent_at)
+            steps.push({
+                at: email.drafted_at ?? invoice.issue_date ?? '',
+                text: 'Its Gmail draft is in the Google account you connected before',
+                tone: 'warn',
+            });
     }
     if (invoice.sent_at) {
         const byHand = email?.route === 'by_hand';
@@ -41,8 +47,13 @@ export function EmailTimeline({ invoice, issued }: { invoice: InvoiceDetail; iss
     if (reminder?.drafted_at && reminder.status !== 'sent') {
         steps.push({
             at: reminder.drafted_at,
-            text: reminder.status === 'drafted' ? 'A reminder is ready in your Gmail drafts' : 'A reminder was taken out of your Gmail drafts',
-            tone: reminder.status === 'drafted' ? 'warn' : undefined,
+            text:
+                reminder.status === 'drafted'
+                    ? 'A reminder is ready in your Gmail drafts'
+                    : reminder.status === 'elsewhere'
+                      ? 'A reminder is in the drafts of the Google account you connected before'
+                      : 'A reminder was taken out of your Gmail drafts',
+            tone: reminder.status === 'drafted' || reminder.status === 'elsewhere' ? 'warn' : undefined,
         });
     }
     if (reminder?.sent_at) steps.push({ at: reminder.sent_at, text: `Reminder sent${reminder.to ? ` to ${reminder.to}` : ''}`, tone: 'good' });

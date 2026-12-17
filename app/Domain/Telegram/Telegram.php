@@ -5,7 +5,9 @@ namespace App\Domain\Telegram;
 use App\Domain\Ai\Assistant;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\DocumentIntake;
+use App\Domain\Gmail\GmailClient;
 use App\Domain\Intel\AuditContext;
+use App\Domain\Intel\ToDoOnly;
 use App\Domain\Jobs\OpportunityRules;
 use App\Domain\Quick\QuickEntries;
 use App\Domain\Quick\QuickTelegram;
@@ -23,6 +25,8 @@ use App\Models\Finding;
 use App\Models\Opportunity;
 use App\Models\Setting;
 use App\Support\Money;
+use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -165,6 +169,54 @@ final class Telegram
         return array_values($links);
     }
 
+    /** How long a call to the bot API waits for Telegram's answer, at most (seconds). */
+    public const TIMEOUT = 20;
+
+    /** The least time a call needs inside within(): with less left, it isn't sent (seconds). */
+    public const LEAST_SECONDS = 6;
+
+    /** While set (within(): the hourly Gmail check, a PO search): no call to Telegram waits past it. */
+    private static ?CarbonImmutable $until = null;
+
+    /**
+     * Run $work with every call to Telegram in it kept within $until, as GoogleAuth::within() does for Google: each call
+     * waits at most the time left (less a second), and none is sent with under 6 seconds left; it answers "not sent"
+     * then, so whatever was to be said waits for the next run (a "PO found" is only noted once Telegram took it).
+     *
+     * @template T
+     *
+     * @param  callable(): T  $work
+     * @return T
+     */
+    public static function within(CarbonInterface $until, callable $work): mixed
+    {
+        $was = self::$until;
+        $until = CarbonImmutable::instance($until);
+        self::$until = $was !== null && $was->lessThan($until) ? $was : $until;
+        try {
+            return $work();
+        } finally {
+            self::$until = $was;
+        }
+    }
+
+    /** Whether a call to Telegram can be made now (always, outside within()). */
+    public static function hasTime(): bool
+    {
+        return self::wait() !== null;
+    }
+
+    /** How long the next call may wait (seconds), or null when there's too little time left inside within(). */
+    private static function wait(): ?int
+    {
+        if (self::$until === null) {
+            return self::TIMEOUT;
+        }
+        $left = (self::$until->getPreciseTimestamp(3) - CarbonImmutable::now()->getPreciseTimestamp(3)) / 1000;
+
+        return $left < self::LEAST_SECONDS ? null : min(self::TIMEOUT, (int) floor($left) - 1);
+    }
+
     /** The bot API itself: only api() and sendPlain() call it. */
     private static function post(string $method, array $params): array
     {
@@ -172,8 +224,25 @@ final class Telegram
         if (! $token) {
             return ['ok' => false, 'description' => 'No bot token'];
         }
+        $timeout = self::wait();
+        if ($timeout === null) {
+            return ['ok' => false, 'description' => 'Not sent: no time left in this run'];
+        }
+        // An "Open in Gmail" button names no account, and nor does a Gmail link in the words (a message sent again
+        // without its buttons): the chat never holds an email address (GmailClient::chatLink).
+        [$field] = self::wordsOf($method);
+        if ($field !== null && is_string($params[$field] ?? null) && str_contains($params[$field], 'mail.google.com')) {
+            $params[$field] = GmailClient::chatLink($params[$field]);
+        }
+        foreach ((array) ($params['reply_markup']['inline_keyboard'] ?? []) as $r => $row) {
+            foreach ((array) $row as $b => $button) {
+                if (is_array($button) && is_string($button['url'] ?? null)) {
+                    $params['reply_markup']['inline_keyboard'][$r][$b]['url'] = GmailClient::chatLink($button['url']);
+                }
+            }
+        }
 
-        return Http::timeout(20)->asJson()->post("https://api.telegram.org/bot{$token}/{$method}", $params)->json() ?? ['ok' => false];
+        return Http::timeout($timeout)->asJson()->post("https://api.telegram.org/bot{$token}/{$method}", $params)->json() ?? ['ok' => false];
     }
 
     /** Point Telegram at this site and require a secret header on every delivery. */
@@ -385,7 +454,7 @@ final class Telegram
         // last run: a snooze that's ended, a new statement), so a finding new since then has its buttons and each
         // finding's recorded state agrees with what's sent.
         FindingsRegistry::refresh();
-        $list = TodoList::build(5);
+        $list = self::forTelegram(TodoList::build(5));
         if ($list['total'] === 0) {
             self::reply($chatId, 'Nothing needs you this week. 👍');
 
@@ -408,6 +477,25 @@ final class Telegram
         }
 
         return $sent;
+    }
+
+    /**
+     * The to-do list without what never goes to Telegram (Intel\ToDoOnly): its groups' counts, and the items of its
+     * codes (counted off their group for those listed).
+     */
+    private static function forTelegram(array $list): array
+    {
+        $kept = [];
+        foreach ($list['items'] as $item) {
+            if (ToDoOnly::onTelegram($item)) {
+                $kept[] = $item;
+            } elseif (isset($item['group'], $list['counts'][$item['group']]) && ! in_array($item['group'], ToDoOnly::groups(), true)) {
+                $list['counts'][$item['group']]--;
+            }
+        }
+        $list['counts'] = array_filter(array_diff_key($list['counts'], array_flip(ToDoOnly::groups())), fn ($n) => $n > 0);
+
+        return ['items' => $kept, 'counts' => $list['counts'], 'total' => array_sum($list['counts'])] + $list;
     }
 
     /**

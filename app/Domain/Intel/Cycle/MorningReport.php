@@ -6,6 +6,7 @@ use App\Domain\Intel\DetectorLevels;
 use App\Domain\Intel\FindingDraft;
 use App\Domain\Intel\Ranker;
 use App\Domain\Intel\Ref;
+use App\Domain\Intel\ToDoOnly;
 use App\Domain\Todo\FindingsRegistry;
 use App\Domain\Todo\TodoList;
 use App\Models\AuditEvent;
@@ -120,9 +121,12 @@ final class MorningReport
             return $item;
         })->sort(fn ($a, $b) => [$severity[$a['severity']] ?? 2, -$a['score']] <=> [$severity[$b['severity']] ?? 2, -$b['score']])->values();
         [$below, $shown] = $items->partition(fn ($i) => $i['below_fold']);
-        $pick = fn ($i) => array_intersect_key($i, array_flip(['key', 'title', 'href', 'amount', 'currency', 'direction', 'grade', 'severity']));
+        $pick = fn ($i) => array_intersect_key($i, array_flip(['key', 'title', 'href', 'amount', 'currency', 'direction', 'grade', 'severity', 'code', 'group']));
+        // What never goes to Telegram (Intel\ToDoOnly) stays on the overnight report page: the message has its own list.
+        $sendable = $shown->filter(fn ($i) => ToDoOnly::onTelegram($i))->values();
 
         return ['count' => $shown->count(), 'money' => self::money($shown->values()->all()), 'items' => $shown->take(self::ITEMS)->map($pick)->values()->all()]
+            + ($sendable->count() !== $shown->count() ? ['telegram' => ['count' => $sendable->count(), 'money' => self::money($sendable->all()), 'items' => $sendable->take(self::ITEMS)->map($pick)->values()->all()]] : [])
             + ($below->isNotEmpty() ? ['below_fold' => $below->count(), 'below_items' => $below->take(self::ITEMS)->map($pick)->values()->all()] : []);
     }
 
@@ -356,7 +360,9 @@ final class MorningReport
             return self::clean("What Expend found and did overnight\n".$report['line'])."\nMore in the overnight report: ".$link;
         }
         $out = ['What Expend found and did overnight', $report['line']];
-        if (($found = $report['found'] ?? null) && $found['count'] > 0) {
+        $found = $report['found'] ?? null;
+        $found = is_array($found) ? ($found['telegram'] ?? $found) : null;
+        if ($found && $found['count'] > 0) {
             $money = implode(' · ', array_map(fn ($m) => $m['words'].' '.Money::format($m['pence'], $m['currency']), $found['money']));
             $out[] = '';
             $out[] = 'Found '.$found['count'].' new'.($money !== '' ? ': '.$money : '');
@@ -377,7 +383,12 @@ final class MorningReport
             $out[] = '';
             $out[] = 'Dealt with: '.$dealt['count'].($by !== '' ? ' ('.$by.')' : '').'.';
         }
-        if ($needs = $report['needs'] ?? null) {
+        $needs = $report['needs'] ?? null;
+        if ($needs) {
+            $hidden = array_filter($needs['groups'], fn ($g) => in_array($g['group'], ToDoOnly::groups(), true));
+            $needs = ['total' => $needs['total'] - array_sum(array_column($hidden, 'count')), 'groups' => array_values(array_diff_key($needs['groups'], $hidden))];
+        }
+        if ($needs && $needs['total'] > 0) {
             $top = array_slice($needs['groups'], 0, 4);
             $out[] = '';
             $out[] = 'Needs you: '.$needs['total'].($top ? ' ('.implode(', ', array_map(fn ($g) => $g['label'].': '.$g['count'], $top)).')' : '').'.';

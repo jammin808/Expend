@@ -63,6 +63,9 @@ final class Grades
         'cost.claimed' => [self::CERTAIN, 'Your decision to charge it another way'],
         'cost.late' => [self::CERTAIN, 'Your costs on the job and its issued invoice'],
         'invoice.unsent' => [self::CERTAIN, 'Your issued invoice'],
+        // Stage M (M9): to-do items only, never alerted (ToDoOnly::NOT_ALERTED).
+        'invoice.reply' => [self::CERTAIN, 'An email in the invoice’s own Gmail conversation'],
+        'invoice.remittance' => [self::POSSIBLE, 'The words of an email: the bank is the proof'],
         'job.candidate' => [self::POSSIBLE, 'Found by the job finder, not yet confirmed'],
         'job.offer_reply' => [self::LIKELY, 'Read from the email that offered it'],
         'job.booking' => [self::LIKELY, 'Read from the email that booked it'],

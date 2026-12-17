@@ -222,15 +222,21 @@ final class GmailDrafts
      * A message you sent (not a draft) since $after (seconds) carrying $pdf, and when $ref is given that X-Expend-Ref
      * too (a reminder carries the invoice's PDF as the invoice does): in the conversation (unless its messages are
      * given), then, when $search, anywhere in your sent mail (a draft whose subject you changed is sent in a new
-     * conversation). One sent with the PDF taken off isn't it: then you're asked. Null when there's none.
+     * conversation). One sent with the PDF taken off isn't it: then you're asked. Null when there's none. A message
+     * whose id or Message-ID is in $skip (a send already recorded for another email) is never it, nor one $accept (when
+     * given) turns down: the next is looked at instead.
      *
      * @param  list<array>|null  $messages  the conversation's messages as thread() gives them (format full), when already read
+     * @param  list<string>  $skip  Gmail message ids and Message-IDs already taken
+     * @param  (callable(array): bool)|null  $accept  whether a message found is it (given the message as normalise() gives it)
      * @return array|null the message as normalise() gives it
      */
-    public function findSent(?string $threadId, string $pdf, ?string $ref, int $after, ?array $messages = null, bool $search = true): ?array
+    public function findSent(?string $threadId, string $pdf, ?string $ref, int $after, ?array $messages = null, bool $search = true, array $skip = [], ?callable $accept = null): ?array
     {
         $sent = fn (array $m) => in_array('SENT', $m['labels'], true) && ! in_array('DRAFT', $m['labels'], true) && $m['at'] >= $after
-            && self::carries($m, $pdf) && ($ref === null || ($m['headers'][strtolower(self::REF_HEADER)] ?? null) === $ref);
+            && self::carries($m, $pdf) && ($ref === null || ($m['headers'][strtolower(self::REF_HEADER)] ?? null) === $ref)
+            && ! in_array($m['id'], $skip, true) && array_intersect(self::ids($m['headers']['message-id'] ?? null), $skip) === []
+            && ($accept === null || $accept($m));
         if ($threadId !== null && $threadId !== '') {
             $found = collect($messages ?? $this->thread($threadId, 'full') ?? [])->first($sent);
             if ($found !== null) {

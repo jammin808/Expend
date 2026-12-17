@@ -12,6 +12,7 @@ use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\PoStatus;
 use App\Models\Document;
 use App\Models\Invoice;
+use App\Models\MailEvent;
 use App\Models\Verification;
 use App\Models\WorkJob;
 use Illuminate\Http\RedirectResponse;
@@ -197,6 +198,9 @@ class DocumentController extends Controller
     public function destroy(Document $document): RedirectResponse
     {
         AuditLog::record('document.deleted', $document, $document->only(['original_name', 'sha256', 'source']));
+        // A reply or remittance from this email is dealt with: its to-do item (keyed by the email) goes, and doesn't come
+        // back under another key, and the Expend/Needs you label comes off at the next check.
+        MailEvent::query()->where('document_id', $document->id)->whereNull('resolved_at')->update(['resolved_at' => now(), 'resolved_why' => 'deleted']);
         foreach ([$document, ...$document->children] as $d) {
             Storage::disk('local')->delete($d->stored_path);
         }

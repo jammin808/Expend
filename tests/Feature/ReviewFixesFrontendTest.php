@@ -56,6 +56,7 @@ class ReviewFixesFrontendTest extends TestCase
     {
         Setting::put('google_client_id', 'abc.apps.googleusercontent.com');
         Setting::put('google_client_secret', 'secret');
+        Setting::put('gmail_account', 'alex@example.test');
         Setting::put('gmail_refresh_token', null);
         Setting::put('gmail_last_result', ['ok' => false, 'at' => now()->toIso8601String(), 'message' => 'invalid_grant']);
     }
@@ -100,7 +101,8 @@ class ReviewFixesFrontendTest extends TestCase
         $this->get('/todo?all[]=no_po')->assertOk()->assertInertia(fn (AssertableInertia $p) => $p->where('all', []));
     }
 
-    // R47: "Not relevant" stored the fixed key 'gmail' for good, so every later disconnection was hidden too.
+    // R47: "Not relevant" stored the fixed key 'gmail' for good, so every later disconnection was hidden too. Stage M
+    // (M7): the item is now the Health finding health:gmail, snooze-only as every health: item.
     public function test_gmail_and_tax_return_items_can_only_be_snoozed(): void
     {
         $this->gmailDisconnected();
@@ -108,28 +110,30 @@ class ReviewFixesFrontendTest extends TestCase
         $this->jobsWithoutPo(1);
 
         $items = collect($this->pageItems())->keyBy('key');
-        $this->assertTrue($items['gmail']['snooze_only']);
+        $this->assertTrue($items['health:gmail']['snooze_only']);
         $this->assertTrue($items['deadline:2024-25']['snooze_only'], 'overdue since 31 January 2026');
         $noPo = $items->first(fn ($i) => $i['group'] === 'no_po');
         $this->assertFalse($noPo['snooze_only'], 'a job’s own item changes key with the job, so it can be marked not relevant');
+        $this->assertArrayNotHasKey('gmail', $items->all(), 'the old item is gone');
+        $this->assertTrue(TodoController::snoozeOnly('gmail'), 'an old snooze of the old key still reads as one');
         $this->assertTrue(TodoController::snoozeOnly('transfers'));
         $this->assertTrue(TodoController::snoozeOnly('deadline:2025-26:amend'));
         $this->assertFalse(TodoController::snoozeOnly('rule:costa'));
 
         // Marking them not relevant is refused, with a reason; nothing is hidden.
-        foreach (['gmail', 'deadline:2024-25', 'transfers'] as $key) {
+        foreach (['health:gmail', 'deadline:2024-25', 'transfers'] as $key) {
             $this->post('/todo/dismiss', ['key' => $key])->assertSessionHasErrors('key')->assertSessionMissing('success');
         }
         $this->assertSame(0, TodoDismissal::query()->count());
 
         // Snoozing works, and a later disconnection shows again once the snooze ends.
-        $this->post('/todo/dismiss', ['key' => 'gmail', 'days' => 7])->assertSessionHasNoErrors()->assertSessionHas('success', 'Snoozed for 7 days.');
-        $this->assertArrayNotHasKey('gmail', collect(TodoList::build()['items'])->keyBy('key')->all());
+        $this->post('/todo/dismiss', ['key' => 'health:gmail', 'days' => 7])->assertSessionHasNoErrors()->assertSessionHas('success', 'Snoozed for 7 days.');
+        $this->assertArrayNotHasKey('health:gmail', collect(TodoList::build()['items'])->keyBy('key')->all());
         Setting::put('gmail_refresh_token', 'reconnected');
         Setting::put('gmail_last_result', ['ok' => true]);
         $this->travel(30)->days();
         $this->gmailDisconnected();
-        $this->assertContains('gmail', array_column(TodoList::build()['items'], 'key'));
+        $this->assertContains('health:gmail', array_column(TodoList::build()['items'], 'key'));
 
         // Other items can still be marked not relevant.
         $this->post('/todo/dismiss', ['key' => $noPo['key']])->assertSessionHasNoErrors()->assertSessionHas('success', 'Marked not relevant.');

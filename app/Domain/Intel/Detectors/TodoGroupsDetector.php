@@ -11,6 +11,7 @@ use App\Domain\Intel\Grades;
 use App\Domain\Intel\Ref;
 use App\Domain\Todo\FindingsRegistry;
 use App\Domain\Todo\TodoList;
+use App\Models\MailEvent;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -35,7 +36,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
      */
     public const TABLE = [
         ['health:audit', 'health.audit_chain'], ['health:starling', 'health.starling'], ['health:calendar', 'health.calendar'], ['health:mailbox', 'health.mailbox'],
-        ['health:failed_jobs:', 'health.failed_jobs'], ['health:ai_cap', 'health.ai_cap'],
+        ['health:failed_jobs:', 'health.failed_jobs'], ['health:ai_cap', 'health.ai_cap'], ['health:gmail', 'health.gmail'],
         // M4's detectors, each a detector of its own (ELSEWHERE): here so their keys read the same everywhere.
         ['closeout:', 'job.closeout'], ['double:', 'travel.double_claim'], ['unlinked:', 'income.unlinked'], ['receipt:', 'receipt.unmatched'],
         ['noreceipt:', 'cost.no_receipt'], ['xdupe:', 'dupe.cross_source'], ['rule_drift:', 'rule.drift'], ['saving:', 'tax.saving'],
@@ -46,6 +47,8 @@ final class TodoGroupsDetector implements CoversCodes, Detector
         ['import:', 'import.held'], ['invoice_overdue:', 'invoice.overdue'], ['underbilled:', 'invoice.underbilled'], ['recharge:', 'travel.recharge'],
         // Income design v3: paid more than it was for, and paid then voided with nothing to replace it.
         ['invoice_overpaid:', 'invoice.overpaid'], ['invoice_void_paid:', 'invoice.void_paid'],
+        // Stage M (M9): a client's reply in an unpaid invoice's conversation, and a remittance email (never alerted).
+        ['inv_reply:', 'invoice.reply'], ['remit:', 'invoice.remittance'],
         // Clients, jobs and invoices: "Is it done?", a follow-up or client draft, a cost charged on their form a month
         // ago, and a cost linked to a job after its invoice went.
         ['job_done:', 'job.done_due'], ['draft:', 'invoice.draft'], ['claimed:', 'cost.claimed'], ['charge:', 'cost.late'],
@@ -54,9 +57,6 @@ final class TodoGroupsDetector implements CoversCodes, Detector
         ['invoice:', 'job.uninvoiced'], ['unsent:', 'invoice.unsent'], ['mileage:', 'travel.unclaimed'], ['candidate:', 'job.candidate'],
         ['dupe:', 'tx.duplicate'], ['no_po:', 'job.no_po'], ['gap:', 'acct.gap'], ['stale:', 'acct.stale'], ['missing:', 'travel.payment_missing'], ['doc:', 'doc.held'],
     ];
-
-    /** Gmail needing reconnecting has a key of its own, with nothing after it. */
-    public const GMAIL = 'health.gmail';
 
     /** The keys whose findings come from their own detectors, not from this one. */
     public const OWN_DETECTORS = ['hmrc:' => HmrcUnallocated::CODE, 'mileage:' => TravelUnclaimed::CODE, 'drift:' => YearFiledDrift::CODE];
@@ -91,7 +91,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
     {
         $own = [...array_values(self::OWN_DETECTORS), ...self::ELSEWHERE];
 
-        return array_values(array_unique(array_merge([self::GMAIL], array_values(array_filter(array_column(self::TABLE, 1), fn ($c) => ! in_array($c, $own, true))))));
+        return array_values(array_unique(array_values(array_filter(array_column(self::TABLE, 1), fn ($c) => ! in_array($c, $own, true)))));
     }
 
     /** @return list<FindingDraft> */
@@ -164,8 +164,10 @@ final class TodoGroupsDetector implements CoversCodes, Detector
      */
     public static function classify(string $key, ?int $amount = null): ?array
     {
+        // Gmail needing reconnecting was a to-do item of its own before it was a health check (health:gmail): its old
+        // findings still read.
         if ($key === 'gmail') {
-            return ['code' => self::GMAIL, 'subject_ref' => 'set:gmail_last_result', 'direction' => 'none', 'scope' => null];
+            return ['code' => 'health.gmail', 'subject_ref' => 'set:gmail_last_result', 'direction' => 'none', 'scope' => null];
         }
         $code = null;
         foreach (self::TABLE as [$prefix, $c]) {
@@ -191,6 +193,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
             'health.calendar' => $out('set:calendar_synced_at', 'none', null),
             'health.ai_cap' => $out('set:ai_monthly_cap_usd', 'none', null),
             'health.mailbox' => $out('set:'.Health::MAILBOX_RESULT, 'none', null),
+            'health.gmail' => $out('set:gmail_last_result', 'none', null),
             'job.closeout' => $out(Ref::maybe('job', $id), 'owed_to_you', $id !== null ? ['ref' => 'job:'.$id] : null),
             'travel.double_claim' => $parts[0] === 'trip' ? $out(Ref::maybe('trip', $int($parts[1] ?? '')), 'at_risk', null)
                 : $out(Ref::maybe('year', $year($parts[1] ?? '')), 'at_risk', ($y = $year($parts[1] ?? '')) ? ['ref' => 'year:'.$y] : null),
@@ -207,6 +210,9 @@ final class TodoGroupsDetector implements CoversCodes, Detector
             'import.held' => $out(Ref::maybe('batch', $id), 'unrecorded', $lookup('import_batches', 'account_id', 'acct')),
             'invoice.overdue', 'invoice.underbilled', 'invoice.unsent', 'invoice.draft' => $out(Ref::maybe('inv', $id), 'owed_to_you', $lookup('invoices', 'work_job_id', 'job')),
             'invoice.overpaid', 'invoice.void_paid' => $out(Ref::maybe('inv', $id), 'none', $lookup('invoices', 'work_job_id', 'job')),
+            'invoice.reply' => $out(Ref::maybe('inv', $id), 'none', $lookup('invoices', 'work_job_id', 'job')),
+            // A remittance's key is its email's (remit:{document}, MailEvent::todoKey): its invoice, when it has one, is the subject.
+            'invoice.remittance' => $out(Ref::maybe('inv', $id !== null ? MailEvent::query()->where('kind', 'remittance')->where('document_id', $id)->value('invoice_id') : null), 'owed_to_you', null),
             'job.done_due' => $out(Ref::maybe('job', $id), 'owed_to_you', $id !== null ? ['ref' => 'job:'.$id] : null),
             // A cost's key is its button id (Charges\CostRef::toId): tx:381:j45, travel:7, trip:3.
             'cost.claimed', 'cost.late' => self::cost($code, $parts),
@@ -275,9 +281,6 @@ final class TodoGroupsDetector implements CoversCodes, Detector
     /** @return list<string> the codes whose keys start with this (a failed or capped kind, "penalty:") */
     public static function codesFor(string $prefix): array
     {
-        if ($prefix === 'gmail') {
-            return [self::GMAIL];
-        }
         $out = [];
         foreach (self::TABLE as [$p, $code]) {
             if (str_starts_with($p, $prefix) || str_starts_with($prefix, $p)) {

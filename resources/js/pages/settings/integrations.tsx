@@ -10,7 +10,8 @@ import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
 import SettingsLayout from '@/layouts/settings/layout';
 import { londonToday } from '@/lib/format';
-import { Head, router, useForm } from '@inertiajs/react';
+import { Head, Link, router, useForm } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 
 interface Props {
     ai: {
@@ -60,7 +61,239 @@ interface Props {
         label_on: boolean;
         label_status: { at: string; labelled_jobs: number; missing: string[] } | null;
         labelled: number;
+        /** Expend's own "Expend/Needs you" label: your switch, how many emails carry it, and how the last change went. */
+        needs_you: {
+            label: string;
+            on: boolean;
+            colour: string;
+            count: number;
+            status: { at: string; ok: boolean; message: string | null; deleted_by_you: boolean } | null;
+        };
+        /** "Expend can't see your Gmail" while connected (M7): since when and why; pressing Connect Gmail again lets it in. */
+        blind: { since: string | null; why: string } | null;
+        /** Read only, with an invoice waiting in drafts it can't check: reading works, so this isn't "can't see Gmail". */
+        drafts_unchecked: boolean;
+        /** The hourly check (Stage M). */
+        check: GmailCheckState;
+        /** What Expend read: the newest emails it kept from Gmail and the forwarding mailbox, and why. */
+        reads: GmailRead[];
+        /** Forwarded emails it couldn't read and marked as read in the mailbox. */
+        mailbox_given_up: { subject: string; at: string }[];
     };
+}
+
+interface GmailRead {
+    id: number;
+    document_id: number;
+    at: string | null;
+    route: 'gmail' | 'forwarded';
+    sender_name: string | null;
+    subject: string | null;
+    reason_words: string | null;
+}
+
+interface GmailCheckState {
+    running: boolean;
+    last: { at: string; status: string; mode: string | null; seen: number; kept: number; skipped: number; error: string | null } | null;
+    /** Kept emails waiting to be fetched. */
+    waiting: number;
+    can_check: boolean;
+    /** Kept emails waiting for the hourly reading allowance. */
+    reading: number;
+    per_hour: number;
+    /** When Gmail was connected again after the last check ended (that check's failure is from before). */
+    reconnected_at: string | null;
+}
+
+/**
+ * "Expend/Needs you": its chip, what it's for, and your switch. The switch saves at once, with the Gmail settings as
+ * they are saved (never what's typed and not saved yet below), so turning it on or off never changes anything else.
+ */
+function NeedsYouRow({ gmail }: { gmail: Props['gmail'] }) {
+    const n = gmail.needs_you;
+    const [busy, setBusy] = useState(false);
+    const toggle = (on: boolean) => {
+        setBusy(true);
+        router.put(
+            '/settings/integrations/gmail',
+            {
+                client_id: gmail.client_id ?? '',
+                queries: Object.fromEntries(gmail.searches.map((q) => [q.key, q.query])),
+                label_invoiced: gmail.label_on,
+                label_needs_you: on,
+            },
+            { preserveScroll: true, onFinish: () => setBusy(false) },
+        );
+    };
+
+    return (
+        <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-3">
+                {/* Gmail's own orange; dark words on it, as white ones would be hard to read. */}
+                <span
+                    className="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium text-neutral-900"
+                    style={{ backgroundColor: n.colour }}
+                >
+                    {n.label}
+                </span>
+                {n.on && (
+                    <span className="text-muted-foreground">
+                        On {n.count} email{n.count === 1 ? '' : 's'} now
+                    </span>
+                )}
+            </div>
+            <p className="text-muted-foreground text-xs">
+                On emails that need you: a reply about an unpaid invoice, a remittance, a possible PO. It comes off when you deal with the to-do item.
+            </p>
+            {!n.on && n.status?.deleted_by_you && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">You deleted the {n.label} label in Gmail, so Expend stopped adding it.</p>
+            )}
+            <label className="flex min-h-10 items-center gap-2 text-sm">
+                <Checkbox checked={n.on} disabled={busy} onCheckedChange={(v) => toggle(!!v)} />
+                Use this label
+            </label>
+        </div>
+    );
+}
+
+/** "14:11", in UK time. */
+const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+
+/** "12 Dec 14:03", in UK time. */
+const dayClock = (iso: string) =>
+    new Date(iso)
+        .toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })
+        .replace(',', '');
+
+/** "12 Dec", in UK time. */
+const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/London' });
+
+/** The UK day of a time, to tell whether it was today. */
+const ukDay = (at: Date) => at.toLocaleDateString('en-GB', { timeZone: 'Europe/London' });
+
+/** "14:11" today, else "12 Dec 14:03": a check from another day says which. */
+const when = (iso: string) => (ukDay(new Date(iso)) === ukDay(new Date()) ? clock(iso) : dayClock(iso));
+
+/** Why a check stopped, worded to follow a colon (InvoiceEmails::reason): "Gmail …" stays, anything else starts small. */
+const why = (error: string | null) => {
+    const text = (error ?? 'Gmail didn’t answer').trim().replace(/\.$/, '');
+    return /^(Gmail|Google|Expend|[A-Z]{2,}|[A-Z]+-\d)/.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
+};
+
+/** What the last check found, or why it didn't finish (with its day when it wasn't today); whether that's a problem. */
+function gmailCheckWords(last: GmailCheckState['last'], checking: boolean, reconnectedAt: string | null = null): { words: string; bad: boolean } {
+    if (checking) return { words: 'Checking now…', bad: false };
+    if (!last) return { words: 'Not checked yet: the first check looks back 14 days.', bad: false };
+    // A check that failed before Gmail was connected again isn't today's news: the next one shows here.
+    if (reconnectedAt && (last.status === 'failed' || last.status === 'blind'))
+        return { words: `Connected again ${when(reconnectedAt)}: the next check shows here in a minute or two.`, bad: false };
+    if (last.status === 'blind') return { words: `Last check ${when(last.at)} couldn’t read Gmail: ${why(last.error)}.`, bad: true };
+    if (last.status === 'failed') {
+        const stopped = !last.error || /^Stopped before it finished/i.test(last.error);
+        return { words: `Last check ${when(last.at)} didn’t finish${stopped ? '' : `: ${why(last.error)}`}. It tries again next hour.`, bad: true };
+    }
+    const counts = `Last check ${when(last.at)}: ${last.seen} new, ${last.kept} kept, ${last.skipped} skipped.`;
+    if (last.status !== 'partial') return { words: counts, bad: false };
+
+    return last.error
+        ? { words: `${counts} ${why(last.error).replace(/^./, (c) => c.toUpperCase())}: some emails wait for the next check.`, bad: true }
+        : { words: `${counts} Some emails wait for the next check.`, bad: false };
+}
+
+/**
+ * The hourly Gmail check: what the last one found, and Check now. From the press until the check has finished it says
+ * "Checking now…", and the Gmail part of the page is asked for again every 10 seconds, for 3 minutes at most.
+ */
+function GmailCheckRow({ check }: { check: GmailCheckState }) {
+    const [busy, setBusy] = useState(false);
+    const [pressed, setPressed] = useState<{ last: string | null } | null>(null);
+    const finished = pressed !== null && !check.running && (check.last?.at ?? null) !== pressed.last;
+    const polling = check.running || (pressed !== null && !finished);
+
+    useEffect(() => {
+        if (!polling) return;
+        const started = Date.now();
+        const timer = window.setInterval(() => {
+            if (Date.now() - started > 180_000) {
+                window.clearInterval(timer);
+                setPressed(null);
+                return;
+            }
+            router.reload({ only: ['gmail'] });
+        }, 10_000);
+        return () => window.clearInterval(timer);
+    }, [polling]);
+
+    // Queued but not started yet counts as checking: the press is answered at once.
+    const { words, bad } = gmailCheckWords(check.last, polling, check.reconnected_at);
+
+    return (
+        <div className="flex flex-wrap items-center gap-3">
+            <p className={bad ? 'text-rose-700 dark:text-rose-400' : 'text-muted-foreground'} aria-live="polite">
+                {words}
+                {check.reading > 0 &&
+                    ` ${check.reading} kept email${check.reading === 1 ? '' : 's'} wait${check.reading === 1 ? 's' : ''} to be read: Expend reads up to ${check.per_hour} an hour.`}
+            </p>
+            <Button
+                variant="outline"
+                className="h-10"
+                disabled={!check.can_check || check.running || busy || polling}
+                onClick={() =>
+                    router.post(
+                        '/settings/gmail/check',
+                        {},
+                        {
+                            preserveScroll: true,
+                            onStart: () => setBusy(true),
+                            onFinish: () => setBusy(false),
+                            onSuccess: () => setPressed({ last: check.last?.at ?? null }),
+                        },
+                    )
+                }
+            >
+                Check now
+            </Button>
+        </div>
+    );
+}
+
+/** What Expend read: each kept email with why, a tap opens it. Skipped mail is only counted, never listed. */
+function GmailReadLog({ reads, givenUp }: { reads: GmailRead[]; givenUp: { subject: string; at: string }[] }) {
+    return (
+        <details className="rounded-lg border text-sm">
+            <summary className="flex min-h-10 cursor-pointer items-center px-3 font-medium">What Expend read ({reads.length})</summary>
+            <div className="space-y-2 px-3 pb-3">
+                {reads.length === 0 ? (
+                    <p className="text-muted-foreground">Nothing yet.</p>
+                ) : (
+                    <ul className="divide-y">
+                        {reads.map((r) => (
+                            <li key={r.id}>
+                                <Link href={`/documents/${r.document_id}`} className="block min-h-10 py-2 hover:underline">
+                                    {[
+                                        r.at ? dayClock(r.at) : null,
+                                        r.route === 'gmail' ? 'Gmail' : 'Forwarded',
+                                        r.sender_name,
+                                        r.subject ? `“${r.subject}”` : null,
+                                        r.reason_words,
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                </Link>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+                <p className="text-muted-foreground">Mail that doesn’t look like work is skipped: Expend notes only how many, never what it was.</p>
+                {givenUp.length > 0 && (
+                    <p className="text-rose-700 dark:text-rose-400">
+                        {givenUp.length === 1 ? '1 forwarded email' : `${givenUp.length} forwarded emails`} couldn’t be read and{' '}
+                        {givenUp.length === 1 ? 'was' : 'were'} marked as read in the mailbox: {givenUp.map((g) => `“${g.subject}”`).join(', ')}.
+                    </p>
+                )}
+            </div>
+        </details>
+    );
 }
 
 interface TaxPotSettings {
@@ -100,7 +333,9 @@ function TaxPotChooser({ pot }: { pot: TaxPotSettings }) {
                     again. Everything else carries on without it.
                 </p>
             )}
-            {pot.error === 'failed' && <p className="text-rose-600">Starling couldn’t list your Spaces just now. Try again later.</p>}
+            {pot.error === 'failed' && (
+                <p className="text-rose-700 dark:text-rose-400">Starling couldn’t list your Spaces just now. Try again later.</p>
+            )}
             {pot.spaces ? (
                 <NativeSelect
                     className="h-8 w-72"
@@ -137,7 +372,7 @@ function FormErrors({ errors }: { errors: Record<string, string> }) {
     return (
         <div role="alert" className="space-y-1">
             {messages.map((e) => (
-                <p key={e} className="text-sm text-rose-600">
+                <p key={e} className="text-sm text-rose-700 dark:text-rose-400">
                     {e}
                 </p>
             ))}
@@ -267,9 +502,9 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                             <div className="space-y-1.5">
                                 <Label>Reading documents</Label>
                                 <NativeSelect value={aiForm.data.extraction} onChange={(e) => aiForm.setData('extraction', e.target.value)}>
-                                    <option value="off">Off</option>
-                                    <option value="on_demand">When I press “Read with AI”</option>
-                                    <option value="on">Automatically when they arrive</option>
+                                    <option value="off">Off: nothing is read with AI</option>
+                                    <option value="on_demand">Work email automatically, the rest when I press “Read with AI”</option>
+                                    <option value="on">Everything automatically when it arrives</option>
                                 </NativeSelect>
                             </div>
                             <label className="flex min-h-10 items-center gap-2 self-end pb-2 text-sm md:min-h-0">
@@ -405,7 +640,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                             />
                         </div>
                         {Object.values(send.errors).map((e) => (
-                            <p key={e} className="text-sm text-rose-600">
+                            <p key={e} className="text-sm text-rose-700 dark:text-rose-400">
                                 {e}
                             </p>
                         ))}
@@ -460,7 +695,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                     <div className="text-muted-foreground text-xs">
                                         Last import {new Date(starling.last.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}:
                                         {starling.last.results.map((r) => (
-                                            <p key={r.account} className={r.ok ? '' : 'text-rose-600'}>
+                                            <p key={r.account} className={r.ok ? '' : 'text-rose-700 dark:text-rose-400'}>
                                                 {r.account}: {r.result}
                                             </p>
                                         ))}
@@ -535,44 +770,76 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                     <section id="gmail" className="space-y-4">
                         <HeadingSmall
                             title="Gmail"
-                            description="Lets the app search your Gmail for hotel bookings, travel receipts and POs, using narrow searches you can edit, and put a green “✓ Invoiced” label on a PO email once you’ve invoiced the job. It can read your email and add its own labels (it adds or removes only those): it never sends, moves or deletes anything. Every email it fetches is listed under Stays & travel."
+                            description="Expend looks at your Gmail every hour for work: POs, replies about invoices, and emails from your clients. It keeps only what looks like work and skips the rest without storing it. It can add and remove its own labels (✓ Invoiced, Expend/Needs you) and write its own drafts for you to send. It never sends, moves or deletes your email; it deletes only its own drafts."
                         />
                         {gmail.last_result && (
-                            <p className={gmail.last_result.ok ? 'text-sm text-emerald-700' : 'text-sm text-rose-600'}>{gmail.last_result.message}</p>
+                            <p
+                                className={
+                                    gmail.last_result.ok
+                                        ? 'text-sm text-emerald-700 dark:text-emerald-400'
+                                        : 'text-sm text-rose-700 dark:text-rose-400'
+                                }
+                            >
+                                {gmail.last_result.message}
+                            </p>
                         )}
                         {gmail.connected ? (
                             <div className="space-y-2 text-sm">
                                 <div className="flex flex-wrap items-center gap-3">
-                                    <p className="font-medium text-emerald-700">
+                                    <p className="font-medium text-emerald-700 dark:text-emerald-400">
                                         Connected as {gmail.account}
-                                        {gmail.can_label ? ': it can read your email and add its own labels.' : ': it can only read.'}
+                                        {gmail.blind
+                                            ? '.'
+                                            : gmail.can_label
+                                              ? ': it can read your email, add its own labels and write its own drafts.'
+                                              : ': it can only read.'}
                                     </p>
                                     <Button variant="ghost" onClick={() => router.delete('/settings/gmail', { preserveScroll: true })}>
                                         Disconnect
                                     </Button>
                                 </div>
-                                {gmail.can_label ? (
+                                {gmail.blind && (
                                     <div className="flex flex-wrap items-center gap-3">
-                                        <span className="inline-flex items-center rounded bg-[#16a766] px-1.5 py-0.5 text-xs font-medium text-white">
-                                            {gmail.label}
-                                        </span>
-                                        <span className="text-muted-foreground">
-                                            {gmail.labelled} email{gmail.labelled === 1 ? '' : 's'} labelled
-                                            {gmail.label_status ? `, last checked ${gmail.label_status.at.slice(0, 16).replace('T', ' ')}` : ''}
-                                        </span>
-                                        <Button
-                                            size="sm"
-                                            variant="outline"
-                                            onClick={() => router.post('/settings/gmail/labels', {}, { preserveScroll: true })}
-                                            disabled={!gmail.label_on}
-                                        >
-                                            Update labels now
+                                        <p className="text-rose-700 dark:text-rose-400">
+                                            Expend can’t see your Gmail{gmail.blind.since ? ` since ${day(gmail.blind.since)}` : ''}:{' '}
+                                            {gmail.blind.why}. Until it can, it won’t look for POs or say an invoice wasn’t sent.
+                                        </p>
+                                        <Button variant="outline" className="h-10" onClick={() => router.post('/settings/gmail/connect')}>
+                                            Connect Gmail
                                         </Button>
                                     </div>
+                                )}
+                                <GmailCheckRow check={gmail.check} />
+                                {gmail.can_label ? (
+                                    <>
+                                        <div className="flex flex-wrap items-center gap-3">
+                                            <span className="inline-flex items-center rounded bg-[#16a766] px-1.5 py-0.5 text-xs font-medium text-white">
+                                                {gmail.label}
+                                            </span>
+                                            <span className="text-muted-foreground">
+                                                {gmail.labelled} email{gmail.labelled === 1 ? '' : 's'} labelled
+                                                {gmail.label_status ? `, last checked ${gmail.label_status.at.slice(0, 16).replace('T', ' ')}` : ''}
+                                            </span>
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => router.post('/settings/gmail/labels', {}, { preserveScroll: true })}
+                                                disabled={!gmail.label_on}
+                                            >
+                                                Update labels now
+                                            </Button>
+                                        </div>
+                                        <NeedsYouRow gmail={gmail} />
+                                    </>
                                 ) : (
                                     <p className="text-amber-700 dark:text-amber-400">
-                                        This connection can only read. To get the {gmail.label} label in Gmail, press Connect Gmail again and allow
-                                        the app to change your email (it only adds or removes its own labels).
+                                        This connection can only read.{' '}
+                                        {gmail.drafts_unchecked && !gmail.blind
+                                            ? 'Expend still looks for POs, but it can’t check the invoice waiting in its drafts, so it won’t say that invoice wasn’t sent. '
+                                            : ''}
+                                        To get Expend’s labels ({gmail.label}, {gmail.needs_you.label}) and PO requests in your drafts
+                                        {gmail.drafts_unchecked && !gmail.blind ? ', and to check that invoice' : ''}, press Connect Gmail again and
+                                        allow Expend to change your email: it only adds or removes its own labels and writes its own drafts.
                                     </p>
                                 )}
                                 {!!gmail.label_status?.missing.length && (
@@ -602,10 +869,14 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                 <li>
                                     Sign in with your Gmail address. Google warns that it hasn't verified the app (it's your own private app): choose
                                     Advanced, then the link to go to the app. Allow it to view and change your email: the app uses that only to read,
-                                    and to add or remove its {gmail.label} label. If the app is still in Testing, “Access blocked” means the address
-                                    you signed in with isn't on its test-user list.
+                                    to add or remove its own labels ({gmail.label}, {gmail.needs_you.label}) and to write its own drafts for you to
+                                    send. If the app is still in Testing, “Access blocked” means the address you signed in with isn't on its test-user
+                                    list.
                                 </li>
                             </ol>
+                        )}
+                        {(gmail.connected || gmail.reads.length > 0 || gmail.mailbox_given_up.length > 0) && (
+                            <GmailReadLog reads={gmail.reads} givenUp={gmail.mailbox_given_up} />
                         )}
                         <form
                             className="space-y-3"
@@ -629,7 +900,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                 />
                             </div>
                             {Object.values(gm.errors).map((e) => (
-                                <p key={e} className="text-sm text-rose-600">
+                                <p key={e} className="text-sm text-rose-700 dark:text-rose-400">
                                     {e}
                                 </p>
                             ))}
@@ -658,7 +929,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                             </details>
                             <div className="flex gap-2">
                                 <Button disabled={gm.processing}>Save</Button>
-                                {gmail.configured && (!gmail.connected || !gmail.can_label) && (
+                                {gmail.configured && (!gmail.connected || (!gmail.can_label && !gmail.blind)) && (
                                     <Button type="button" variant="outline" onClick={() => router.post('/settings/gmail/connect')}>
                                         Connect Gmail
                                     </Button>
@@ -670,7 +941,7 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                     <form className="space-y-4" onSubmit={(e) => (e.preventDefault(), saveMail(false))}>
                         <HeadingSmall
                             title="Forward by email"
-                            description="Use a mailbox just for this, not your everyday one: every new message in it is read and filed. Forward POs, invites, production packs and bookings to it. A Gmail filter can forward them automatically (Gmail first emails a confirmation code to the mailbox; open its webmail to see it)."
+                            description="Use a mailbox just for this, not your everyday one: every new message in it is read and filed. Forward POs, invites, production packs and bookings to it. A Gmail filter can forward them automatically (Gmail first emails a confirmation code to the mailbox; open its webmail to see it). Everything it reads is listed under Gmail › What Expend read."
                         />
                         <div className="grid gap-3 sm:grid-cols-2">
                             <Input
@@ -761,7 +1032,9 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                         {telegram.token_set ? (
                             <div className="space-y-3 text-sm">
                                 {telegram.paired ? (
-                                    <p className="font-medium text-emerald-700">Connected and paired with your Telegram account.</p>
+                                    <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                                        Connected and paired with your Telegram account.
+                                    </p>
                                 ) : (
                                     <p>
                                         Bot connected. In Telegram, open your bot and send:{' '}

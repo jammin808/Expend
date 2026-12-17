@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailLabeller;
+use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceService;
 use App\Models\Document;
 use App\Models\GmailLabel;
@@ -170,7 +171,12 @@ class GmailLabelTest extends TestCase
         $this->assertInstanceOf(Document::class, new Document);
     }
 
-    public function test_when_google_ends_the_connection_you_are_told_on_telegram(): void
+    /**
+     * Stage M (M0, M7): Google ending the connection no longer sends its own Telegram text at once (it ignored quiet
+     * hours and had a bare link). It clears the connection, says so on the Settings page and sets "Expend can't see your
+     * Gmail"; the once-only Telegram message is the Gmail health check's (GmailHealth::tellOnce).
+     */
+    public function test_when_google_ends_the_connection_it_is_marked_without_a_telegram_message(): void
     {
         Setting::put('gmail_access_expires', now()->subMinute()->timestamp);
         Setting::put('telegram_bot_token', '123456:abc');
@@ -184,11 +190,13 @@ class GmailLabelTest extends TestCase
             GmailClient::search('from:x');
             $this->fail('Should have stopped');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('Connect again', $e->getMessage());
+            $this->assertStringContainsString('Press Connect Gmail to carry on', $e->getMessage());
+            $this->assertSame(401, $e->getCode());
         }
 
         $this->assertFalse(GmailClient::connected());
         $this->assertFalse(Setting::get('gmail_last_result')['ok']);
-        Http::assertSent(fn (Request $r) => str_contains($r->url(), 'sendMessage') && $r['chat_id'] === '42' && str_contains($r['text'], 'Gmail needs reconnecting'));
+        $this->assertSame('Google ended the connection', InvoiceEmails::cantSee()['why']);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'api.telegram.org'));
     }
 }

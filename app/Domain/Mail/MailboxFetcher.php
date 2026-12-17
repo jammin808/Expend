@@ -3,16 +3,32 @@
 namespace App\Domain\Mail;
 
 use App\Domain\Documents\DocumentIntake;
+use App\Domain\Intel\Cycle\MorningReport;
+use App\Domain\Invoices\MailEvents;
 use App\Models\Setting;
+use Carbon\CarbonImmutable;
 use RuntimeException;
+use Throwable;
 use Webklex\PHPIMAP\ClientManager;
 
 /**
  * Reads the forwarding mailbox (for example ledger@rohleder.tech) over IMAP. Mail from your own addresses
  * that passes the receiving server's sender checks is taken in; anything else is held for your approval.
+ *
+ * It's a work-only mailbox, so what's taken in is read with AI on its own (within the monthly cap and the hourly
+ * allowance, Gmail\AutoReads) and listed in the read log (reason forwarded, or held). Each message is taken in on its
+ * own: one that can't be kept is reported, left unread for the next fetch and counted (mailbox_failures); after its
+ * third failure it's marked as read, so one bad message is never tried for ever or stops the others, and the read log
+ * says it was given up on.
  */
 final class MailboxFetcher
 {
+    /** Tries before a message that can't be kept is marked as read and given up on. */
+    public const TRIES = 3;
+
+    /** Failures are forgotten after this many days. */
+    public const FAILURES_DAYS = 30;
+
     public function __construct(private DocumentIntake $intake) {}
 
     public static function configured(): bool
@@ -38,23 +54,114 @@ final class MailboxFetcher
         ]);
         $client->connect();
 
-        $taken = $held = 0;
-        $messages = $client->getFolder('INBOX')->query()->whereUnseen()->limit($limit)->get();
-        foreach ($messages as $message) {
-            $header = $message->getHeader();
-            $raw = rtrim($header->raw)."\r\n\r\n".$message->getRawBody();
-            $from = strtolower((string) ($message->getFrom()[0]->mail ?? ''));
-            $reason = self::holdReason($from, $header->raw);
-
-            $this->intake->store($raw, trim((string) $message->getSubject()) ?: 'email', 'message/rfc822', 'email', [
-                'from' => $from, 'subject' => (string) $message->getSubject(), 'held' => $reason !== null, 'held_reason' => $reason,
-            ]);
-            $message->setFlag('Seen');
-            $reason ? $held++ : $taken++;
+        $list = [];
+        foreach ($client->getFolder('INBOX')->query()->whereUnseen()->limit($limit)->get() as $message) {
+            try {
+                $list[] = new MailboxMessage(
+                    fn () => rtrim($message->getHeader()->raw)."\r\n\r\n".$message->getRawBody(),
+                    strtolower((string) ($message->getFrom()[0]->mail ?? '')),
+                    (string) $message->getSubject(),
+                    ($id = trim((string) ($message->getMessageId()?->first() ?? ''), '<> ')) !== '' ? $id : null,
+                    fn () => $message->setFlag('Seen'),
+                );
+            } catch (Throwable $e) {
+                report($e); // its headers can't be read: the others are still taken in
+            }
         }
+        $result = $this->takeIn($list);
         $client->disconnect();
 
-        return ['taken' => $taken, 'held' => $held];
+        return ['taken' => $result['taken'], 'held' => $result['held']];
+    }
+
+    /**
+     * Take in each message on its own: kept (and marked as read), or reported and left for the next fetch, up to its
+     * third failure, when it's marked as read and given up on (listed in the read log).
+     *
+     * @param  iterable<MailboxMessage>  $messages
+     * @return array{taken:int, held:int, failed:int}
+     */
+    public function takeIn(iterable $messages): array
+    {
+        $taken = $held = $failed = 0;
+        $failures = self::failures();
+        foreach ($messages as $message) {
+            $key = $message->messageId ?? null;
+            try {
+                $raw = $message->raw();
+                $key ??= 'sha1:'.sha1($raw);
+                $headers = strstr($raw, "\r\n\r\n", true) ?: (strstr($raw, "\n\n", true) ?: $raw);
+                $reason = self::holdReason($message->from, $headers);
+
+                $document = $this->intake->store($raw, trim($message->subject) ?: 'email', 'message/rfc822', 'email', [
+                    'from' => $message->from, 'subject' => $message->subject, 'held' => $reason !== null, 'held_reason' => $reason,
+                    'external_id' => $message->messageId, 'reason' => $reason !== null ? 'held' : 'forwarded', 'auto_read' => true,
+                ]);
+                // A client's reply to an unpaid invoice, or a remittance, you forwarded (Invoices\MailEvents): a to-do item.
+                // Held mail never is. It never stops the email being taken in.
+                if ($reason === null) {
+                    try {
+                        MailEvents::consider($document, null, 'forwarded', $raw);
+                    } catch (Throwable $e) {
+                        report($e);
+                    }
+                }
+                $message->markSeen();
+                unset($failures[$key]);
+                $reason ? $held++ : $taken++;
+            } catch (Throwable $e) {
+                report($e);
+                $failed++;
+                $key ??= 'sha1:'.sha1($message->subject.'|'.$message->from);
+                $tries = (int) ($failures[$key]['tries'] ?? 0) + 1;
+                $failures[$key] = [
+                    'tries' => $tries, 'at' => now()->toIso8601String(), 'subject' => mb_substr(MorningReport::clean($message->subject), 0, 200),
+                    'error' => mb_substr($e->getMessage(), 0, 300), 'given_up' => $tries >= self::TRIES,
+                ];
+                if ($tries >= self::TRIES) {
+                    try {
+                        $message->markSeen(); // never tried for ever: listed in the read log as given up on
+                    } catch (Throwable $e) {
+                        report($e);
+                    }
+                }
+            }
+        }
+        Setting::put('mailbox_failures', $failures);
+
+        return ['taken' => $taken, 'held' => $held, 'failed' => $failed];
+    }
+
+    /**
+     * The messages that couldn't be kept, by Message-ID, in the last 30 days.
+     *
+     * @return array<string, array{tries:int, at:string, subject:string, error:string, given_up:bool}>
+     */
+    public static function failures(): array
+    {
+        $since = now()->subDays(self::FAILURES_DAYS);
+        $out = [];
+        foreach ((array) Setting::get('mailbox_failures') as $key => $row) {
+            if (is_array($row) && isset($row['at']) && CarbonImmutable::parse((string) $row['at'])->greaterThanOrEqualTo($since)) {
+                $out[(string) $key] = $row;
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return list<array{subject:string, at:string}> the forwarded emails given up on (for the read log), newest first */
+    public static function givenUp(): array
+    {
+        $out = [];
+        foreach (self::failures() as $row) {
+            if ((int) ($row['tries'] ?? 0) >= self::TRIES) {
+                $out[] = ['subject' => (string) ($row['subject'] ?? ''), 'at' => (string) $row['at']];
+            }
+        }
+        usort($out, fn ($a, $b) => strcmp($b['at'], $a['at']));
+
+        return $out;
     }
 
     /** Why a message should wait for approval, or null to take it in. */

@@ -3,15 +3,19 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Jobs\Opportunities;
+use App\Domain\Jobs\PoRequests;
 use App\Domain\Todo\TodoList;
 use App\Models\AuditEvent;
 use App\Models\Client;
 use App\Models\Document;
 use App\Models\JobDay;
 use App\Models\Opportunity;
+use App\Models\PoRequest;
 use App\Models\Setting;
+use App\Models\WorkJob;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -265,16 +269,38 @@ class OpportunityController extends Controller
     }
 
     /**
-     * Jobs with no PO yet that are worth asking about (Opportunities::poChase), each with who to ask and an email
-     * ready to open in your own mail app. Nothing is sent from here. ?job= narrows it to one job.
+     * Jobs with no PO yet that are worth asking about (Opportunities::poChase), each with who to ask, an email ready to
+     * open in your own mail app, and (Stage M, M10) whether Expend can put the request in your Gmail drafts and where
+     * the last one is. Nothing is sent from here. ?job= narrows it to one job.
      */
     public function poChase(Request $request, Opportunities $opportunities): JsonResponse
     {
         $job = $request->integer('job') ?: null;
         $items = $opportunities->poChase(null, 60, $job ? [$job] : null);
         $name = trim((string) ($request->user()?->name ?? ''));
+        $canDraft = InvoiceEmails::canUse();
+        $latest = PoRequest::query()->whereIn('work_job_id', array_column($items, 'job_id') ?: [0])->orderBy('id')->get()->keyBy('work_job_id');
 
-        return response()->json(['items' => array_map(fn ($i) => $i + self::poRequest($i, $name), $items)]);
+        return response()->json(['items' => array_map(fn ($i) => $i + self::poRequest($i, $name) + ['gmail' => [
+            'can_draft' => $canDraft && ($i['contact']['email'] ?? null) !== null,
+            'request' => PoRequests::present($latest[$i['job_id']] ?? null),
+        ]], $items)]);
+    }
+
+    /**
+     * Put the PO request in your Gmail drafts (PoRequests::draft): for you to check and send from Gmail. Never sent
+     * from here.
+     */
+    public function draftPoRequest(WorkJob $job, PoRequests $requests): RedirectResponse
+    {
+        try {
+            $done = $requests->draft($job);
+        } catch (InvalidArgumentException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', $done['message'])
+            ->with('follow_up', [['label' => 'Open in Gmail', 'href' => PoRequests::link($done['request'])]]);
     }
 
     /**
@@ -284,35 +310,13 @@ class OpportunityController extends Controller
      */
     public static function poRequest(array $item, string $signOff = ''): array
     {
-        $dates = self::datesText($item['starts_on'], $item['ends_on']);
-        $email = $item['contact']['email'] ?? null;
-        if (! $email) {
-            return ['dates_text' => $dates, 'request' => null];
-        }
-        $first = trim(explode(' ', trim((string) ($item['contact']['name'] ?? '')))[0] ?? '');
-        $subject = 'PO for '.$item['title'].' ('.$dates.')';
-        $body = ($first !== '' ? "Hi {$first},\n\n" : "Hi,\n\n")
-            .'Could you send the PO for '.$item['title'].' on '.$dates."?\n\nThanks".($signOff !== '' ? ",\n".$signOff : '');
-
-        return ['dates_text' => $dates, 'request' => [
-            'to' => $email, 'subject' => $subject, 'body' => $body,
-            'mailto' => 'mailto:'.rawurlencode($email).'?subject='.rawurlencode($subject).'&body='.rawurlencode($body),
-        ]];
+        return PoRequests::request($item, $signOff);
     }
 
     /** "12 March 2026", "12 to 14 March 2026", "28 February to 2 March 2026". */
     public static function datesText(string $from, ?string $to): string
     {
-        $a = CarbonImmutable::parse($from);
-        $b = CarbonImmutable::parse($to ?? $from);
-        if ($a->isSameDay($b)) {
-            return $a->format('j F Y');
-        }
-        if ($a->year !== $b->year) {
-            return $a->format('j F Y').' to '.$b->format('j F Y');
-        }
-
-        return ($a->month === $b->month ? $a->format('j') : $a->format('j F')).' to '.$b->format('j F Y');
+        return PoRequests::datesText($from, $to);
     }
 
     // ---------------------------------------------------------------- presenting

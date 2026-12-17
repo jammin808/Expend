@@ -15,6 +15,7 @@ import { Money } from '@/components/money';
 import { PoChasePanel } from '@/components/po-chase';
 import { StatusPill } from '@/components/status-pill';
 import { TermsEditor } from '@/components/terms-editor';
+import { toast } from '@/components/toaster';
 import { Button } from '@/components/ui/button';
 import AppLayout from '@/layouts/app-layout';
 import { useBottomBar } from '@/lib/bottom-room';
@@ -43,6 +44,11 @@ interface Props {
     days_to_come: string[];
     /** "Not yet" on "All done?", tied to the job as shown (null once it isn't booked). */
     not_yet_fp?: string | null;
+    /** "No PO needed" (the to-do list's job_no_po) and its Undo, each tied to the job as shown. */
+    no_po_fp?: string | null;
+    po_needed_fp?: string | null;
+    /** The PO request Expend last put in your Gmail drafts (or null): where it is, and its link in Gmail. */
+    po_request?: { status: string; drafted_at: string | null; sent_at: string | null; link: string } | null;
     /** Its costs and work, each with where it stands for charging and what its sheet offers. */
     charges: CostRow[];
     /** Its arrangement for travel and expenses: its own rows, else its client's usual. */
@@ -149,6 +155,9 @@ export default function JobShow({
     offers_draft,
     days_to_come = [],
     not_yet_fp = null,
+    no_po_fp = null,
+    po_needed_fp = null,
+    po_request = null,
     charges = [],
     terms,
     lines,
@@ -170,6 +179,20 @@ export default function JobShow({
     quick_waiting = [],
 }: Props) {
     const link = (data: Record<string, string | number>) => router.post(`/jobs/${job.id}/links`, data, { preserveScroll: true });
+    // No PO needed, and its Undo: the to-do list's own actions, so the message (with its Undo) is the same everywhere.
+    const [poBusy, setPoBusy] = useState(false);
+    const poPress = (code: 'job_no_po' | 'job_po_needed', fp: string | null) => {
+        setPoBusy(true);
+        router.post(
+            `/todo/${code}/${job.id}`,
+            { fp },
+            {
+                preserveScroll: true,
+                onError: (errors) => toast(Object.values(errors)[0] ?? 'That didn’t save. Try again.', 'error'),
+                onFinish: () => setPoBusy(false),
+            },
+        );
+    };
     const [editing, setEditing] = useState(false);
     const nextStep = useBottomBar<HTMLDivElement>();
     const [drawer, setDrawer] = useState<{ source: 'bank' | 'manual'; id: number } | null>(null);
@@ -300,15 +323,28 @@ export default function JobShow({
                             <FileWarning className="size-4 text-amber-600" />
                             No PO for this job yet. Ask the client for one before you invoice, or link the PO email under Documents.
                         </p>
-                        <Button size="sm" variant="outline" className="h-11" onClick={() => setEditing(true)}>
-                            Add PO number, or mark it not needed
-                        </Button>
+                        <div className="flex flex-wrap gap-2">
+                            <Button size="sm" variant="outline" className="h-11" onClick={() => setEditing(true)}>
+                                Add PO number, or mark it not needed
+                            </Button>
+                            <Button size="sm" variant="ghost" className="h-11" disabled={poBusy} onClick={() => poPress('job_no_po', no_po_fp)}>
+                                No PO needed
+                            </Button>
+                        </div>
                         <PoChasePanel
-                            // Asked again when the job's dates change (days added on this page), so its "Starts in …" is right.
-                            key={`${job.id}-${job.starts_on}-${job.ends_on}`}
+                            // Asked again when the job's dates change (days added on this page), so its "Starts in …" is right,
+                            // and when its PO request moves on (sent or deleted in Gmail, seen by the hourly check).
+                            key={`${job.id}-${job.starts_on}-${job.ends_on}-${po_request?.status ?? ''}`}
                             jobId={job.id}
                             className="w-full space-y-2 border-t border-amber-200 pt-3 dark:border-amber-900"
                         />
+                    </div>
+                ) : job.po_not_required && !job.po ? (
+                    <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
+                        <p>No PO needed for this job.</p>
+                        <Button size="sm" variant="ghost" className="h-10" disabled={poBusy} onClick={() => poPress('job_po_needed', po_needed_fp)}>
+                            Undo
+                        </Button>
                     </div>
                 ) : (
                     job.po && (

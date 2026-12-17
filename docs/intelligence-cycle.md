@@ -17,6 +17,12 @@ tie rule and a match on issue (2.4, 4.2); `relate.sweep`, "Not this job" and the
 the toast's Undo and the daily invoice nudge (4.5); charge statuses and draft invoices that follow the job (4.7);
 `income.invoice` never acts (5.3, 5.4, M10); and the schedule entries outside the cycle (6.1).
 
+**Stage M, continuous mail (built 17 Dec 2026, docs/mail-and-calendar.md)** changes these parts: two migrations and
+the rule that new timestamp columns are nullable (3.1); `document_arrivals` built, with `reason` and `mail_check_id`,
+and four more tables (3.2); new settings keys (3.3); the to-do keys `health:gmail`, `inv_reply:` and `remit:` (4.4);
+the to-do codes `job_po_needed` and `po_request` (4.5); law 4's own writes now include Expend/Needs you and PO request
+drafts (5.1); the hourly Gmail check and its queues (6.1); and what never reaches Telegram as an alert (7.6).
+
 ---
 
 ## 1. The cycle in one picture
@@ -223,6 +229,31 @@ prefix) for rows written before the method column existed.
 - File names sort after `2026_12_03_000002_add_payment_plan_and_amendment_facts_to_tax_years.php`, and after every
   migration already shipped, so a fresh install runs them in the order they shipped. M5's migration is dated after
   M6's for that reason (section 3.2).
+- **Every new timestamp column is nullable and set in code** (stage M, 17 Dec 2026). On MariaDB with
+  `explicit_defaults_for_timestamp` off, a table's first NOT NULL `TIMESTAMP` becomes `ON UPDATE CURRENT_TIMESTAMP`,
+  so updating a row would rewrite it (a run's `started_at` when it finishes). Stage M's migrations follow these rules:
+  `2026_12_22_000001_mail_check_tables.php` (five new tables, nothing existing changed) and
+  `2026_12_22_000002_gmail_messages_thread_checked_at.php` (`gmail_messages.thread_checked_at`, nullable, no default,
+  and `gmail_messages.account`, a nullable string(191): the Google account an email was kept from, null for one kept
+  before any account change, which counts as the current account's; `down` drops both columns).
+  **Going back from stage M** (`migrate:rollback --step=2`, then the release before): the first migration's `down` also
+  forgets the settings only stage M reads that would be stale coming forward again (`gmail_history_id`,
+  `gmail_check_backlog`, `po_found_seeded`, `po_found_told`, `mail_events_catch_up`: the first check then looks back 14
+  days again, and the first "PO found" sweep notes whatever is linked by then) and takes any `App\Jobs\CheckGmail` waiting in the database
+  queue out (the release before has no such job and would list it as failed). Run the rollback before switching the
+  code, so no check is queued in between; one that is shows as a failed task (`php artisan queue:forget` and its id).
+  The label "Expend/Needs you" stays on emails in Gmail while the release before runs; `gmail_needs_you_label_id` is
+  kept with the account it's in (`gmail_needs_you_label_account`), so coming forward again the first label sync finds
+  the label (`NeedsYouLabel::adoptAfterRollback`: by that id, whatever you renamed it to, while the same account is
+  connected; else by its name), takes the emails carrying it as Expend's and takes it off those no longer wanted; a
+  label of yours given the same id in another account is never touched. To take it off at once instead, delete the label in Gmail (that removes it from
+  every email; coming forward, Expend makes it again for what still needs you, not taking the deletion as switched off),
+  or switch it off in Settings and let one check run before rolling back. Replies and remittances kept while the
+  release before ran (or before it) are made into items after the 14-day look-back: it owes a catch-up
+  (`mail_events_catch_up`), run by the check's later steps (`MailEvents::catchUp`) within the run's time and Gmail units
+  until it's done, a reply whose conversation Gmail can't show then waiting for the next run; an email counts by its
+  type, whatever kind an AI reading gave it. Their to-do keys hold the email's document id, not the event's, so a
+  dismissal made before still fits its own email.
 
 ### 3.2 New tables
 
@@ -353,7 +384,20 @@ invisible today.
 Unique: (event_key, content_sha1).
 
 **`document_arrivals`** (M8, same file). Every arrival is recorded, even when `DocumentIntake` finds the bytes
-already stored (today the second arrival of a PO loses its sender and date).
+already stored (today the second arrival of a PO loses its sender and date). **Built in stage M (17 Dec 2026)**, in
+`2026_12_22_000001_mail_check_tables.php`, as below with `observed_at` nullable and three more columns: `reason`
+varchar(40) null (why it was kept: a `Gmail\MailSieve` rule, a search, `same_conversation`), `mail_check_id` FK null
+(`mail_checks`, nullOnDelete: the hourly check that kept it) and `auto_read` boolean null (read without a press). It is
+written for every top-level arrival by `DocumentIntake`, duplicates included (insertOrIgnore on the unique pair), and
+is Settings › Integrations' "What Expend read". The same migration adds `mail_checks` (one row per run of the hourly
+Gmail check: trigger, mode, status, history ids as text, seen, kept, skipped and `skipped_by`, PO searches,
+conversations, labels added and removed, error, `started_at`, `finished_at`), `gmail_flags` (where Expend put
+"Expend/Needs you", unique `message_id`, the to-do keys that want it, `labelled_at`, `unlabelled_at`), `mail_events`
+(replies to unpaid invoices and remittances, unique (kind, document_id); a display name, never an address; `resolved_at`
+and `resolved_why`: `paid`, `void`, `closed`, `newer_reply`, `answered` (a reply you had already answered in the
+conversation when Expend found it) or `deleted` (the email deleted from Expend's Documents)) and `po_requests` (Expend's own PO request drafts: job, `to_address`, subject, Gmail thread, draft
+and message ids, status `pending`, `drafted`, `sent`, `deleted`, `failed` or `old_account`: still open when another
+Google account was connected, so it's in the old account's drafts).
 
 | Column | Type |
 |---|---|
@@ -369,7 +413,8 @@ already stored (today the second arrival of a PO loses its sender and date).
 
 Unique: (channel, external_id).
 
-**`autonomous_acts`** (M9, `2026_12_20_000001_create_autonomous_acts.php`):
+**`autonomous_acts`** (M9, `2026_12_23_000001_create_autonomous_acts.php`. It was first planned for 2026_12_20,
+which the shipped quick-entries migration holds, so it moved after every shipped migration as section 3.1 asks):
 
 | Column | Type |
 |---|---|
@@ -394,9 +439,10 @@ Unique: (channel, external_id).
 
 Unique: (kind, subject_ref, run_id). The `run_id` of an act is never null: acts happen only inside cycle runs.
 
-**`proposal_outcomes`** (M10, `2026_12_22_000001_create_proposal_outcomes.php`). Written **only for the methods
-under consideration for autonomy**: `transfer.pair`, `suggest.hmrc` and `suggest.invoice` at first. This is not a
-mirror of every machine write.
+**`proposal_outcomes`** (M10, `2026_12_23_000002_create_proposal_outcomes.php`. 2026_12_22 is taken by stage M's
+two migrations, and a planned file must sort after them). Written **only for the methods under consideration for
+autonomy**: `transfer.pair`, `suggest.hmrc` and `suggest.invoice` at first. This is not a mirror of every machine
+write.
 
 | Column | Type |
 |---|---|
@@ -479,6 +525,14 @@ act records live in the audit `after` payload, so no further audit columns are n
 | `invoice_nudges` | `[]` | **(clients, jobs and invoices)** what `ledger:invoice-nudges` told you, `{key: {at, n}}`, kept 400 days. Not the audit log: a message isn't a change. Not in `Setting::DEFAULTS` |
 | `invoice_emails_blind` | null | **(same)** "Expend can't see Gmail": `{since, why, told}`, kept while checks can't read Gmail and cleared by the next one that works (`InvoiceEmails::BLIND_SETTING`). Not in `Setting::DEFAULTS` |
 | `job_finished_told` | `[]` | **(same, rekeyed)** the jobs `ledger:job-finished` asked about, `{"{job}@{finish}": day sent}`, plus `{job}@{finish}#{day}` for the ask after a "Not finished yet" snooze ends; kept 400 days. Rows kept by job id alone count as asked for any finish up to that day |
+| `google_scopes` | `[]` | **(stage M)** every scope Google granted at the last sign-in (`Google\GoogleAuth::complete`) |
+| `gmail_history_id`, `gmail_check_backlog` | null, `[]` | **(stage M)** the hourly Gmail check's place in Gmail's change log (as text), and kept emails still to fetch, `{id, reason, check}`: the check stops reading the change log at 200 waiting, and nothing is ever dropped from it (a record with several emails can take it a few over) |
+| `gmail_label_needs_you`, `gmail_needs_you_label_id`, `gmail_needs_you_label_account`, `gmail_needs_you_status` | true, null, null, null | **(stage M)** your switch for "Expend/Needs you", Gmail's id for it and the Google account that id is in (small letters), and how it last went (`{at, ok, message, deleted_by_you}`) |
+| `mail_events_catch_up` | false | **(stage M)** whether the replies and remittances among mail kept before a 14-day look-back (by the release before, or before a rollback) are still to be caught up (`MailEvents::catchUp`, in the check's later steps): set by the look-back, cleared once done |
+| `po_found_told`, `po_found_seeded` | `[]`, false | **(stage M)** what "PO found" was sent for (`{job}:{doc}` or `{job}:po:{number}`, kept 400 days), and whether the first run marked what was already linked as told (every document the rules had linked to a job, the files in it, and the email a linked file came in, read as a PO or not) |
+| `gmail_drafts_elsewhere`, `gmail_drafts_back` | `[]`, `[]` | **(stage M)** Expend's drafts left in a Google account connected before, `{account: {invoice_emails: [ids], po_requests: [ids]}}`, reopened when that account is connected again; and, of those, the invoice drafts to take out of that account at the next invoice check while it is the one connected (a newer draft took their place, a newer reminder was sent since, or the invoice was sent another way, paid or voided), `{account: [ids]}` |
+| `gmail_connected_at` | null | **(stage M)** when Gmail was last connected (`GoogleAuth::complete`): "no check for 3 hours" counts from here when it's later than the last check, and the Settings check line says "Connected again …" over a check that failed before it |
+| `mailbox_failures` | `[]` | **(stage M)** forwarded emails the mailbox couldn't store, `{Message-ID: {tries, at, subject, error}}`: tried 3 times, then left read and listed; kept 30 days |
 | `intel_audit_context` | true (from M7) | audit events record channel, correlation and run id (hash v2). Off in M6, so M6 can still be rolled back; on by default from M7 (a stored `false` still turns it off). From M7, roll back no further than M6 |
 
 `ai_usage_YYYY_MM` gains `reserved` and `by_purpose` fields (M2, M5).
@@ -714,7 +768,7 @@ Code that changes:
 
 | To-do key today | code | subject | scope | direction |
 |---|---|---|---|---|
-| `gmail` | health.gmail | `set:gmail_last_result` | none | none |
+| `gmail` → **`health:gmail`** (stage M) | health.gmail | `set:gmail_last_result` | none | none |
 | `import:{b}` | import.held | `batch:b` | acct | unrecorded |
 | `invoice_overdue:{i}` | invoice.overdue | `inv:i` | job | owed_to_you |
 | `underbilled:{i}`, `recharge:{t}` | invoice.underbilled, travel.recharge | `inv:i`, `travel:t` | job | owed_to_you |
@@ -724,6 +778,8 @@ Code that changes:
 | `candidate:{c}` | job.candidate | `cand:c` | none | none |
 | `dupe:{t}` | tx.duplicate | `tx:t` | acct | at_risk, (n − 1) × charge |
 | `no_po:{j}` | job.no_po | `job:j` | job | none |
+| `inv_reply:{i}:{d}` **(stage M)** | invoice.reply | `inv:i` | job | none |
+| `remit:{d}` **(stage M)** | invoice.remittance | the invoice of the remittance event for email `d`, `inv:i` (none without one) | none | owed_to_you |
 | `gap:{a}:{from}:{n}` → **`gap:{a}:{from}`** | acct.gap | `acct:a` | acct | unrecorded |
 | `stale:{a}:{line}` → **`stale:{a}`** | acct.stale | `acct:a` | acct | none |
 | `missing:{t}` | travel.payment_missing | `travel:t` | job | unrecorded |
@@ -793,7 +849,7 @@ same finding instead of a new finding.
 | `rule.drift` | M4 | Rules the owner overrode at least twice in 90 days (from honest audit events since M2) | none | certain |
 | `tax.saving` | M4 | `TaxSavings::review` items with status action or check and a `saving_pence` | claimable | as reported |
 | `acct.unchecked`, `check.unverifiable` | M4 | Reconciler method `none`; verification `unverifiable` on money | none | n/a (info) |
-| `health.*` | M2, M4, M5 | Audit chain; `starling_last_result` failing; `calendar_synced_at` over 2 hours; mailbox blocked (`mailbox_last_result`); reads `waiting_budget` or failed on the cap; `failed_jobs` (`Detectors\Health`, M4, one detector covering six codes). A cycle step failing (`health.cycle_step`, `Detectors\CycleStepFailing`, M5) | none | n/a |
+| `health.*` | M2, M4, M5 | Audit chain; `starling_last_result` failing; `calendar_synced_at` over 2 hours; mailbox blocked (`mailbox_last_result`); reads `waiting_budget` or failed on the cap; `failed_jobs` (`Detectors\Health`, M4, one detector covering six codes, and since stage M `health.gmail` as well: `Gmail\GmailHealth`, key `health:gmail`, for an ended connection, Gmail turning Expend away, a read-only connection, no check finished for 3 hours, or kept mail waiting over 24 hours to be read). A cycle step failing (`health.cycle_step`, `Detectors\CycleStepFailing`, M5) | none | n/a |
 | `year.locked_drift` | M4 | The lock snapshot's figures against `ReturnSummary::for` now | none | certain |
 | `calendar.job_changed` | M8 | A calendar version moved or set `STATUS:CANCELLED` while the job still has a booked stay, costs or no cancellation invoice | owed_to_you or at_risk | strong |
 | `decision.evidence_changed` | M8 | An owner decision whose cited evidence pin changed (a booking amended after a stay was decided; a document re-read) | none | strong |
@@ -848,6 +904,16 @@ Interfaces:
       `cost_claimed`, `cost_invoiced` (`{cost}:{invoice}`), `cost_paid_back`, `cost_not_paid`, `cost_clear`,
       `cost_invoice_now` (all through `Charges\CostCharges`, as you);
     - `link`: an action with an `href` and no fingerprint, which decides nothing (it opens a page).
+  - **As built (stage M, 17 Dec 2026)**, both bound by their fingerprints:
+    - `job_po_needed`: the Undo of No PO needed (`job_no_po`), offered after it; audited `job.updated` ("PO needed
+      after all");
+    - `po_request` ("Ask for it in Gmail" on a `no_po:{j}` item, only while Gmail may write drafts, someone to ask
+      is known and no request is open): `Jobs\PoRequests::draft` puts the PO request in your Gmail drafts, a reply in
+      the enquiry's conversation or a new email; it never sends. Its fingerprint covers the job's PO number, No PO
+      needed and status, a short hash of the address it would go to and the open request, so a press after the contact
+      changed is refused. What follows the press is [Open in Gmail]. Audited `job.po_request_drafted`, and by the
+      hourly check `job.po_request_sent` or `job.po_request_deleted` (actor `system`).
+    - `inv_reply:` and `remit:` items carry link actions only ([Open in Gmail], [Link a payment], [Open the client]).
   - **What follows a press** (`TodoActions::followUp`): a link to what the press made or opened, and Undo where it
     can be undone, worked out after the press so each is bound to what it left. On Telegram they replace the
     pressed message's buttons; on the web `TodoController::act` flashes `undo` (`{code, id, label, fp}`) and
@@ -1013,9 +1079,10 @@ in a locked year.
    repeats an outcome the owner vetoed.
 2. Bank lines are never changed.
 3. Nothing irreversible is automatic: a kind without an undo handler has a ceiling of 2.
-4. Expend writes freely only to what it owns, and every such write is audited: its own Gmail labels (today
-   "✓ Invoiced"), its own Google calendar and its own Gmail drafts. Sending anything to a client (invoices,
-   reminders, replies), changing the owner's own calendar entries and moving money always need the owner's press.
+4. Expend writes freely only to what it owns, and every such write is audited: its own Gmail labels ("✓ Invoiced"
+   and, since 17 Dec 2026, "Expend/Needs you"), its own Google calendar and its own Gmail drafts (invoices,
+   reminders and, since 17 Dec 2026, PO requests). Sending anything to a client (invoices, reminders, replies, PO
+   requests), changing the owner's own calendar entries and moving money always need the owner's press.
    *Amended 24 November 2026 by the owner's mail and calendar decision (docs/mail-and-calendar.md); before that,
    nothing left the app except the "✓ Invoiced" label.* Access is not autonomy: the Gmail and calendar permissions
    held allow more, and this law is what keeps it to these.
@@ -1170,7 +1237,8 @@ full.
 
 Only the existing cron (`schedule:run` every minute) and the existing every-minute
 `queue:work --queue=default,reads --stop-when-empty --max-time=240 --tries=1` run (the `reads` queue, read after
-`default`, holds the AI reads of receipt photos from the phone). No daemon is added, and no long process runs in the
+`default`, holds the AI reads of receipt photos from the phone, Stage M's reads of kept work mail and its PO searches;
+the hourly Gmail check is on `default` and keeps every call to Google within its 50 seconds). No daemon is added, and no long process runs in the
 foreground of `schedule:run`: Laravel runs due events in sequence, and nothing in `routes/console.php` uses
 `runInBackground()`, so a long foreground tick would delay `fetch-email`, `queue:work` and the heartbeat.
 
@@ -1200,8 +1268,14 @@ step touches drafts or invoice emails, so these run on their own schedule even w
 | `invoice-emails-check` (`App\Jobs\CheckInvoiceEmails`) | hourly at :23, `withoutOverlapping` | The drafts Expend put in your Gmail: sent from Gmail (recorded), deleted unsent, edited; and Expend's own unedited reminder drafts taken out once they aren't needed (`ChaseLadder::tidy`). It never writes a draft |
 | `ledger:invoice-nudges` | 09:13 daily (it was weekdays) | Telegram about drafts waiting, invoices not sent and overdue invoices; buttons only (section 4.5) |
 | `ledger:job-finished` | 08:37 daily, as before | Telegram: "All done?" the morning after a job's last day (section 7.6) |
+| `gmail-check` (`App\Jobs\CheckGmail`) **(stage M)** | hourly at :11, `withoutOverlapping`; also Check now and its follow-ups | The hourly Gmail check (`Gmail\GmailChangeCheck`): what's new from Gmail's change log, kept or skipped by `Gmail\MailSieve`, then conversations, PO requests, replies and remittances, PO searches, waiting reads, Expend/Needs you, "PO found" and Gmail's health (docs/mail-and-calendar.md, stage M). In Gmail it changes only its own label, never a draft, and it sends nothing to a client |
 
 Reminders are never scheduled: `ChaseLadder::make` runs only on your press.
+
+**Queues (stage M).** `CheckGmail` runs on `default` with a 50-second budget (job timeout 90 s, one waiting at a time),
+because the same worker answers Telegram presses. What can take longer runs on `reads`, which the worker takes after
+`default`: the automatic AI reads of kept work mail (`Gmail\AutoReads`, at most 10 queued an hour, within the monthly
+AI cap) and the PO passes for up to 8 jobs a check (`App\Jobs\GatherFromGmail`, 45 seconds of searching each).
 
 `detect.*` is one `detect.<code>` step per registered detector (`Intel\Detectors\Registry`), `detect.todo` first, so
 a detector added to the registry joins the runs without other wiring. An import or "Check now" asked for while a run
@@ -1266,6 +1340,9 @@ of the same mode is still to record its findings is covered by that run instead 
 - With M2's no-op, AllocationWriter writes nothing for an unchanged suggestion.
 - `Cache::lock('intel:cycle', 300)` (`CACHE_STORE=database` supports atomic locks) prevents two step jobs at once.
   `Cache::lock('intel:jobfinder')` is shared by `relate.jobs`, `ledger:find-jobs` and `FindJobs`.
+- `gmail-units-last-minute` (stage M, `Google\GmailQuota::RECENT_KEY`): the Gmail units each run took in the last
+  two minutes, `{id: [unix time, units]}`, so runs that meet in one minute share Gmail's 6,000 a user. Not locked (a
+  near-simultaneous start can both read the same total), and a cache error lets the run go on its own limit.
 - `ledger:cycle run --force` re-runs a finished run under a new key. It is for the developer and never scheduled.
 
 ### 6.4 Run log, seal and failure handling
@@ -1403,7 +1480,10 @@ for an invoice-to-job link (an issued invoice is never changed).
   alerted here: a broken audit chain (its own alarm, sent by `verify.audit_chain` and `ledger:verify-audit`),
   `invoice.overdue` (left to the invoice nudge, daily since 25 Nov 2026, which carries its Make a reminder button;
   `RecommendAlerts::NOT_ALERTED`), and kinds below the fold.
-  A shadow run only counts what it would send.
+  A shadow run only counts what it would send. **Since stage M (17 Dec 2026)** `Intel\ToDoOnly` holds the rest:
+  `ToDoOnly::NOT_ALERTED` (`invoice.reply`, `invoice.remittance`) are never alerted, and the to-do-only lists
+  (`ToDoOnly::CODES`, `ToDoOnly::GROUPS`, empty until stage C) keep a code or group off every Telegram message (alerts,
+  the morning report's message and `/todo`) while it stays on the to-do list and the report page.
 - **Buttons:** Snooze a week and Not relevant with preset reasons ("Both charges were real", "Refunded", "Not
   mine", "Other") from M3; Undo an act or the run from M9; Allow / Not yet on promotion offers (the first promotion
   of a kind needs the web); `/pause` and `/resume`.
@@ -1423,6 +1503,16 @@ for an invoice-to-job link (an issued invoice is never changed).
   press's answer, a refusal's included, as its button, and the links the message already had (an alert's [Open the
   invoice] stays after Snooze a week or Not relevant…; docs/PLAN.md, "Links in Telegram"). Invoice messages
   (`ledger:invoice-nudges`) and their quiet rules are in docs/mail-and-calendar.md.
+- **As built (stage M, 17 Dec 2026):** one new message, "PO found" (`Jobs\PoFound`, from the hourly Gmail check):
+  "PO 4471 found for Arena load-in" with [Open the job], and for a done job not yet invoiced [Check the invoice] or
+  [Draft the invoice] (`job_invoice`); only for a link Expend's rules made, once per job and email or PO number, at
+  most 3 a check, never between 21:00 and 08:00 London; a send whose answer timed out after it may have reached
+  Telegram counts as told, so it isn't sent twice. A Gmail link on any Telegram button (Open in Gmail after Ask for it
+  in Gmail) keeps Gmail's `u/0`, so no address is in the chat (`GmailClient::chatLink`, applied in `Telegram::post`);
+  the web pages open the connected account. "Expend can't see your Gmail" is still sent once per episode
+  (`Gmail\GmailHealth::tellOnce`, from the hourly check and the morning invoice nudges) with [Reconnect Gmail]. Replies
+  and remittances are to-do items only. Connecting Gmail is audited `settings.google_connected` (it was
+  `settings.gmail_connected`).
 
 ### 7.7 The assistant
 
@@ -2005,7 +2095,7 @@ later milestone rebases on whatever has merged. Task 52 (job opportunities, PO c
 
 **Files.**
 
-- `database/migrations/2026_12_20_000001_create_autonomous_acts.php` **(new)**
+- `database/migrations/2026_12_23_000001_create_autonomous_acts.php` **(new)** (or a later date when it is built: it must sort after every shipped migration)
 - `app/Models/AutonomousAct.php` **(new)**, `app/Domain/Intel/Autonomy/*.php` **(new)**
 - `app/Domain/Matching/{Suggester,TransferPairer}.php`, `app/Domain/Ledger/RuleLearner.php`
 - `app/Domain/Jobs/JobFinder.php`, `app/Domain/Gmail/GmailLabeller.php`
@@ -2058,7 +2148,7 @@ capture and promotion would cover `transfer.pair` and `suggest.hmrc` only.
 
 **Files.**
 
-- `database/migrations/2026_12_22_000001_create_proposal_outcomes.php` **(new)**
+- `database/migrations/2026_12_23_000002_create_proposal_outcomes.php` **(new)** (or a later date when it is built, after M9's)
 - `app/Models/{ProposalOutcome,PayerAlias}.php` **(new)**
 - `app/Domain/Intel/Autonomy/{Calibration,Backtest,Checks/StatementPairCheck,Checks/ObligationCheck,Checks/PayerAliasCheck}.php` **(new)**
 - `app/Domain/Matching/{TransferPairer,Suggester}.php`, `app/Domain/Tax/PenaltyEstimator.php`

@@ -207,7 +207,9 @@ final class ChaseLadder
                 continue;
             }
             try {
-                $message = $this->emails->takeOut($row, $why, 'system');
+                $gone = false;
+                $message = $this->emails->takeOut($row, $why, 'system', 'removed', $gone);
+                $message = $gone ? '' : $message; // no longer in Gmail: nothing was taken out, nothing to say
             } catch (Throwable $e) {
                 if (! InvoiceEmails::transient($e)) {
                     report($e);

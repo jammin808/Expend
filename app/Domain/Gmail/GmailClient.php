@@ -3,15 +3,9 @@
 namespace App\Domain\Gmail;
 
 use App\Domain\Audit\AuditLog;
-use App\Domain\Telegram\Telegram;
+use App\Domain\Google\GoogleAuth;
 use App\Models\Setting;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\RequestException;
-use Illuminate\Http\Client\Response;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
-use RuntimeException;
 
 /**
  * Gmail access through Google's own API and your own Google sign-in client.
@@ -23,8 +17,9 @@ use RuntimeException;
  * edited; it never moves or deletes your mail. Connections made with read-only access keep working for reading. The
  * refresh token is stored encrypted; disconnecting revokes it at Google.
  *
- * A request Gmail refuses throws a RuntimeException whose code is the HTTP status (404: it isn't there any more), so
- * callers can tell a draft you deleted from Gmail being unreachable.
+ * The sign-in, the tokens and every call go through Google\GoogleAuth. A request Gmail refuses throws a GoogleError (a
+ * RuntimeException) whose code is the HTTP status (404: it isn't there any more), so callers can tell a draft you
+ * deleted from Gmail being unreachable.
  */
 final class GmailClient
 {
@@ -32,11 +27,23 @@ final class GmailClient
 
     public const READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
 
-    private const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
-
-    private const TOKEN_URL = 'https://oauth2.googleapis.com/token';
-
     private const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+
+    /**
+     * What meta() with parts asks Gmail for: the message's ids, labels, date, headers and its parts' types and file
+     * names, three levels down. No body (text or attachment) is in the answer, but Gmail counts it as a whole email
+     * (format full: 60 quota units).
+     */
+    public const META_FIELDS = 'id,threadId,labelIds,internalDate,payload(mimeType,filename,headers,parts(mimeType,filename,parts(mimeType,filename,parts(mimeType,filename))))';
+
+    /** The headers meta() reads (format metadata: 20 quota units, no parts). */
+    public const META_HEADERS = ['From', 'Subject', 'Message-ID', 'In-Reply-To', 'References', 'List-Unsubscribe', 'Content-Type', 'Content-Class'];
+
+    /** What meta() without parts asks Gmail for. */
+    public const HEADER_FIELDS = 'id,threadId,labelIds,internalDate,payload(mimeType,headers)';
+
+    /** A part that is a calendar invitation, whatever its file name. */
+    public const CALENDAR_TYPES = ['text/calendar', 'application/ics'];
 
     public static function configured(): bool
     {
@@ -59,80 +66,40 @@ final class GmailClient
         return url('/settings/gmail/callback');
     }
 
+    /** The Google account Expend reads now, in small letters (null when it isn't known). */
+    public static function account(): ?string
+    {
+        $account = mb_strtolower(trim((string) Setting::get('gmail_account')));
+
+        return str_contains($account, '@') ? $account : null;
+    }
+
     /**
-     * The Google consent URL. The state carries the PKCE verifier encrypted with the app key, plus a
-     * one-time nonce kept on the server, because the session cookie (SameSite=Strict) isn't sent
-     * when Google redirects back.
+     * Gmail on the web, in the account Expend reads (/mail/u/<address>/, which Gmail opens as that account whichever
+     * one the browser signed in first): a conversation, or the drafts.
      */
+    public static function webLink(?string $thread = null): string
+    {
+        $account = self::account();
+        $user = $account !== null ? str_replace('%40', '@', rawurlencode($account)) : '0';
+
+        return 'https://mail.google.com/mail/u/'.$user.'/'.($thread !== null && $thread !== '' ? '#all/'.rawurlencode($thread) : '#drafts');
+    }
+
+    /**
+     * A Gmail link for Telegram (a button, or the words of a message sent again without its buttons): the chat never
+     * holds an email address, so the account's address in each Gmail link gives way to the first account (a phone opens
+     * Gmail's app, which keeps its own account).
+     */
+    public static function chatLink(string $url): string
+    {
+        return (string) preg_replace('~(https://mail\.google\.com/mail/u/)[^/#?\s]*@[^/#?\s]*/~i', '${1}0/', $url);
+    }
+
+    /** The Google consent URL (Google\GoogleAuth::authUrl). */
     public static function authUrl(): string
     {
-        $verifier = Str::random(64);
-        $nonce = Str::random(32);
-        Setting::put('gmail_oauth_nonce', ['nonce' => $nonce, 'expires' => now()->addMinutes(15)->timestamp]);
-
-        return self::AUTH_URL.'?'.http_build_query([
-            'client_id' => Setting::get('google_client_id'),
-            'redirect_uri' => self::redirectUri(),
-            'response_type' => 'code',
-            'scope' => self::SCOPE,
-            'access_type' => 'offline',
-            'prompt' => 'consent',
-            'include_granted_scopes' => 'false',
-            'state' => Crypt::encryptString(json_encode(['nonce' => $nonce, 'verifier' => $verifier])),
-            'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
-            'code_challenge_method' => 'S256',
-        ]);
-    }
-
-    /**
-     * Check the state Google sent back and use up its one-time nonce. Returns the PKCE verifier, or null if
-     * the state isn't one this app issued in the last 15 minutes (forged, replayed or expired).
-     */
-    public static function acceptState(string $state): ?string
-    {
-        try {
-            $data = json_decode(Crypt::decryptString($state), true);
-        } catch (\Throwable) {
-            return null;
-        }
-        $expected = Setting::get('gmail_oauth_nonce');
-        if (! $expected || ($expected['expires'] ?? 0) < now()->timestamp || ! hash_equals((string) $expected['nonce'], (string) ($data['nonce'] ?? ''))) {
-            return null;
-        }
-        Setting::put('gmail_oauth_nonce', null);
-
-        return (string) ($data['verifier'] ?? '');
-    }
-
-    /** Finish the sign-in: swap the code for tokens and remember the account. */
-    public static function complete(string $code, string $verifier): string
-    {
-
-        $response = Http::asForm()->timeout(20)->post(self::TOKEN_URL, [
-            'code' => $code,
-            'client_id' => Setting::get('google_client_id'),
-            'client_secret' => Setting::get('google_client_secret'),
-            'redirect_uri' => self::redirectUri(),
-            'grant_type' => 'authorization_code',
-            'code_verifier' => $verifier,
-        ])->json() ?? [];
-
-        if (empty($response['refresh_token'])) {
-            throw new RuntimeException('Google didn’t grant access: '.($response['error_description'] ?? $response['error'] ?? 'no refresh token returned').'.');
-        }
-        $granted = explode(' ', (string) ($response['scope'] ?? ''));
-        if (! in_array(self::SCOPE, $granted, true) && ! in_array(self::READONLY, $granted, true)) {
-            throw new RuntimeException('Gmail access wasn’t granted. Tick the Gmail box on Google’s consent screen and try again.');
-        }
-
-        Setting::put('gmail_refresh_token', $response['refresh_token']);
-        Setting::put('gmail_scopes', array_values(array_intersect($granted, [self::SCOPE, self::READONLY])));
-        self::rememberAccess($response);
-        $email = (string) (self::get('profile')['emailAddress'] ?? '');
-        Setting::put('gmail_account', $email);
-        AuditLog::record('settings.gmail_connected', 'Settings', null, ['account' => $email, 'scope' => self::SCOPE]);
-
-        return $email;
+        return GoogleAuth::authUrl();
     }
 
     public static function disconnect(): void
@@ -144,7 +111,12 @@ final class GmailClient
                 report($e); // the tokens are still removed below; access can also be removed at myaccount.google.com
             }
         }
-        foreach (['gmail_refresh_token', 'gmail_access_token', 'gmail_access_expires', 'gmail_account', 'gmail_scopes'] as $key) {
+        // The account is remembered apart (gmail_last_account), so connecting a different one later still resets what
+        // Expend kept about this one's mail (GoogleAccountChanged).
+        if ($account = Setting::get('gmail_account')) {
+            Setting::put('gmail_last_account', $account);
+        }
+        foreach (['gmail_refresh_token', 'gmail_access_token', 'gmail_access_expires', 'gmail_account', 'gmail_scopes', 'google_scopes'] as $key) {
             Setting::put($key, null);
         }
         AuditLog::record('settings.gmail_disconnected', 'Settings');
@@ -153,45 +125,23 @@ final class GmailClient
     /**
      * GET a Gmail API path, for example "messages" or "messages/{id}". The query may be a string, for a parameter Gmail
      * takes more than once (metadataHeaders=To&metadataHeaders=Subject). With a timeout (seconds), a request made while
-     * you wait, it isn't retried.
+     * you wait, it isn't retried after a wait (Google\GoogleAuth::request).
      */
     public static function get(string $path, array|string $query = [], ?int $timeout = null): array
     {
-        // Retry only what a retry can fix: network trouble and Google's own server errors.
-        $retryable = fn ($e) => $e instanceof ConnectionException
-            || ($e instanceof RequestException && $e->response->serverError());
-        $request = fn () => Http::withToken(self::accessToken())->timeout($timeout ?? 30);
-        $response = ($timeout === null ? $request()->retry(2, 500, $retryable, throw: false) : $request())->get(self::API.$path, $query);
-        if ($response->status() === 401) {
-            Setting::put('gmail_access_token', null);
-            $response = $request()->get(self::API.$path, $query);
-        }
-
-        return self::answer($response);
+        return GoogleAuth::request('GET', self::API.$path, $query, null, [], $timeout)->json() ?? [];
     }
 
     /** POST to a Gmail API path, for example "labels", "messages/batchModify", "drafts" or "drafts/send". */
     public static function post(string $path, array $body, ?int $timeout = null): array
     {
-        $response = Http::withToken(self::accessToken())->timeout($timeout ?? 30)->asJson()->post(self::API.$path, $body);
-
-        return self::answer($response);
+        return GoogleAuth::request('POST', self::API.$path, [], $body, [], $timeout)->json() ?? [];
     }
 
     /** DELETE a Gmail API path: only ever one of Expend's own drafts ("drafts/{id}"). */
     public static function delete(string $path, ?int $timeout = null): void
     {
-        self::answer(Http::withToken(self::accessToken())->timeout($timeout ?? 30)->delete(self::API.$path));
-    }
-
-    /** The answer's JSON, or a RuntimeException with Gmail's message and the HTTP status as its code. */
-    private static function answer(Response $response): array
-    {
-        if ($response->failed()) {
-            throw new RuntimeException('Gmail said: '.($response->json('error.message') ?? 'HTTP '.$response->status()), $response->status());
-        }
-
-        return $response->json() ?? [];
+        GoogleAuth::request('DELETE', self::API.$path, [], null, [], $timeout);
     }
 
     /** @return array{ids:list<string>, next:?string} */
@@ -202,7 +152,7 @@ final class GmailClient
         return ['ids' => array_column($data['messages'] ?? [], 'id'), 'next' => $data['nextPageToken'] ?? null];
     }
 
-    /** @return array{raw:string, thread_id:?string, sent_at:?int} */
+    /** @return array{raw:string, thread_id:?string, sent_at:?int, label_ids:list<string>} */
     public static function message(string $id): array
     {
         $data = self::get('messages/'.rawurlencode($id), ['format' => 'raw']);
@@ -211,48 +161,143 @@ final class GmailClient
             'raw' => (string) base64_decode(strtr((string) ($data['raw'] ?? ''), '-_', '+/')),
             'thread_id' => $data['threadId'] ?? null,
             'sent_at' => isset($data['internalDate']) ? intdiv((int) $data['internalDate'], 1000) : null,
+            'label_ids' => array_values(array_map('strval', (array) ($data['labelIds'] ?? []))),
         ];
     }
 
-    private static function accessToken(): string
+    /**
+     * Gmail's change log from a point (startHistoryId): the messages added since, and those deleted for good (Gmail
+     * deletes a draft each time it's saved again), a page of 100 records, oldest first. Gmail usually gives only a
+     * message's id and conversation here, not its labels (users.history.list). A point too old for Gmail to keep
+     * answers 404 (GoogleError code 404).
+     *
+     * @return array{records: list<array{id:string, messages: list<array{id:string, threadId:?string, labelIds:list<string>}>, deleted: list<string>}>, next:?string, historyId:string}
+     */
+    public static function history(string $start, ?string $pageToken = null): array
     {
-        $token = Setting::get('gmail_access_token');
-        if ($token && (int) Setting::get('gmail_access_expires') > now()->addMinute()->timestamp) {
-            return $token;
-        }
-
-        $refresh = Setting::get('gmail_refresh_token');
-        if (! $refresh) {
-            throw new RuntimeException('Gmail isn’t connected. Connect it in Settings › Integrations.');
-        }
-        $response = Http::asForm()->timeout(20)->post(self::TOKEN_URL, [
-            'client_id' => Setting::get('google_client_id'),
-            'client_secret' => Setting::get('google_client_secret'),
-            'refresh_token' => $refresh,
-            'grant_type' => 'refresh_token',
-        ])->json() ?? [];
-
-        if (($response['error'] ?? null) === 'invalid_grant') {
-            Setting::put('gmail_refresh_token', null);
-            Setting::put('gmail_last_result', ['ok' => false, 'message' => 'Google ended the Gmail connection (in Testing it lasts 7 days). Press Connect Gmail to carry on.', 'at' => now()->toIso8601String()]);
-            // Say so on Telegram, so searches and labels don't quietly stop.
-            if (Setting::get('telegram_chat_id') && Telegram::token()) {
-                Telegram::reply(Setting::get('telegram_chat_id'), 'Gmail needs reconnecting: Google ends the connection every 7 days while your Google app is in Testing. Open Settings › Integrations › Gmail and press Connect Gmail. '.url('/settings/integrations#gmail'));
+        $query = http_build_query(array_filter(['startHistoryId' => $start, 'maxResults' => 100, 'pageToken' => $pageToken], fn ($v) => $v !== null))
+            .'&historyTypes=messageAdded&historyTypes=messageDeleted';
+        $data = self::get('history', $query);
+        $records = [];
+        foreach ((array) ($data['history'] ?? []) as $record) {
+            $messages = [];
+            foreach ((array) ($record['messagesAdded'] ?? []) as $added) {
+                $message = (array) ($added['message'] ?? []);
+                if (isset($message['id'])) {
+                    $messages[] = ['id' => (string) $message['id'], 'threadId' => isset($message['threadId']) ? (string) $message['threadId'] : null,
+                        'labelIds' => array_values(array_map('strval', (array) ($message['labelIds'] ?? [])))];
+                }
             }
-            throw new RuntimeException('Google ended the app’s Gmail access (it was revoked, or the Google sign-in client is in Testing, which ends access after 7 days). Connect again in Settings › Integrations.');
-        }
-        if (empty($response['access_token'])) {
-            throw new RuntimeException('Couldn’t refresh Gmail access: '.($response['error_description'] ?? $response['error'] ?? 'no answer').'.');
+            $deleted = [];
+            foreach ((array) ($record['messagesDeleted'] ?? []) as $gone) {
+                if (isset($gone['message']['id'])) {
+                    $deleted[] = (string) $gone['message']['id'];
+                }
+            }
+            $records[] = ['id' => (string) ($record['id'] ?? ''), 'messages' => $messages, 'deleted' => $deleted];
         }
 
-        return self::rememberAccess($response);
+        return ['records' => $records, 'next' => $data['nextPageToken'] ?? null, 'historyId' => (string) ($data['historyId'] ?? $start)];
     }
 
-    private static function rememberAccess(array $response): string
+    /** @return array{historyId:string, email:string} */
+    public static function profile(): array
     {
-        Setting::put('gmail_access_token', $response['access_token']);
-        Setting::put('gmail_access_expires', now()->addSeconds((int) ($response['expires_in'] ?? 3600))->timestamp);
+        $data = self::get('profile');
 
-        return $response['access_token'];
+        return ['historyId' => (string) ($data['historyId'] ?? ''), 'email' => (string) ($data['emailAddress'] ?? '')];
+    }
+
+    /**
+     * A message's headers and labels, without its body: what the hourly check decides on. By default only its headers
+     * (format metadata, 20 quota units): files then lists only an email that is itself an invitation, and parts is
+     * false. With $parts, its parts' types and file names too (META_FIELDS; Gmail counts that as a whole email, 60
+     * units): files lists every part with a file name, and every calendar part (an invitation sent inline has none).
+     * from is the sender's address in small letters; content_type and content_class are the email's own (small
+     * letters, without parameters), which say whether it may carry a file (MailSieve::mayHoldFiles).
+     *
+     * @return array{id:string, thread_id:?string, labels:list<string>, at:?int, from:string, from_name:string, subject:string, message_id:?string, in_reply_to:?string, references:?string, list_unsubscribe:?string, content_type:string, content_class:string, parts:bool, files:list<array{name:string, mime:string}>}
+     */
+    public static function meta(string $id, bool $parts = false): array
+    {
+        $query = $parts
+            ? ['format' => 'full', 'fields' => self::META_FIELDS]
+            : http_build_query(['format' => 'metadata', 'fields' => self::HEADER_FIELDS]).'&'.implode('&', array_map(fn ($h) => 'metadataHeaders='.rawurlencode($h), self::META_HEADERS));
+        $data = self::get('messages/'.rawurlencode($id), $query);
+        $payload = (array) ($data['payload'] ?? []);
+        $headers = [];
+        foreach ((array) ($payload['headers'] ?? []) as $header) {
+            $headers[mb_strtolower((string) ($header['name'] ?? ''))] ??= (string) ($header['value'] ?? '');
+        }
+        [$name, $address] = self::sender($headers['from'] ?? '');
+        $type = mb_strtolower(trim((string) strtok(($headers['content-type'] ?? '') !== '' ? $headers['content-type'] : (string) ($payload['mimeType'] ?? ''), ';')));
+        $files = [];
+        $walk = function (array $part) use (&$walk, &$files): void {
+            $file = trim((string) ($part['filename'] ?? ''));
+            $mime = mb_strtolower((string) ($part['mimeType'] ?? ''));
+            if ($file !== '' || in_array($mime, self::CALENDAR_TYPES, true)) {
+                $files[] = ['name' => $file, 'mime' => $mime];
+            }
+            foreach ((array) ($part['parts'] ?? []) as $child) {
+                $walk((array) $child);
+            }
+        };
+        if ($parts) {
+            $walk($payload);
+        } elseif (in_array($type, self::CALENDAR_TYPES, true)) {
+            $files[] = ['name' => '', 'mime' => $type]; // the whole email is an invitation
+        }
+
+        return [
+            'id' => (string) ($data['id'] ?? $id),
+            'thread_id' => isset($data['threadId']) ? (string) $data['threadId'] : null,
+            'labels' => array_values(array_map('strval', (array) ($data['labelIds'] ?? []))),
+            'at' => isset($data['internalDate']) ? intdiv((int) $data['internalDate'], 1000) : null,
+            'from' => $address,
+            'from_name' => $name,
+            'subject' => (string) ($headers['subject'] ?? ''),
+            'message_id' => $headers['message-id'] ?? null,
+            'in_reply_to' => $headers['in-reply-to'] ?? null,
+            'references' => $headers['references'] ?? null,
+            'list_unsubscribe' => $headers['list-unsubscribe'] ?? null,
+            'content_type' => $type,
+            'content_class' => mb_strtolower(trim((string) ($headers['content-class'] ?? ''))),
+            'parts' => $parts,
+            'files' => $files,
+        ];
+    }
+
+    /** @return list<array> Gmail's labels: {id, name, type, …} */
+    public static function labels(): array
+    {
+        return array_values((array) (self::get('labels')['labels'] ?? []));
+    }
+
+    /** Make a label ({name, labelListVisibility, messageListVisibility, color}); returns Gmail's answer with its id. */
+    public static function createLabel(array $body): array
+    {
+        return self::post('labels', $body);
+    }
+
+    /** Add and take off labels on messages, 1,000 at a time (Gmail's most for one call). */
+    public static function modifyMessages(array $ids, array $add, array $remove): void
+    {
+        foreach (array_chunk(array_values(array_unique($ids)), 1000) as $chunk) {
+            self::post('messages/batchModify', array_filter(['ids' => $chunk, 'addLabelIds' => array_values($add), 'removeLabelIds' => array_values($remove)], fn ($v) => $v !== []));
+        }
+    }
+
+    /** "Alex Smith <alex@example.test>" as [name, address in small letters]; a bare address has no name. */
+    private static function sender(string $from): array
+    {
+        $from = trim($from);
+        if (preg_match('/^(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/u', $from, $m)) {
+            return [trim($m[1], " \t\"'"), mb_strtolower($m[2])];
+        }
+        if (preg_match('/[^\s<>"]+@[^\s<>"]+/u', $from, $m)) {
+            return ['', mb_strtolower(trim($m[0], '.,;'))];
+        }
+
+        return [$from, ''];
     }
 }

@@ -2,11 +2,13 @@
 
 namespace App\Console\Commands;
 
+use App\Domain\Gmail\GmailHealth;
 use App\Domain\Intel\Cycle\MorningReport;
 use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoicePayments;
+use App\Domain\Telegram\QuietHours;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\Dismissals;
 use App\Domain\Todo\FindingsRegistry;
@@ -39,7 +41,8 @@ use Throwable;
  *     (invoices.overdue_nudged_at), with its number, the bill-to name and the amount; [Make a reminder] (or [Send it]
  *     when your reminder is in your Gmail drafts as Expend made it), [They've paid] and [Not yet]. No reminder button
  *     while a payment that may be for it waits in the Inbox, or while the invoice's own Gmail draft is open.
- *  5. "Expend can't see Gmail", once (InvoiceEmails::cantSee, its 'told' kept); no "not sent" message while it can't.
+ *  5. "Expend can't see your Gmail", once (Gmail\GmailHealth::tellOnce, InvoiceEmails::cantSee's 'told' kept); no "not
+ *     sent" message while it can't.
  *  6. A reminder Expend took out of your drafts (a payment may be for it, it's paid…), and one you edited that it left
  *     there, once each.
  *
@@ -61,11 +64,11 @@ class InvoiceNudges extends Command
     /** What a message says when sending email from Expend is switched off (with turnOnEmail()'s button). */
     public const EMAIL_OFF = 'Sending email from Expend is switched off: turn it on to email it from here.';
 
-    /** Nothing goes from this hour (London)... */
-    public const QUIET_FROM = 21;
+    /** Nothing goes from this hour (London)... (Telegram\QuietHours) */
+    public const QUIET_FROM = QuietHours::FROM;
 
     /** ...until this one. */
-    public const QUIET_UNTIL = 8;
+    public const QUIET_UNTIL = QuietHours::UNTIL;
 
     /** On one of your job days, messages 1 to 3 wait, for at most this many days. */
     public const MAX_WAIT_DAYS = 2;
@@ -103,7 +106,7 @@ class InvoiceNudges extends Command
             return self::SUCCESS;
         }
         $now = CarbonImmutable::now(self::TZ);
-        if ($now->hour >= self::QUIET_FROM || $now->hour < self::QUIET_UNTIL) {
+        if (QuietHours::at($now)) {
             $this->line('Quiet hours (21:00 to 08:00): nothing sent.');
 
             return self::SUCCESS;
@@ -154,18 +157,22 @@ class InvoiceNudges extends Command
             || WorkJob::query()->where('status', '!=', 'cancelled')->whereDoesntHave('days')->whereDate('starts_on', '<=', $day)->whereDate('ends_on', '>=', $day)->exists();
     }
 
-    /** "Expend can't see Gmail", said once until a check works again. */
+    /**
+     * "Expend can't see your Gmail", said once until a check works again: the hourly Gmail check's message
+     * (Gmail\GmailHealth::tellOnce), sent from here too so the morning run says it if the check hasn't yet.
+     */
     private function blind(string|int $chat): void
     {
         $blind = InvoiceEmails::cantSee();
         if ($blind === null || ($blind['told'] ?? false)) {
             return;
         }
-        $since = isset($blind['since']) ? ' since '.CarbonImmutable::parse($blind['since'])->setTimezone(self::TZ)->format('j M') : '';
-        $text = 'Expend can’t see your Gmail'.$since.' ('.InvoiceEmails::reason((string) ($blind['why'] ?? 'Gmail didn’t let it in')).'), so it can’t tell whether invoices went. Until it can, it won’t say they weren’t sent.';
-        if ($this->send($chat, $text, [[['url' => url('/settings/integrations#gmail'), 'text' => 'Reconnect Gmail']]]) && ! $this->option('dry-run')) {
-            Setting::put(InvoiceEmails::BLIND_SETTING, ['told' => true] + $blind);
+        if ($this->option('dry-run')) {
+            $this->line((string) GmailHealth::message());
+
+            return;
         }
+        GmailHealth::tellOnce();
     }
 
     /** Reminders Expend took out of your drafts, and ones you edited that it left there: once each. */
@@ -382,6 +389,9 @@ class InvoiceNudges extends Command
                     ['url' => self::gmailLink($row), 'text' => 'Open in Gmail'],
                     ['I sent it myself', 'inv_sent_self', (string) $invoice->id],
                 ]))],
+                $status === 'elsewhere' => [$name.' is issued but not sent: its Gmail draft is in the Google account you connected before.',
+                    array_values(array_filter([$gmail ? ['Put it in Gmail', 'inv_to_gmail', (string) $invoice->id] : null,
+                        ['I sent it myself', 'inv_sent_self', (string) $invoice->id]]))],
                 in_array($status, ['pending', 'failed'], true) => [$name.' is issued but isn’t in your Gmail drafts yet: '.InvoiceEmails::reason((string) ($row->error ?: 'Gmail didn’t answer')).'.'
                     .($emailOff && $invoice->bill_to_email ? ' '.self::EMAIL_OFF : ''),
                     array_values(array_filter([$gmail ? ['Try again', 'inv_to_gmail', (string) $invoice->id] : null,

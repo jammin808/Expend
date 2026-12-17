@@ -5,9 +5,11 @@ namespace App\Domain\Ai;
 use App\Domain\Audit\AuditLog;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\Grounding;
+use App\Domain\Gmail\GmailClient;
 use App\Domain\Invoices\InvoiceService;
 use App\Domain\Jobs\JobDays;
 use App\Domain\Jobs\Opportunities;
+use App\Domain\Text\Addresses;
 use App\Domain\Verification\Verifier;
 use App\Models\Document;
 use App\Models\DocumentFact;
@@ -440,7 +442,12 @@ final class DocumentReader
         ];
     }
 
-    /** The document as Claude receives it: the PDF or image itself, or its text. */
+    /**
+     * The document as Claude receives it: the PDF or image itself, or its text. An invitation (an email carrying a
+     * calendar file, or the file itself) goes without its guests' addresses: every address but the sender's is masked
+     * (Text\Addresses::mask), in the body and the To and Cc lines. The stored text is never changed, so quotes are still
+     * checked against it. An ordinary email is sent as it is (its contact address is checked against its text).
+     */
     public static function content(Document $document): array
     {
         $path = Storage::disk('local')->path($document->stored_path);
@@ -456,10 +463,36 @@ final class DocumentReader
             return [['type' => 'image', 'source' => ['type' => 'base64', 'mediaType' => $document->mime, 'data' => base64_encode(file_get_contents($path))]]];
         }
         if ($document->text) {
-            return [['type' => 'text', 'text' => "<document name=\"{$document->original_name}\">\n".mb_substr($document->text, 0, 150_000)."\n</document>"]];
+            $text = mb_substr($document->text, 0, 150_000);
+            if (self::invitation($document)) {
+                $text = Addresses::mask($text, self::senderAddress($document));
+            }
+
+            return [['type' => 'text', 'text' => "<document name=\"{$document->original_name}\">\n".$text."\n</document>"]];
         }
 
         throw new RuntimeException('This file type can’t be read. Save it as PDF, JPEG or PNG.');
+    }
+
+    /** An invitation: a calendar file (text/calendar, application/ics, .ics), or an email carrying one. */
+    public static function invitation(Document $document): bool
+    {
+        $isFile = fn (?string $mime, ?string $name) => in_array(mb_strtolower((string) $mime), GmailClient::CALENDAR_TYPES, true)
+            || str_ends_with(mb_strtolower((string) $name), '.ics');
+        if ($isFile($document->mime, $document->original_name)) {
+            return true;
+        }
+
+        return $document->kind === 'email' && $document->children()
+            ->where(fn ($q) => $q->whereIn('mime', GmailClient::CALENDAR_TYPES)->orWhere('original_name', 'like', '%.ics'))->exists();
+    }
+
+    /** @return list<string> the address the email (or the email a file came in) was sent from: kept when masking */
+    private static function senderAddress(Document $document): array
+    {
+        $from = $document->email_from ?? ($document->parent_id ? Document::query()->whereKey($document->parent_id)->value('email_from') : null);
+
+        return preg_match('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', (string) $from, $m) === 1 ? [$m[0]] : [];
     }
 
     private function candidateJobs(Document $document): array

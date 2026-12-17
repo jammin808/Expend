@@ -9,6 +9,7 @@ use App\Domain\Charges\ChargeTermsWriter;
 use App\Domain\Charges\CostRef;
 use App\Domain\Charges\CostUnits;
 use App\Domain\Clients\ClientIds;
+use App\Domain\Gmail\GmailClient;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Income\IncomeText;
 use App\Domain\Income\PayerAliases;
@@ -445,12 +446,13 @@ class InvoiceController extends Controller
         Dismissals::dismiss('invoice_overdue:'.$invoice->id, 7, 'They’ve paid: waiting for the payment');
         $note = '';
         if ($row = InvoiceEmails::open($invoice, 'reminder')) {
+            $gone = null;
             try {
-                $note = $emails->whileYouWait()->takeOut($row, 'you said they’ve paid', 'you');
+                $note = $emails->whileYouWait()->takeOut($row, 'you said they’ve paid', 'you', 'removed', $gone);
                 $note = $note === '' ? ' Your edited reminder is still in your Gmail drafts: delete it so it isn’t sent.' : ' '.$note;
             } catch (Throwable $e) {
                 report($e);
-                $note = ' Its reminder may still be in your Gmail drafts: delete it so it isn’t sent.';
+                $note = $gone ? ' '.InvoiceEmails::GONE_UNCHECKED : ' Its reminder may still be in your Gmail drafts: delete it so it isn’t sent.';
             }
         }
         $payments = self::paymentsToLink($invoice);
@@ -846,6 +848,10 @@ class InvoiceController extends Controller
             'payments' => $payments,
             'paid_by_job_minor' => max(0, $r['paid'] - $r['paid_linked']),
             'gmail' => InvoiceEmails::canUse(),
+            // Open in Gmail: the drafts of the account Expend reads (not whichever account the browser signed in first).
+            'gmail_link' => GmailClient::webLink(),
+            // Sent, with a draft of it still in the Google account connected before: say to delete it there.
+            'away_draft' => $invoice->sent_at !== null && InvoiceEmail::query()->where('invoice_id', $invoice->id)->where('kind', 'invoice')->where('status', 'elsewhere')->exists(),
             'can_email' => $cantSend === null,
             'cant_email' => $cantSend,
             'addresses' => $emails->addresses($invoice),

@@ -33,6 +33,8 @@ Route::middleware('auth')->group(function () {
     Route::post('settings/gmail/connect', [IntegrationSettingsController::class, 'connectGmail'])->name('gmail.connect');
     Route::delete('settings/gmail', [IntegrationSettingsController::class, 'disconnectGmail'])->name('gmail.disconnect');
     Route::post('settings/gmail/labels', [IntegrationSettingsController::class, 'syncGmailLabels'])->name('gmail.labels');
+    Route::post('settings/gmail/check', [IntegrationSettingsController::class, 'checkGmail'])->middleware('throttle:6,1,gmail-check')->name('gmail.check');
+    Route::get('settings/gmail/check', [IntegrationSettingsController::class, 'checkStatus'])->name('gmail.check.status');
 
     Route::get('settings/rules', [LedgerSettingsController::class, 'rules'])->name('rules.index');
     Route::patch('settings/rules/{rule}', [LedgerSettingsController::class, 'updateRule'])->name('rules.update');

@@ -25,6 +25,7 @@ use App\Models\CalendarJobLink;
 use App\Models\Category;
 use App\Models\Client;
 use App\Models\Document;
+use App\Models\GmailMessage;
 use App\Models\Invoice;
 use App\Models\JobDay;
 use App\Models\JobFind;
@@ -90,7 +91,7 @@ final class JobGatherer
         } catch (Throwable $e) {
             report($e);
         }
-        foreach (['calendar', 'documents', 'payments', 'income'] as $step) {
+        foreach (['calendar', 'documents', 'conversations', 'payments', 'income'] as $step) {
             try {
                 $this->{$step}($job);
             } catch (Throwable $e) {
@@ -280,6 +281,40 @@ final class JobGatherer
                     }
                 }
             });
+    }
+
+    /**
+     * Emails in the same Gmail conversation as one of the job's (Stage M, M4): proposed, never linked. Being a reply in
+     * the conversation isn't a reason to link: you say whether it's the job's. Not one already on the job, one you put on
+     * another job, one you said isn't this job's, or one documents() found in this run.
+     */
+    private function conversations(WorkJob $job): void
+    {
+        $own = Document::query()->where('work_job_id', $job->id)->whereNull('parent_id')->pluck('id');
+        if ($own->isEmpty()) {
+            return;
+        }
+        $threads = GmailMessage::query()->whereIn('document_id', $own)->whereNotNull('thread_id')->where('thread_id', '!=', '')
+            ->orderBy('sent_at')->get(['document_id', 'thread_id', 'subject'])->unique('thread_id');
+        if ($threads->isEmpty()) {
+            return;
+        }
+        $subjects = $threads->mapWithKeys(fn (GmailMessage $m) => [$m->thread_id => $m->subject])->all();
+        $mates = GmailMessage::query()->whereIn('thread_id', $threads->pluck('thread_id'))->whereNotNull('document_id')
+            ->whereNotIn('document_id', $own)->where('status', 'stored')->get(['document_id', 'thread_id']);
+        $docs = Document::query()->whereIn('id', $mates->pluck('document_id')->unique())->whereNull('parent_id')->where('status', '!=', 'held')
+            ->get(['id', 'original_name', 'email_subject', 'received_at', 'work_job_id', 'job_linked_by', 'job_rejected'])->keyBy('id');
+        foreach ($mates as $mate) {
+            $doc = $docs[$mate->document_id] ?? null;
+            if ($doc === null || (int) $doc->work_job_id === $job->id || isset($this->found['document:'.$doc->id])
+                || ($doc->job_linked_by === 'you' && $doc->work_job_id !== null)
+                || in_array($job->id, $doc->job_rejected ?? [], true) || isset($this->rejected['document:'.$doc->id])) {
+                continue;
+            }
+            $subject = trim((string) ($subjects[$mate->thread_id] ?? ''));
+            $this->add('document', (string) $doc->id, 'possible', $doc->email_subject ?: $doc->original_name,
+                'In the same email conversation as '.($subject !== '' ? '“'.$subject.'”' : 'one of the job’s emails'), $doc->received_at?->format('Y-m-d'));
+        }
     }
 
     /** Payments made during the job (and the day either side): costs it may have had. Transfers are left out. */

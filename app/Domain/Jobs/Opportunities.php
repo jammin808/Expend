@@ -456,8 +456,9 @@ final class Opportunities
      * Who to ask for each job's PO, worked out for all the jobs together in a few queries: the contact on the
      * opportunity it came from (one you made a job, or one for the same client); the sender of the job's emails and
      * documents that come from the client (an offer, booking, PO, crew pack or call sheet; a plain email only from
-     * the client's own company), never a hotel or travel company, you, or a machine; a contact one of those names; then
-     * whoever sent the client's other work. "verified" says whether the words it came from were found in the source.
+     * the client's own company, or from the address on the client), never a hotel or travel company, you, or a machine;
+     * a contact one of those names; then whoever sent the client's other work; last, the email on the client. "verified"
+     * says whether the words it came from were found in the source.
      *
      * @param  Collection<int, WorkJob>  $jobs
      * @return array<int, array{0: ?array, 1: list<array>, 2: ?Opportunity}> by job id: the contact, its evidence, and the opportunity used
@@ -496,16 +497,19 @@ final class Opportunities
             }
         }
         $docsByJob = $docs->groupBy('work_job_id');
-        // The client's company: a domain its work came from, or one carrying its name (acme-events.example for Acme Events).
-        $names = Client::query()->whereIn('id', $clientIds ?: [0])->pluck('name', 'id')->map(fn ($n) => JobCreator::clientKey($n));
-        $theirs = function (?string $email, ?int $clientId) use ($known, $names, $domainOf): bool {
+        // The client's company: a domain its work came from, or one carrying its name (acme-events.example for Acme Events),
+        // or the very address on the client (a client on a free-mail address has no company domain).
+        $clients = Client::query()->whereIn('id', $clientIds ?: [0])->get(['id', 'name', 'billing_email'])->keyBy('id');
+        $names = $clients->map(fn (Client $c) => JobCreator::clientKey($c->name));
+        $billing = $clients->map(fn (Client $c) => $address($c->billing_email));
+        $theirs = function (?string $email, ?int $clientId) use ($known, $names, $billing, $domainOf): bool {
             $domain = $domainOf($email);
             if ($domain === null || $clientId === null) {
                 return false;
             }
             $key = $names[$clientId] ?? '';
 
-            return isset($known[$clientId][$domain])
+            return isset($known[$clientId][$domain]) || ($billing[$clientId] ?? null) === $email
                 || (mb_strlen($key) >= 4 && ! in_array($domain, OpportunityRules::FREE_MAIL, true) && str_contains(Grounding::normalise($domain), $key));
         };
         // The documents that could say who to ask, best first: from the client's company, then by kind, then newest.
@@ -592,6 +596,14 @@ final class Opportunities
 
                         continue 2;
                     }
+                }
+                // Last, the email you put on the client (yours to say, so it counts as checked).
+                $email = $billing[$job->client_id] ?? null;
+                if ($usable($email)) {
+                    $name = trim((string) preg_replace('/\s*<[^>]*>\s*/', ' ', str_ireplace($email, '', (string) $clients[$job->client_id]->billing_email)), " \t,;:-()<>\"'");
+                    $out[$job->id] = [self::contact($name !== '' ? mb_substr($name, 0, 120) : null, $email, 'client_email', null, null, true), [], $opportunity];
+
+                    continue;
                 }
             }
             $out[$job->id] = [null, [], $opportunity];
@@ -1425,6 +1437,80 @@ final class Opportunities
         }
 
         return null;
+    }
+
+    /**
+     * An opportunity's Gmail conversations: those of the emails its evidence came from (and of the emails an attachment
+     * among them came in), plus its thread key's when that is a Gmail one. The key alone is rarely enough: it is the
+     * subject's (subject:…) whenever the email has one.
+     *
+     * @return list<string>
+     */
+    public static function gmailThreads(Opportunity $o): array
+    {
+        return array_keys(self::threadsOf(collect([$o]))[$o->id] ?? []);
+    }
+
+    /**
+     * The Gmail conversations of the open and recent opportunities (not lost or marked not work, seen in the last 180
+     * days), each with its opportunity: loaded once per Gmail check (Gmail\MailSieve).
+     *
+     * @return array<string, int> thread => opportunity id (the most recently seen when two share one)
+     */
+    public static function gmailThreadSet(): array
+    {
+        $since = now()->subDays(180);
+        $opps = Opportunity::query()->whereNotIn('status', ['lost', 'dismissed'])
+            ->where(fn ($q) => $q->where('last_seen_at', '>=', $since)->orWhere(fn ($q) => $q->whereNull('last_seen_at')->where('updated_at', '>=', $since)))
+            ->orderByDesc('last_seen_at')->orderByDesc('id')->get(['id', 'evidence', 'thread_key', 'last_seen_at']);
+        $out = [];
+        foreach (self::threadsOf($opps) as $id => $threads) {
+            foreach (array_keys($threads) as $thread) {
+                $out[$thread] ??= $id;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  Collection<int, Opportunity>  $opps
+     * @return array<int, array<string, true>> by opportunity, in the order given
+     */
+    private static function threadsOf(Collection $opps): array
+    {
+        $docs = [];
+        foreach ($opps as $o) {
+            foreach ($o->documentIds() as $id) {
+                $docs[$id][] = $o->id;
+            }
+        }
+        $parents = $docs === [] ? collect() : Document::query()->whereIn('id', array_keys($docs))->whereNotNull('parent_id')->pluck('parent_id', 'id');
+        foreach ($parents as $child => $parent) {
+            foreach ($docs[$child] as $oid) {
+                $docs[$parent][] = $oid;
+            }
+        }
+        $out = [];
+        foreach ($opps as $o) {
+            $out[$o->id] = [];
+        }
+        if ($docs !== []) {
+            foreach (array_chunk(array_keys($docs), 500) as $chunk) {
+                foreach (GmailMessage::query()->whereIn('document_id', $chunk)->whereNotNull('thread_id')->get(['document_id', 'thread_id']) as $m) {
+                    foreach (array_unique($docs[$m->document_id]) as $oid) {
+                        $out[$oid][(string) $m->thread_id] = true;
+                    }
+                }
+            }
+        }
+        foreach ($opps as $o) {
+            if (is_string($o->thread_key) && str_starts_with($o->thread_key, 'gmail:') && strlen($o->thread_key) > 6) {
+                $out[$o->id][substr($o->thread_key, 6)] = true;
+            }
+        }
+
+        return $out;
     }
 
     /** @return array<string, true> your own email addresses (the account, the forwarding mailbox, your invoices') */

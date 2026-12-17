@@ -5,6 +5,7 @@ namespace App\Domain\Jobs;
 use App\Domain\Clients\ClientIds;
 use App\Domain\Income\IncomeText;
 use App\Domain\Invoices\ChaseLadder;
+use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoicePayments;
 use App\Models\Client;
 use App\Models\Invoice;
@@ -125,8 +126,8 @@ final class JobStage
         $payable = $invoices->flatten()->filter(fn (Invoice $i) => in_array($i->status, InvoicePayments::PAYABLE, true))->values();
         $received = InvoicePayments::received($payable);
         $unsent = $payable->filter(fn (Invoice $i) => $i->sent_at === null)->pluck('id')->all();
-        $emails = $unsent === [] ? collect() : InvoiceEmail::query()->whereIn('invoice_id', $unsent)->where('kind', 'invoice')
-            ->orderBy('id')->get()->keyBy('invoice_id'); // the latest row for each invoice
+        $emails = $unsent === [] ? collect() : InvoiceEmails::lastSpeaks(InvoiceEmail::query()->whereIn('invoice_id', $unsent)->where('kind', 'invoice'))
+            ->get()->keyBy('invoice_id'); // the row InvoiceEmails::latest() picks for each invoice
         $billed = JobBilling::billed($ids);
         // Paid by income short of the work (a deposit): not paid, and still asks whether it's done.
         $short = JobBilling::short($jobs, $billed);
@@ -226,6 +227,7 @@ final class JobStage
                     'drafted' => 'In Gmail drafts',
                     'pending' => 'Putting it in Gmail…',
                     'deleted' => 'Gmail draft deleted, not sent',
+                    'elsewhere' => 'In the other Google account’s drafts',
                     default => 'Not sent',
                 }],
                 $r['state'] === 'part_paid' => ['stage' => 'part_paid', 'chip' => 'Part paid '.IncomeText::money($r['paid'], $currency).' of '.IncomeText::money((int) $invoice->total_minor, $currency)],

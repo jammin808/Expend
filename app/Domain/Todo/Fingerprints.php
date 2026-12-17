@@ -9,6 +9,8 @@ use App\Domain\Invoices\InvoiceDraftSync;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoicePayments;
 use App\Domain\Jobs\CandidateText;
+use App\Domain\Jobs\PoRequests;
+use App\Domain\Jobs\PoStatus;
 use App\Domain\Ledger\RuleLearner;
 use App\Domain\Ledger\SourceState;
 use App\Domain\Matching\TransferPairer;
@@ -115,6 +117,10 @@ final class Fingerprints
             'cand_add', 'cand_dismiss' => JobCandidate::query()->whereKey($int)->where('status', '!=', 'open')->exists(),
             'cand_merge' => preg_match('/^(\d+):\d+$/', $id, $m) && JobCandidate::query()->whereKey((int) $m[1])->where('status', '!=', 'open')->exists(),
             'job_no_po' => (bool) WorkJob::query()->whereKey($int)->value('po_not_required'),
+            'job_po_needed' => ! (bool) WorkJob::query()->whereKey($int)->value('po_not_required'),
+            // Asked already (a request open in your drafts), or a PO came, or it isn't needed: the press does nothing new.
+            'po_request' => ($j = WorkJob::query()->find($int)) !== null && ($j->po_not_required || PoRequests::open($j->id) !== null
+                || (PoStatus::forJobs(collect([$j]))[$j->id]['po'] ?? null) !== null),
             'stay_accept', 'stay_personal' => TravelItem::query()->whereKey($int)->whereNotNull('decided_at')->exists(),
             'doc_approve' => Document::query()->whereKey($int)->where('status', '!=', 'held')->exists(),
             'opp_add', 'opp_decline', 'opp_dismiss' => ($o = Opportunity::query()->find($int)) !== null && ! $o->isOpen(),
@@ -197,7 +203,11 @@ final class Fingerprints
             'cand_merge' => self::merge($id),
             'job_invoice' => ($job = WorkJob::query()->find($int)) ? $job->only(['status', 'title', 'fee_pence', 'po_number', 'client_id'])
                 + ['invoices' => Invoice::query()->where('work_job_id', $int)->orderBy('id')->get(['id', 'status'])->map(fn ($i) => [$i->id, $i->status])->all()] : null,
-            'job_no_po' => WorkJob::query()->find($int)?->only(['po_number', 'po_not_required', 'status']),
+            'job_no_po', 'job_po_needed' => WorkJob::query()->find($int)?->only(['po_number', 'po_not_required', 'status']),
+            // The PO request: the job as it stands, who'd be asked (their address, hashed short) and the request open now.
+            'po_request' => ($j = WorkJob::query()->find($int)) ? $j->only(['po_number', 'po_not_required', 'status'])
+                + ['to' => PoRequests::contactHash(app(PoRequests::class)->item($j)['contact']['email'] ?? null),
+                    'open' => ($o = PoRequests::open($j->id)) ? [$o->id, $o->status] : null] : null,
             'stay_accept', 'stay_personal' => ($t = TravelItem::query()->find($int)) ? $t->only(['status', 'decision', 'work_job_id', 'bank_transaction_id', 'amount_minor', 'currency', 'starts_on', 'ends_on'])
                 + ['decided' => $t->decided_at !== null, 'suggestion' => array_intersect_key((array) $t->suggestion, array_flip(['decision', 'job_id', 'business_nights', 'nights']))] : null,
             'doc_approve' => Document::query()->find($int)?->only(['status']),
@@ -337,7 +347,7 @@ final class Fingerprints
         if ($invoice === null) {
             return null;
         }
-        $row = InvoiceEmail::query()->where('invoice_id', $invoiceId)->where('kind', $kind)->latest('id')->first(['id', 'status', 'draft_message_id', 'current_message_id', 'to_address']);
+        $row = InvoiceEmails::lastSpeaks(InvoiceEmail::query()->where('invoice_id', $invoiceId)->where('kind', $kind))->get(['id', 'status', 'draft_message_id', 'current_message_id', 'to_address'])->last();
 
         return ['invoice' => self::invoiceState($invoice) + ['sent' => $invoice->sent_at?->getTimestamp(), 'reminded' => $invoice->reminded_at?->getTimestamp()],
             'row' => $row ? [$row->id, $row->status, $row->draft_message_id, $row->current_message_id, $row->to_address] : null];

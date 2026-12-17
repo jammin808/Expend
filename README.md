@@ -85,6 +85,21 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   green **✓ Invoiced** label, taken off again if the invoice is voided. The app finds it by the Gmail message it
   fetched, by a forwarded email's Message-ID, or by the PO number when every match is in one conversation; it
   never guesses between conversations.
+- **Gmail, every hour** (`docs/mail-and-calendar.md`, "Continuous mail"): Expend looks at what's new in your Gmail every
+  hour (and when you press **Check now** in Settings › Integrations), judging each email by its sender, subject,
+  labels and attachment names. Work mail (replies in an invoice's, enquiry's or job's conversation, invitations, your
+  clients, POs, remittances, documents) is kept and read with AI on its own, at most 10 an hour within your monthly AI
+  cap; everything else is counted and never stored. "What Expend read" lists each kept email and why, from Gmail and
+  the forwarding mailbox alike. A job without a PO is searched for in passes (its PO number, the client's PO emails,
+  then broadly) until one is found or you say it needs none, and a linked email's conversation is looked through too.
+  When Expend's own rules link a PO, Telegram says "PO 4471 found for Arena load-in" with [Open the job]. To ask for a
+  missing PO, **Put the request in Gmail** (on the job, or Ask for it in Gmail on the to-do list) writes a short request
+  as your Gmail draft, in the enquiry's conversation or as a new email, for you to send; Expend sees when it went. A
+  reply to an unpaid invoice, or a remittance email, becomes a to-do item (never a payment: the bank is the proof).
+  The emails behind your to-do items get Expend's own orange label **Expend/Needs you**, taken off when you deal with
+  them (switch it off in Settings, or just delete the label in Gmail). If Gmail stops working (Google ended the
+  connection, it can only read, or no check has finished for 3 hours), the to-do list says so; when Gmail turns Expend
+  away, Telegram says so once.
 - **To do** (top of the menu): one list of everything that needs you, most urgent first, with one-tap actions:
   unpaid invoices (make a reminder), statements held, failed checks, a filing deadline, invoices to draft or send,
   possible jobs (add, or not a job), payments to decide (accept the suggestion, or personal), merchants ready for a
@@ -182,7 +197,7 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   calendar feed address, encrypted backups the server itself can't read.
 
 Gmail is searched for a job's emails and POs when the job is added, and again when its PO number, dates, client or
-venue change (your Sent mail is left out). Not built yet (see the plan): the Calendar API (the iCal feed is used),
+venue change (your Sent mail is left out), and checked for new work mail every hour. Not built yet (see the plan): the Calendar API (the iCal feed is used),
 credit notes, Making Tax Digital quarterly export, passkeys.
 
 ## Structures and planning
@@ -302,14 +317,28 @@ One-time setup:
    ```
    Copy the encrypted backups in `~/ledger-backups` off the server regularly. The one `schedule:run` entry runs
    everything in `routes/console.php`, London times, among it: the nightly cycle's tick (every minute, unless it's off),
-   `ledger:sync-drafts` (03:37, every draft invoice brought up to date with its job), the Gmail draft check
-   (`invoice-emails-check`, hourly at :23), `ledger:job-finished` (08:37, "All done?"), `ledger:invoice-nudges`
-   (09:13 daily) and the Monday digest (08:47). None of them sends anything to a client or writes a reminder.
+   `ledger:sync-drafts` (03:37, every draft invoice brought up to date with its job), the hourly Gmail check
+   (`gmail-check`, hourly at :11: new work mail, PO searches, Expend/Needs you, PO requests sent or deleted, "PO
+   found"), the Gmail draft check (`invoice-emails-check`, hourly at :23), `ledger:job-finished` (08:37, "All
+   done?"), `ledger:invoice-nudges` (09:13 daily) and the Monday digest (08:47). None of them sends anything to a
+   client or writes a reminder. There is one queue worker, started every minute: it takes `default` (the Gmail check,
+   Telegram presses) before `reads` (AI reads and PO searches), so a Telegram press goes ahead of any AI read or PO
+   search still waiting. It can still wait for the job that is running: a Gmail check or a PO search (each keeps its
+   Gmail and Telegram calls within 50 and 45 seconds, so about a minute at most) or an AI read (up to a few minutes).
+   The check queues its PO searches a minute apart, each within its share of Gmail's quota (see
+   docs/mail-and-calendar.md).
 
    **Going back to an older release.** Before rolling back to a release from before 25 Nov 2026 (draft lines that
    follow the job), run `php artisan ledger:sync-drafts --before-rollback` on the server: that release bills every line
    of a draft, so this deletes every unticked line of every draft (typed ones too) and leaves the rest as plain typed
-   lines. Issued invoices aren't touched.
+   lines. Issued invoices aren't touched. Going back to a release from before 17 Dec 2026 (the hourly Gmail check):
+   run `php artisan migrate:rollback --step=2 --force` before switching the code. It forgets the check's place in
+   Gmail and "PO found"'s notes (coming forward again starts afresh) and takes a waiting Gmail check out of the queue.
+   The orange "Expend/Needs you" label stays on emails while the older release runs; delete the label in Gmail to take
+   it off them all (coming forward, Expend makes it again for what still needs you; switch it off in Settings to keep it
+   off), or leave it and the next release takes it off those that no longer need it (renamed too, in the same Google
+   account). Replies and remittances that arrived meanwhile become to-do items after the next 14-day look-back (over a
+   few hourly checks when there are many).
 9. **AI, email and Telegram** (Settings › Integrations): paste a Claude API key (or set `ANTHROPIC_API_KEY` in
    `.env`), choose the model (Claude Opus 5.5 by default) and a monthly spending cap. For email, create a
    mailbox in hPanel (for example `ledger@rohleder.tech`), enter its IMAP details and your own sending
@@ -320,9 +349,10 @@ One-time setup:
    the Gmail address you'll connect as a test user (Google blocks Gmail access for published apps that haven't had its
    paid security review). In Testing, Google ends the access after 7 days: the app says so on Telegram and you press
    Connect Gmail again. Then Connect Gmail. The gmail.modify scope is requested so the app can read your email and add
-   its own labels (the ✓ Invoiced label); it adds or removes only its own labels, and never sends, moves or deletes
-   anything. *Since 25 Nov 2026 it also writes Expend's own invoice and reminder drafts, sends one only when you press
-   Send, and deletes only its own drafts you haven't edited.* Then use
+   its own labels (✓ Invoiced and Expend/Needs you); it adds or removes only its own labels, and never sends, moves or
+   deletes anything. *Since 25 Nov 2026 it also writes Expend's own invoice and reminder drafts, sends one only when you press
+   Send, and deletes only its own drafts you haven't edited. Since 17 Dec 2026 it also writes PO requests as drafts
+   for you to send.* Then use
    **Stays & travel › Search Gmail** for each tax year. Add your home postcode (Settings › Ledger) and postcodes on
    your jobs so distances can be used.
 10. **First visit.** Open `https://expenses.rohleder.tech/register?code=<SETUP_CODE>`, create your account
@@ -383,7 +413,10 @@ runs `backup.sh` and this check end to end on MariaDB (`DB_CONNECTION=mysql php 
 | Income on bank lines: who paid for whom, invoice matching, chips | `app/Domain/Income/` |
 | A job's stage, Done and Cancelled | `app/Domain/Jobs/JobStage.php`, `app/Domain/Jobs/JobStatus.php` |
 | Email and Telegram intake | `app/Domain/Mail/`, `app/Domain/Telegram/` |
-| Gmail: searches, read log, ✓ Invoiced label | `app/Domain/Gmail/` |
+| Gmail: the hourly check and its keep rules, searches, automatic reads, read log, ✓ Invoiced and Expend/Needs you labels, Gmail's health | `app/Domain/Gmail/`, `app/Jobs/CheckGmail.php` |
+| The Google connection (token, permissions, Connect Gmail) | `app/Domain/Google/` |
+| PO searches in passes, "PO found", PO requests as Gmail drafts | `app/Domain/Jobs/PoSearch.php`, `PoFound.php`, `PoRequests.php` |
+| Replies to unpaid invoices and remittance emails | `app/Domain/Invoices/MailEvents.php` |
 | PO and invoiced status | `app/Domain/Jobs/PoStatus.php` |
 | Stays and journeys: reading, night-by-night rules, payment matching | `app/Domain/Travel/` |
 | Add expense on the phone: entries, receipt matching, Telegram, the service worker | `app/Domain/Quick/`, `app/Http/Controllers/QuickController.php`, `public/quick-store.js`, `resources/sw/`, `resources/js/pages/quick/` |

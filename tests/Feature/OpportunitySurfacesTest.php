@@ -245,9 +245,11 @@ class OpportunitySurfacesTest extends TestCase
         $this->assertCount(1, $this->getJson('/opportunities/po-chase?job='.$job->id)->json('items'));
         $this->get('/jobs/'.$job->id)->assertOk();
 
-        // The to-do item says who to ask, under the same key as before; the later job is still listed, after it.
+        // The to-do item says who to ask (by name: Stage M, M10, never the address), under the same key as before; the
+        // later job is still listed, after it.
         $todo = $this->item('no_po:'.$job->id);
-        $this->assertStringContainsString('Ask Alex Smith <alex@acme-events.example> for it', $todo['detail']);
+        $this->assertStringContainsString('Ask Alex Smith at Acme Events for it', $todo['detail']);
+        $this->assertStringNotContainsString('@', $todo['detail']);
         $keys = collect(TodoList::build(50)['items'])->where('group', 'no_po')->pluck('key')->all();
         $this->assertSame(['no_po:'.$job->id, 'no_po:'.$later->id], $keys);
     }

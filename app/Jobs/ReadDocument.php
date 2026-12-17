@@ -22,7 +22,8 @@ use Throwable;
  * Once the cycle is on, a read refused for want of AI budget (the month's cap, or reading's share of it) isn't a
  * failure: the document is left waiting_budget, and the nightly cycle (acquire.retry_reads) reads it again once there's
  * room. While the cycle is off or on trial nothing reads it again on its own, so it's failed, as before, where Read with
- * AI and the to-do list offer it again.
+ * AI and the to-do list offer it again. Work mail read on its own ($auto) waits either way: the hourly Gmail check reads
+ * it again (Gmail\AutoReads::drain).
  */
 class ReadDocument implements ShouldQueue
 {
@@ -35,7 +36,12 @@ class ReadDocument implements ShouldQueue
 
     public int $timeout = 300;
 
-    public function __construct(public int $documentId, public ?string $telegramChatId = null) {}
+    /**
+     * @param  bool  $auto  work mail Expend kept and reads on its own (Stage M, M2): refused for want of budget, it
+     *                      waits (waiting_budget) whether or not the cycle is on, and the hourly Gmail check queues it
+     *                      again once the cap allows (Gmail\AutoReads::drain)
+     */
+    public function __construct(public int $documentId, public ?string $telegramChatId = null, public bool $auto = false) {}
 
     public function handle(DocumentReader $reader, Verifier $verifier): void
     {
@@ -70,8 +76,9 @@ class ReadDocument implements ShouldQueue
                 }
                 FindJobs::dispatch();
             } catch (Throwable $e) {
-                // Out of AI budget, with the cycle on: it waits and is read again when there's room. Anything else failed.
-                $document->update(['status' => AiUsage::refused($e) && AiUsage::sharesApply() ? self::WAITING : 'failed', 'error' => mb_substr($e->getMessage(), 0, 1000)]);
+                // Out of AI budget, with the cycle on (or work mail read on its own): it waits and is read again when
+                // there's room. Anything else failed.
+                $document->update(['status' => AiUsage::refused($e) && (AiUsage::sharesApply() || $this->auto) ? self::WAITING : 'failed', 'error' => mb_substr($e->getMessage(), 0, 1000)]);
                 report($e);
             }
         });

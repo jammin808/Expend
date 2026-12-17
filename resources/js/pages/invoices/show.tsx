@@ -645,7 +645,7 @@ function IssuedScreen({
         }
     };
 
-    const gmailLink = 'https://mail.google.com/mail/u/0/#drafts';
+    const gmailLink = issued.gmail_link;
 
     return (
         <div className="mx-auto w-full max-w-3xl space-y-5 px-4 pt-4 pb-24 md:px-6 md:pt-6 md:pb-8">
@@ -685,6 +685,12 @@ function IssuedScreen({
                 </section>
             )}
             {issued.stale_date && <Note tone="warn">{issued.stale_date}</Note>}
+            {issued.away_draft && (
+                <Note tone="warn">
+                    A Gmail draft of {invoice.number} is still in the Google account you connected before: delete it there so it isn’t sent twice.
+                    Expend takes it out if you connect that account again.
+                </Note>
+            )}
             {issued.blind && !sent && payable && (
                 <Note tone="warn">
                     Expend can’t see Gmail just now, so it can’t tell whether {invoice.number} went.{' '}
@@ -712,10 +718,17 @@ function IssuedScreen({
                                       ? 'Putting it in Gmail…'
                                       : email?.route === 'gmail' && email.status === 'deleted'
                                         ? `The Gmail draft for ${invoice.number} was deleted without being sent.`
-                                        : email?.route === 'gmail' && email.status === 'failed'
-                                          ? `${invoice.number} isn’t in your Gmail drafts yet${email.error ? `: ${email.error}` : ''}.`
-                                          : `${invoice.number} hasn’t been sent yet.`}
+                                        : email?.route === 'gmail' && email.status === 'elsewhere'
+                                          ? `The Gmail draft for ${invoice.number} is in the Google account you connected before.`
+                                          : email?.route === 'gmail' && email.status === 'failed'
+                                            ? `${invoice.number} isn’t in your Gmail drafts yet${email.error ? `: ${email.error}` : ''}.`
+                                            : `${invoice.number} hasn’t been sent yet.`}
                             </p>
+                            {email?.route === 'gmail' && email.status === 'elsewhere' && (
+                                <p className="text-muted-foreground text-xs">
+                                    Expend can’t see that account’s drafts. Put it in this account’s drafts, or say you sent it.
+                                </p>
+                            )}
                             {email?.route === 'gmail' && email.status === 'drafted' && (
                                 <p className="text-muted-foreground text-xs">
                                     It’s at the top of Drafts in Gmail. Nothing goes until you press Send.
@@ -734,19 +747,20 @@ function IssuedScreen({
                                         </Button>
                                     </>
                                 )}
-                                {issued.gmail && (!email || email.route !== 'gmail' || ['failed', 'deleted', 'replaced'].includes(email.status)) && (
-                                    <Button
-                                        className="h-11"
-                                        disabled={busy === 'gmail'}
-                                        onClick={() => post('gmail', `/invoices/${invoice.id}/gmail`)}
-                                    >
-                                        {email?.route === 'gmail' && email.status === 'failed'
-                                            ? 'Try again'
-                                            : email?.route === 'gmail' && email.status === 'deleted'
-                                              ? 'Put it back in Gmail'
-                                              : 'Put it in Gmail'}
-                                    </Button>
-                                )}
+                                {issued.gmail &&
+                                    (!email || email.route !== 'gmail' || ['failed', 'deleted', 'replaced', 'elsewhere'].includes(email.status)) && (
+                                        <Button
+                                            className="h-11"
+                                            disabled={busy === 'gmail'}
+                                            onClick={() => post('gmail', `/invoices/${invoice.id}/gmail`)}
+                                        >
+                                            {email?.route === 'gmail' && email.status === 'failed'
+                                                ? 'Try again'
+                                                : email?.route === 'gmail' && email.status === 'deleted'
+                                                  ? 'Put it back in Gmail'
+                                                  : 'Put it in Gmail'}
+                                        </Button>
+                                    )}
                                 {emailRoute && issued.can_email && (
                                     <Button variant={issued.gmail ? 'outline' : 'default'} className="h-11" onClick={() => setSheet('email')}>
                                         Email it from Expend

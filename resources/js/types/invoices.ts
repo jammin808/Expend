@@ -210,7 +210,7 @@ export interface EmailRow {
     kind: 'invoice' | 'reminder';
     stage: number | null;
     route: 'gmail' | 'mailer' | 'by_hand' | string;
-    status: 'pending' | 'drafted' | 'sent' | 'failed' | 'deleted' | 'replaced' | string;
+    status: 'pending' | 'drafted' | 'sent' | 'failed' | 'deleted' | 'replaced' | 'removed' | 'elsewhere' | string;
     to: string | null;
     subject: string | null;
     thread_id: string | null;
@@ -253,6 +253,10 @@ export interface IssuedView {
     /** Paid on the job without naming this invoice. */
     paid_by_job_minor: number;
     gmail: boolean;
+    /** Open in Gmail: the drafts of the Google account Expend reads. */
+    gmail_link: string;
+    /** Sent, with a draft of it still in the Google account connected before. */
+    away_draft: boolean;
     /** Expend can send email now ("Email it from Expend", a reminder by email); when it can't, why not. */
     can_email: boolean;
     cant_email: string | null;

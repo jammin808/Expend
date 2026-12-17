@@ -88,6 +88,37 @@ class Setting extends Model
         // Jobs the "finished yesterday: invoice it?" message has been sent for, {job id: date sent}, so it's sent once
         // (ledger:job-finished; pruned after 400 days).
         'job_finished_told' => [],
+        // Every scope Google granted at the last sign-in (Google\GoogleAuth::complete); gmail_scopes keeps its Gmail part.
+        'google_scopes' => [],
+        // The hourly Gmail check (Gmail\GmailChangeCheck): its place in Gmail's change log (Gmail's history id, as text),
+        // and kept emails still to fetch, a list of {id, reason, check} (at most 200).
+        'gmail_history_id' => null,
+        'gmail_check_backlog' => [],
+        // Whether the replies and remittances among mail kept before a look-back (the release before's, or before a
+        // rollback) are still to be caught up (Invoices\MailEvents::catchUp): set by the look-back, cleared once done.
+        'mail_events_catch_up' => false,
+        // Expend's own Gmail label "Expend/Needs you": your switch, Gmail's id for it and the Google account that id is
+        // in (small letters), and how it last went ({at, ok, message, deleted_by_you}) for the line in Settings › Integrations.
+        'gmail_label_needs_you' => true,
+        'gmail_needs_you_label_id' => null,
+        'gmail_needs_you_label_account' => null,
+        'gmail_needs_you_status' => null,
+        // "PO found" on Telegram: what it was sent for, {"{job}:{doc}" or "{job}:po:{number}": date} (pruned after 400
+        // days), and whether the first run has marked the POs already linked as told without sending.
+        'po_found_told' => [],
+        'po_found_seeded' => false,
+        // Expend's drafts left in a Google account you connected before, by account (small letters): {account:
+        // {invoice_emails: [ids], po_requests: [ids]}}. Connecting that account again opens them again
+        // (Listeners\ResetGmailCursors).
+        'gmail_drafts_elsewhere' => [],
+        // Expend's drafts in an account connected again that it no longer wants (the invoice sent another way, voided or
+        // paid, a newer draft in its place, or a newer reminder sent since), by account (small letters): {account: [ids]},
+        // taken out by the invoice check while that account is the one connected (InvoiceEmails::tidyBack).
+        'gmail_drafts_back' => [],
+        // When Gmail was last connected (Google\GoogleAuth::complete): Gmail Health counts a stopped check from then.
+        'gmail_connected_at' => null,
+        // Forwarded emails the mailbox couldn't store: {Message-ID: {tries, at, subject, error}}, pruned after 30 days.
+        'mailbox_failures' => [],
     ];
 
     protected $primaryKey = 'key';

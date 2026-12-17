@@ -13,6 +13,7 @@ use App\Domain\Income\IncomeTargets;
 use App\Domain\Income\IncomeText;
 use App\Domain\Intel\Contracts\Detector;
 use App\Domain\Intel\Cycle\CycleContext;
+use App\Domain\Intel\Cycle\MorningReport;
 use App\Domain\Intel\DetectorLevels;
 use App\Domain\Intel\Detectors\Health;
 use App\Domain\Intel\Detectors\HmrcUnallocated;
@@ -30,10 +31,12 @@ use App\Domain\Invoices\InvoiceDraftSync;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoicePayments;
+use App\Domain\Invoices\MailEvents;
 use App\Domain\Jobs\CandidateText;
 use App\Domain\Jobs\JobBilling;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Jobs\Opportunities;
+use App\Domain\Jobs\PoRequests;
 use App\Domain\Jobs\PoStatus;
 use App\Domain\Ledger\Reconciler;
 use App\Domain\Ledger\RuleLearner;
@@ -50,13 +53,16 @@ use App\Models\CalendarJobLink;
 use App\Models\Client;
 use App\Models\CostCharge;
 use App\Models\Document;
+use App\Models\GmailMessage;
 use App\Models\ImportBatch;
 use App\Models\Invoice;
 use App\Models\InvoiceEmail;
 use App\Models\InvoiceLine;
 use App\Models\JobCandidate;
+use App\Models\JobFind;
 use App\Models\ManualExpense;
 use App\Models\Opportunity;
+use App\Models\PoRequest;
 use App\Models\Setting;
 use App\Models\TaxYear;
 use App\Models\TodoDismissal;
@@ -154,6 +160,8 @@ final class TodoList
         'accounts', 'allocations', 'bank_transactions', 'calendar_job_links', 'categories', 'charge_terms', 'clients', 'cost_charges', 'document_facts', 'documents', 'failed_jobs',
         'gmail_messages', 'import_batches', 'invoice_emails', 'invoice_lines', 'invoices', 'job_candidates', 'job_days', 'manual_expenses', 'merchant_rules', 'mileage_trips', 'opportunities', 'places', 'quick_entries', 'statement_balances', 'tax_submissions', 'tax_years', 'travel_items',
         'vehicles', 'verifications', 'work_jobs',
+        // Stage M: the Gmail check's runs, invoice replies and remittances, PO requests, and the PO proposals.
+        'mail_checks', 'mail_events', 'po_requests', 'job_finds',
     ];
 
     /** Watched tables without the usual columns: what stands in for the newest row and for the latest change. */
@@ -182,7 +190,8 @@ final class TodoList
      */
     private const WATCHED_SETTINGS = ['google_client_id', 'google_client_secret', 'gmail_refresh_token', 'gmail_last_result', 'rule_offers_declined', 'mtd_volunteer_from', 'mtd_exempt', 'mtd_exempt_from', 'mtd_exempt_never_required',
         'home_postcode', 'mileage_threshold_scope', self::AUDIT_RESULT, 'starling_token', 'starling_last_result', 'calendar_ics_url', 'calendar_synced_at',
-        Health::MAILBOX_RESULT, 'imap_host', DetectorLevels::SETTING, 'intel_receipt_threshold_pence', 'intel_cycle', InvoiceEmails::BLIND_SETTING, 'gmail_scopes', 'mail_method'];
+        Health::MAILBOX_RESULT, 'imap_host', DetectorLevels::SETTING, 'intel_receipt_threshold_pence', 'intel_cycle', InvoiceEmails::BLIND_SETTING, 'gmail_scopes', 'mail_method',
+        'gmail_label_needs_you', 'gmail_history_id', 'gmail_account', 'google_scopes'];
 
     /** This process has written to what the list is made from since it last built it (see watch()). */
     private static bool $changed = false;
@@ -367,6 +376,21 @@ final class TodoList
             ->whereNotNull('reply_by')->whereDate('reply_by', '<=', today()->addDays(self::REPLY_DAYS)->format('Y-m-d'));
     }
 
+    /** Who to ask, by name only: "Sam at Acme Events", "Sam", "Acme Events" or "the client". Never an address. */
+    private static function askWho(array $contact, ?string $client): string
+    {
+        $name = trim((string) ($contact['name'] ?? ''));
+        $name = str_contains($name, '@') ? '' : $name;
+        $client = trim((string) $client);
+
+        return match (true) {
+            $name !== '' && $client !== '' && mb_strtolower($name) !== mb_strtolower($client) => $name.' at '.$client,
+            $name !== '' => $name,
+            $client !== '' => $client,
+            default => 'the client',
+        };
+    }
+
     public static function action(string $code, int|string $id, string $label, string $style = 'default'): array
     {
         return ['code' => $code, 'id' => (string) $id, 'label' => $label, 'style' => $style];
@@ -497,14 +521,10 @@ final class TodoList
         };
 
         // Expend itself: the audit log altered, Starling, the calendar or the mailbox not updating, background work
-        // that failed, documents left unread at the AI spending cap (Intel\Detectors\Health, a detector of its own).
+        // that failed, documents left unread at the AI spending cap, Expend not seeing your Gmail (health:gmail: Google
+        // ended the connection, read only, no check for 3 hours; Intel\Detectors\Health, a detector of its own).
         if ($withDetectors) {
             $try('health:', fn () => self::fromDetector(new Health, $add));
-        }
-
-        // Gmail access ended (Google's 7-day limit in Testing).
-        if (GmailClient::configured() && ! GmailClient::connected() && (Setting::get('gmail_last_result')['ok'] ?? true) === false) {
-            $add('gmail', 1, 'gmail', 'Gmail needs reconnecting', 'Google ended the connection, so searches and the ✓ Invoiced label have stopped.', '/settings/integrations#gmail');
         }
 
         // Statements held because the balance didn't add up.
@@ -523,8 +543,8 @@ final class TodoList
             ->whereIn('id', Allocation::query()->whereNotNull('invoice_id')->whereNotNull('confirmed_at')->where('amount_pence', '>', 0)->select('invoice_id')))->get();
         $received = self::received($open->concat($named->where('status', 'issued'))->unique('id')->values());
         // Each one's email rows (the latest of each kind), for what the item says about Gmail and which buttons it offers.
-        $rows = $open->isEmpty() ? collect() : InvoiceEmail::query()->whereIn('invoice_id', $open->pluck('id')->all())->orderBy('id')->get()
-            ->groupBy(fn (InvoiceEmail $e) => $e->invoice_id.':'.$e->kind)->map(fn ($g) => $g->last());
+        $rows = $open->isEmpty() ? collect() : InvoiceEmails::lastSpeaks(InvoiceEmail::query()->whereIn('invoice_id', $open->pluck('id')->all()))->get()
+            ->groupBy(fn (InvoiceEmail $e) => $e->invoice_id.':'.$e->kind)->map(fn ($g) => $g->last()); // as InvoiceEmails::latest()
         $gmail = $open->isNotEmpty() && InvoiceEmails::canUse();
         // Sending email from Expend switched off in Settings (InvoiceMailer::cantSend): no button for an email that would
         // be refused. The item says so, with "Turn on email" (Settings › Integrations, Sending email) instead.
@@ -597,6 +617,11 @@ final class TodoList
 
         // Paid more than it was for, and paid then voided with nothing to replace it (income design v3).
         $try('invoice_overpaid:', fn () => self::incomeItems($add, $named, $received));
+
+        // A client's reply in an unpaid invoice's conversation, and a remittance email (Invoices\MailEvents, Stage M, M9):
+        // to-do items only, never a Telegram alert (Intel\ToDoOnly). Nothing is marked paid from an email.
+        $try('inv_reply:', fn () => self::mailEventItems($add, 'reply'));
+        $try('remit:', fn () => self::mailEventItems($add, 'remittance'));
 
         // Jobs to close out: for each finished job, what's short of its PO and the recharges not on its invoice, as one
         // amount (Intel\Detectors\JobCloseout). It says what the two kinds below said for a finished job, so they're
@@ -895,6 +920,11 @@ final class TodoList
                     array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Put it back in Gmail') : null,
                         $gmail ? null : $fromExpend('Email it from Expend', 'default'),
                         self::action('inv_sent_self', $i->id, 'I sent it another way', 'ghost'), $pick]))],
+                // In the drafts of the Google account connected before: Expend can't see it from this one.
+                $email === 'elsewhere' => [$to.': its Gmail draft is in the Google account you connected before'.$after,
+                    array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Put it in Gmail') : null,
+                        $gmail ? null : $fromExpend('Email it from Expend', 'default'),
+                        self::action('inv_sent_self', $i->id, 'I sent it myself', 'ghost'), $pick]))],
                 $email === 'failed' => [$to.': it isn’t in your Gmail drafts yet ('.InvoiceEmails::reason((string) ($row->error ?: 'Gmail didn’t answer')).')'.$after,
                     array_values(array_filter([$gmail ? self::action('inv_to_gmail', $i->id, 'Try again') : null, $fromExpend('Email it from Expend', 'ghost')]))],
                 // With Gmail, Put it in Gmail is the way; Email it from Expend is offered too while sending is on (as
@@ -1027,16 +1057,40 @@ final class TodoList
                 report($e); // listed without who to ask
             }
         }
+        // The PO requests Expend put in your Gmail drafts (M10), and emails that may be the PO (possible finds), by job.
+        $requests = $noPo->isEmpty() ? collect() : PoRequest::query()->whereIn('work_job_id', $noPo->pluck('id'))->orderBy('id')->get()->keyBy('work_job_id');
+        $maybe = $noPo->isEmpty() ? collect() : JobFind::query()->whereIn('work_job_id', $noPo->pluck('id'))->where('type', 'document')->where('status', 'possible')
+            ->selectRaw('work_job_id, count(*) as n')->groupBy('work_job_id')->pluck('n', 'work_job_id');
+        $canDraft = InvoiceEmails::canUse();
         foreach ($noPo->sortBy(fn (WorkJob $j) => isset($chase[$j->id]) ? 0 : 1)->values() as $j) {
             $c = $chase[$j->id] ?? null;
             $who = $c['contact'] ?? null;
-            // Worded the same every day (no "starts in 5 days"), so the findings history only notes a real change.
-            $add('no_po', 2, 'no_po:'.$j->id, 'No PO: '.$j->title, $c
-                ? $j->starts_on->format('j M Y').'. '.($c['days_until'] < 0 && $j->ends_on->lt(today()) ? ($j->status === 'done' ? 'Done' : 'Finished').' and not invoiced. ' : '').($who
-                    ? 'Ask '.trim(($who['name'] ? $who['name'].' ' : '').'<'.$who['email'].'>').' for it: the job’s page has the request ready to send from your own email.'
+            $request = $requests[$j->id] ?? null;
+            $open = $request !== null && in_array($request->status, PoRequests::OPEN, true);
+            $found = (int) ($maybe[$j->id] ?? 0);
+            // Worded the same every day (no "starts in 5 days"), so the findings history only notes a real change. Who to
+            // ask by name only: never an address (it's on the job page).
+            $detail = $j->starts_on->format('j M Y').'. '.($c
+                ? ($c['days_until'] < 0 && $j->ends_on->lt(today()) ? ($j->status === 'done' ? 'Done' : 'Finished').' and not invoiced. ' : '').($who
+                    ? 'Ask '.self::askWho($who, $c['client'] ?? null).' for it'.match (true) {
+                        $request?->status === 'drafted' => ': it’s in your Gmail drafts, ready to send.',
+                        $request?->status === 'pending' => ': it’s being put in your Gmail drafts.',
+                        $request?->status === 'sent' => ': you asked on '.PoRequests::day($request->sent_at).'.',
+                        $canDraft => ': the request is ready to put in your Gmail drafts.',
+                        default => ': the job’s page has a short request to send from your own email.',
+                    }
                     : 'No one found to ask: link the PO email or attachment, add the number, or mark it not needed.')
-                : $j->starts_on->format('j M Y').'. Link the PO email or attachment, add the number, or mark it not needed.', '/jobs/'.$j->id,
-                [self::action('job_no_po', $j->id, 'No PO needed', 'ghost')]);
+                : 'Link the PO email or attachment, add the number, or mark it not needed.');
+            if ($found > 0) {
+                $detail .= ' '.$found.' '.($found === 1 ? 'email' : 'emails').' may be its PO: open the job to check '.($found === 1 ? 'it' : 'them').'.';
+            }
+            $add('no_po', 2, 'no_po:'.$j->id, 'No PO: '.$j->title, $detail, '/jobs/'.$j->id, array_values(array_filter([
+                // The request in your drafts: one tap to it, as the words say.
+                $who && $request?->status === 'drafted' ? self::link('Open in Gmail', PoRequests::link($request)) : null,
+                // Safe as one tap: it only writes Expend's own draft, never sends.
+                $canDraft && $who && ! $open ? self::action('po_request', $j->id, 'Ask for it in Gmail') : null,
+                self::action('job_no_po', $j->id, 'No PO needed', 'ghost'),
+            ])));
         }
 
         // Accounts that don't match the bank's own figures, and statements not imported for a while.
@@ -1568,6 +1622,54 @@ final class TodoList
         }
 
         return method_exists($detector, 'checked') ? $detector->checked() : null;
+    }
+
+    /**
+     * The open replies to unpaid invoices (inv_reply:{invoice}:{email}) or remittance emails (remit:{email}), with a
+     * link to the email, the invoice's payments, or the client: link actions only, so nothing to fingerprint.
+     */
+    private static function mailEventItems(callable $add, string $kind): void
+    {
+        $events = MailEvents::open()['events']->where('kind', $kind);
+        if ($events->isEmpty()) {
+            return;
+        }
+        // Which Google account each email came from: one from the account connected before has no Gmail link here.
+        $elsewhere = GmailMessage::query()->whereIn('message_id', $events->pluck('gmail_message_id')->filter()->unique()->values()->all())->get(['message_id', 'account'])
+            ->reject(fn (GmailMessage $m) => $m->inThisAccount())->pluck('message_id')->map(fn ($id) => (string) $id)->flip();
+        foreach ($events as $e) {
+            $invoice = $e->invoice;
+            if ($kind === 'reply') {
+                $subject = trim(MorningReport::clean((string) $e->document?->email_subject));
+                $away = $e->gmail_message_id !== null && isset($elsewhere[(string) $e->gmail_message_id]);
+                $inGmail = $e->thread_id && ! $away;
+                $open = $inGmail ? self::link('Open in Gmail', GmailClient::webLink((string) $e->thread_id))
+                    : ($e->document_id ? self::link('Open the email', '/documents/'.$e->document_id) : null);
+                // Worded for the button it has: Gmail when the email has a thread there, else the copy Expend keeps.
+                $add('income', 1, $e->todoKey(), MailEvents::who($e).' replied about '.$invoice->number,
+                    MailEvents::day($e).($subject !== '' ? ': “'.$subject.'”' : '').'. '.match (true) {
+                        $inGmail => 'Read it in Gmail and reply yourself',
+                        $away => 'It’s in the Google account you connected before: reply from there',
+                        default => 'Read it and reply from your own email',
+                    }.'; Expend hasn’t changed the invoice.',
+                    '/invoices/'.$invoice->id, array_values(array_filter([$open])));
+
+                continue;
+            }
+            $amount = $e->amount_minor !== null ? ' for '.IncomeText::money($e->amount_minor, $e->currency ?: 'GBP') : '';
+            [$href, $actions] = match (true) {
+                $invoice !== null => ['/invoices/'.$invoice->id.'#payments', [self::link('Link a payment', '/invoices/'.$invoice->id.'#payments')]],
+                $e->client_id !== null => ['/clients/'.$e->client_id, [self::link('Open the client', '/clients/'.$e->client_id)]],
+                default => ['/inbox', []],
+            };
+            $add('income', 1, $e->todoKey(), 'Remittance from '.MailEvents::who($e, 'a client').$amount.': look for the payment',
+                MailEvents::day($e).($invoice !== null ? ', for '.$invoice->number : '').'. When the money shows in your bank, link it to '.match (true) {
+                    $invoice !== null => 'the invoice',
+                    $e->client_id !== null => 'the right invoice from the client’s page',
+                    default => 'the right invoice',
+                }.'. Nothing is marked paid from an email.',
+                $href, $actions, $e->amount_minor !== null ? ['amount' => $e->amount_minor, 'currency' => $e->currency ?: 'GBP'] : []);
+        }
     }
 
     /** The detectors in its places above (the to-do list's own groups, M1's three, health and the close-out). */

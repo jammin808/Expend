@@ -3,6 +3,7 @@
 namespace App\Domain\Intel\Detectors;
 
 use App\Domain\Banks\StarlingSync;
+use App\Domain\Gmail\GmailHealth;
 use App\Domain\Intel\Contracts\CoversCodes;
 use App\Domain\Intel\Contracts\Detector;
 use App\Domain\Intel\Coverage;
@@ -24,7 +25,9 @@ use Throwable;
  * failing, the calendar not refreshed for over TodoList::CALENDAR_STALE_HOURS hours, the forwarding mailbox not read
  * (its last result, settings.mailbox_last_result), background work that failed in the last
  * TodoList::FAILED_JOBS_DAYS days, and documents or booking emails not read because of the month's AI spending cap
- * (failed at the cap, or waiting for it to allow them: status waiting_budget).
+ * (failed at the cap, or waiting for it to allow them: status waiting_budget), and Expend not seeing your Gmail (Stage M:
+ * Google ended the connection, Gmail turned it away, read-only access, no check finished for 3 hours, or work mail
+ * waiting over a day for the hourly reading allowance: Gmail\GmailHealth).
  *
  * These were the to-do list's health items (M2); they're one detector of their own now, so the cycle's health step
  * can run them alone. Each comes back under the same key for as long as it lasts, so it can be snoozed but not marked
@@ -38,7 +41,7 @@ final class Health implements CoversCodes, Detector
 
     public const VERSION = 2;
 
-    public const CODES = ['health.audit_chain', 'health.starling', 'health.calendar', 'health.mailbox', 'health.failed_jobs', 'health.ai_cap'];
+    public const CODES = ['health.audit_chain', 'health.starling', 'health.calendar', 'health.mailbox', 'health.failed_jobs', 'health.ai_cap', 'health.gmail'];
 
     /** Where the mailbox fetch keeps how it last went: {ok: bool, at: ISO time, error?: string}. */
     public const MAILBOX_RESULT = 'mailbox_last_result';
@@ -78,7 +81,7 @@ final class Health implements CoversCodes, Detector
         $this->coverage = [];
         $drafts = [];
         foreach (['health.audit_chain' => 'audit', 'health.starling' => 'starling', 'health.calendar' => 'calendar', 'health.mailbox' => 'mailbox',
-            'health.failed_jobs' => 'failedJobs', 'health.ai_cap' => 'aiCap'] as $code => $check) {
+            'health.failed_jobs' => 'failedJobs', 'health.ai_cap' => 'aiCap', 'health.gmail' => 'gmail'] as $code => $check) {
             try {
                 $found = $this->{$check}();
                 if ($found !== null) {
@@ -183,7 +186,7 @@ final class Health implements CoversCodes, Detector
         $name = class_basename((string) (json_decode((string) $last->payload, true)['displayName'] ?? ''));
         $what = ['ReadDocument' => 'reading a document', 'ReadTravelEmail' => 'reading a booking email', 'ScanGmail' => 'a Gmail search', 'FindJobs' => 'the job finder',
             'SyncGmailLabels' => 'the Gmail labels', 'GatherFromGmail' => 'gathering a job’s emails', 'GatherForJob' => 'gathering a job’s records', 'HandleTelegramUpdate' => 'a Telegram message',
-            'RunCycleStep' => 'a step of the nightly check'][$name] ?? ($name ?: 'a task');
+            'RunCycleStep' => 'a step of the nightly check', 'CheckGmail' => 'checking Gmail'][$name] ?? ($name ?: 'a task');
 
         return $this->draft('health:failed_jobs:'.$last->id, 'health.failed_jobs', $failed.' background '.($failed === 1 ? 'task' : 'tasks').' failed in the last week',
             'The newest: '.$what.($last->failed_at ? ', '.self::london((string) $last->failed_at)->format('j M Y, H:i') : '').'. '
@@ -191,6 +194,21 @@ final class Health implements CoversCodes, Detector
             .'Run one again (php artisan queue:retry and its ID) only if it’s still wanted: an old one can read a document or answer a Telegram message a second time. '
             .'Clear the rest with php artisan queue:forget and its ID, or queue:flush for all of them. '
             .'Once you’ve looked, mark this not relevant: it comes back if something else fails.', null, null);
+    }
+
+    /**
+     * Expend not seeing your Gmail as it should (Gmail\GmailHealth): one finding, worded by what's wrong, most serious
+     * first. Kept under one key for as long as it lasts, so it can be snoozed, not marked not relevant.
+     */
+    private function gmail(): ?FindingDraft
+    {
+        $state = GmailHealth::state();
+        if ($state === null) {
+            return null;
+        }
+        $words = GmailHealth::words($state);
+
+        return $this->draft('health:gmail', 'health.gmail', $words['title'], $words['detail'], '/settings/integrations#gmail', 'set:gmail_last_result');
     }
 
     /**

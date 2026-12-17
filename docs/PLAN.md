@@ -511,6 +511,18 @@ the columns once, check a preview, save the profile.
     which would silently break sync.
   - Run targeted searches only and never sync the whole mailbox. Store only matching messages, and list
     every fetched message in a "what the app read" log.
+  - **As built (17 Dec 2026, stage M; docs/mail-and-calendar.md, "Continuous mail").** Gmail is checked every hour
+    (at :11) and on **Check now**, from Gmail's change log, with a 14-day look-back when it has to start afresh. Each
+    new email is judged by its sender, subject, labels and attachment names only; work mail (an invoice's, PO
+    request's, enquiry's or job's conversation, an invitation, a client, remittance or PO words, a document attached)
+    is kept and read with AI on its own, at most 10 an hour within the monthly cap, and the rest is counted, never
+    stored. The read log ("What Expend read" in Settings › Integrations) lists every email kept, by Gmail or the
+    forwarding mailbox, with why. A job's PO is searched for in passes (its number, the client's PO emails, then
+    broadly) until one is found or you press No PO needed; a linked email's conversation is looked through for the
+    rest. Expend's own label **Expend/Needs you** goes on the emails behind an open to-do item and comes off once it's
+    dealt with (switch it off in Settings, or delete it in Gmail to stop it). A reply to an unpaid invoice or a
+    remittance is a to-do item, never a payment. The **PO request** is Expend's own Gmail draft, a reply in the
+    enquiry's conversation or a new email, which you send yourself; Expend sees when it's sent or deleted.
 - **Forwarding mailbox (privacy-first alternative).** A Gmail filter using the same searches auto-forwards
   matching emails to a dedicated `receipts@` mailbox on Hostinger, which the app polls over IMAP every
   5–15 minutes. History is loaded once from a Google Takeout export of that filter's label. The server
@@ -1305,7 +1317,8 @@ worked-out client. None changes a tax figure.
 `invoice.line_flagged`, `invoice.filled`, `invoice.legacy_draft`, `invoice.lines_edited`, `invoice.client_changed`,
 `invoice.converted`, `invoice.deleted`, `invoice.rollback_prepared`, `invoice.issued`, `invoice.voided`,
 `invoice.closed`, `invoice.reopened`, `invoice.replaced`; `invoice.gmail_drafted`, `invoice.reminder_drafted`,
-`invoice.gmail_failed`, `invoice.gmail_draft_deleted`, `invoice.gmail_draft_removed`, `invoice.sent`,
+`invoice.gmail_failed`, `invoice.gmail_draft_deleted`, `invoice.gmail_draft_removed`, `invoice.gmail_draft_gone` (a
+draft Expend meant to take out was already gone from your drafts), `invoice.sent`,
 `invoice.reminder_sent`, `invoice.marked_sent` (with `sent_on`).
 
 **Routes** (`routes/web.php`; each Gmail call and each search has its own named limit):
@@ -1379,6 +1392,11 @@ yesterday"'s plain message when Telegram refuses its buttons (`Telegram::sendPla
 answer that nothing it looked at has is written as its path (`/jobs/99`) wherever it is, in quotes or brackets too,
 never a button, and flagged under the answer as before. The assistant is told that its links to Expend become buttons:
 each at the end of its own line after a colon, never in brackets or quotes, with no "here".
+Stage M (17 Dec 2026) adds one message, sent the same way: **"PO found"**, "PO 4471 found for Arena load-in" with
+[Open the job], and for a done job not yet invoiced [Check the invoice] or [Draft the invoice], once per job and email
+or PO number, outside quiet hours. When Telegram refuses its buttons, its words go alone. "Expend can't see your Gmail"
+carries [Reconnect Gmail] to Settings › Integrations' `#gmail`. A Gmail link on a button opens Gmail's first signed-in
+account (`mail/u/0`), so the chat never shows an address; Expend's own pages open the connected account.
 
 **Not built** (owner decisions or later): credit notes and automatic credits; disbursements; VAT on invoices; a VAT
 watch on supplies made; the claim pack; Expend learning an arrangement by itself; converting costs into another
@@ -1408,7 +1426,7 @@ client" on the quick add screen (§6.12).
    the old `gmail.readonly`. Mitigations:
    - Encrypt the token and never log it.
    - Request no Gmail scope beyond `gmail.modify` (no `gmail.send`, no full mail.google.com access); in the app,
-     only label calls write, and nothing is sent to a client without your press.
+     only calls for its own labels and its own drafts write, and nothing is sent to a client without your press.
    - If label writing is ever switched off, go back to `gmail.readonly` and reconnect.
    - Use a dedicated Google Cloud project.
    - Offer a one-click disconnect that revokes the token at Google.
@@ -1551,7 +1569,15 @@ client" on the quick add screen (§6.12).
 5. **Tax:** quarters, tax-year summary, estimate and set-aside, exports.
 
 **Settings** holds connections (bank profiles, receipts mailbox, calendar feed), categories, rules,
-security and backups. On a phone a floating **+** button opens **Add expense** (§6.12): photo, amount, what it was,
+security and backups. Since 17 Dec 2026 its Gmail card (Settings › Integrations › `#gmail`) shows the last hourly check
+("Last check 10:11: 12 new, 3 kept, 9 skipped.", with its day when it wasn't today, and in red "didn’t finish: … It
+tries again next hour." when it stopped) with **Check now** ("Checking now…" from the press until it's done), how many
+kept emails wait to be read, "What Expend read" (each kept email and why), the ✓ Invoiced and **Expend/Needs you**
+switches (the second saves as you tick it, and says so if you deleted the label in Gmail), and, for a read-only
+connection ("Gmail can only be read since …" when an invoice waits in drafts Expend can't check) or while Gmail turns
+Expend away ("Expend can’t see your Gmail since …"), why to press Connect Gmail again, with the button. A check that
+Gmail asked to slow down, a daily quota included, says so ("Gmail asked Expend to slow down") and carries on with the
+follow-up; it's never "can't see". On a phone a floating **+** button opens **Add expense** (§6.12): photo, amount, what it was,
 how you paid.
 
 ### 9.2 Key flows

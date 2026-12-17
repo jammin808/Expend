@@ -5,11 +5,14 @@ namespace App\Domain\Invoices;
 use App\Domain\Audit\AuditLog;
 use App\Domain\Charges\CostClass;
 use App\Domain\Charges\CostWords;
+use App\Domain\Clients\ClientDomains;
 use App\Domain\Clients\ClientIds;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailDrafts;
+use App\Domain\Google\GoogleError;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Jobs\JobCreator;
+use App\Domain\Jobs\Opportunities;
 use App\Jobs\CheckInvoiceEmails;
 use App\Jobs\PrepareInvoiceEmail;
 use App\Models\Client;
@@ -19,6 +22,7 @@ use App\Models\Setting;
 use App\Models\WorkJob;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Queue\SyncQueue;
 use Illuminate\Support\Facades\Cache;
@@ -55,7 +59,7 @@ use Throwable;
  * One route at a time: while a draft of the invoice (or of its reminder) is open, InvoiceMailer refuses to send that
  * kind. Rows in invoice_emails record each draft and send; every change you'd care about is audited (invoice.
  * gmail_drafted and reminder_drafted, sent and reminder_sent, marked_sent, gmail_draft_deleted, gmail_draft_removed,
- * gmail_failed). Allowed in any year: none of it touches the ledger.
+ * gmail_draft_gone, gmail_failed). Allowed in any year: none of it touches the ledger.
  */
 final class InvoiceEmails
 {
@@ -73,6 +77,12 @@ final class InvoiceEmails
 
     /** The retry's first try, after the issuing request's (seconds). */
     private const RETRY_AFTER = 60;
+
+    /** Said when a sent invoice still has a draft in the Google account connected before. */
+    public const AWAY_NOTE = 'Its Gmail draft is still in the Google account you connected before: delete it there so it isn’t sent twice (Expend takes it out if you connect that account again).';
+
+    /** Said when a reminder's draft is gone from Gmail and Gmail didn't answer when Expend looked for its send. */
+    public const GONE_UNCHECKED = 'Its reminder isn’t in your Gmail drafts any more. Expend couldn’t check whether it was sent: it looks again within the hour.';
 
     /** UK time: the day an invoice went ("I sent it myself") is the day it was in the UK. */
     public const TZ = 'Europe/London';
@@ -102,10 +112,20 @@ final class InvoiceEmails
         return InvoiceEmail::query()->open()->where('invoice_id', $invoice->id)->where('kind', $kind)->latest('id')->first();
     }
 
-    /** The newest row of this kind (any route and status). */
+    /**
+     * The row that says where this kind stands: the draft open in Gmail now, else the newest row (any route and
+     * status). An open draft is always the newest, except one opened again when you connect its Google account again
+     * while a newer one waits in the other account's drafts (Listeners\ResetGmailCursors).
+     */
     public static function latest(Invoice $invoice, string $kind = 'invoice'): ?InvoiceEmail
     {
-        return InvoiceEmail::query()->where('invoice_id', $invoice->id)->where('kind', $kind)->latest('id')->first();
+        return self::open($invoice, $kind) ?? InvoiceEmail::query()->where('invoice_id', $invoice->id)->where('kind', $kind)->latest('id')->first();
+    }
+
+    /** Orders rows so the one latest() picks comes last: by id, an open draft after the rest. */
+    public static function lastSpeaks(Builder $query): Builder
+    {
+        return $query->orderByRaw("CASE WHEN status = 'drafted' THEN 1 ELSE 0 END")->orderBy('id');
     }
 
     /**
@@ -132,9 +152,15 @@ final class InvoiceEmails
      */
     public function addresses(Invoice $invoice): array
     {
+        return array_slice($this->everyAddress($invoice), 0, self::ADDRESS_CHIPS);
+    }
+
+    /** @return list<string> addresses() without the limit */
+    private function everyAddress(Invoice $invoice): array
+    {
         return collect($this->knownAddresses($invoice))->merge($this->draftedAddresses($invoice))
             ->map(fn ($a) => InvoiceService::emailAddress($a))->filter()->unique(fn (string $a) => strtolower($a))
-            ->take(self::ADDRESS_CHIPS)->values()->all();
+            ->values()->all();
     }
 
     /**
@@ -599,13 +625,15 @@ final class InvoiceEmails
             $draft = self::open($fresh, 'invoice');
             $draft?->forceFill(['status' => 'replaced', 'error' => 'Sent another way'])->save();
             $pending = self::retirePending($fresh);
+            // A draft of it in the Google account you connected before: Expend can't take it out from this one.
+            $away = InvoiceEmail::query()->where('invoice_id', $fresh->id)->where('kind', 'invoice')->where('status', 'elsewhere')->exists();
             InvoiceEmail::query()->create(['invoice_id' => $fresh->id, 'kind' => 'invoice', 'route' => 'by_hand', 'status' => 'sent', 'to_address' => $to, 'sent_at' => $fresh->sent_at]);
             AuditLog::record('invoice.marked_sent', $fresh, null, array_filter(['number' => $fresh->number, 'to' => $to,
                 'sent_on' => CarbonImmutable::instance($fresh->sent_at)->setTimezone(self::TZ)->format('Y-m-d')], fn ($v) => $v !== null), 'You sent it yourself');
 
-            return [$fresh, $draft, true, $pending];
+            return [$fresh, $draft, true, $pending, $away];
         });
-        [$fresh, $draft, $marked, $pending] = $done + [3 => null];
+        [$fresh, $draft, $marked, $pending, $away] = $done + [3 => null, 4 => false];
         // A try Gmail may have answered without Expend hearing (waiting, or failed): its draft isn't left to be sent too.
         $stray = $marked ? ($pending ?? self::stray($fresh)) : null;
         if ($stray !== null) {
@@ -626,6 +654,9 @@ final class InvoiceEmails
             }
         }
 
+        if ($away) {
+            $note .= ' '.self::AWAY_NOTE;
+        }
         $day = CarbonImmutable::instance($fresh->sent_at)->setTimezone(self::TZ);
 
         return "Invoice {$fresh->number} is marked as sent".($day->format('Y-m-d') === self::today() ? '' : ' on '.$day->format('j M Y')).'.'.$note;
@@ -696,6 +727,9 @@ final class InvoiceEmails
     public function checkAll(?int $invoiceId = null): array
     {
         $out = ['checked' => 0, 'sent' => 0, 'deleted' => 0, 'removed' => 0, 'later' => 0, 'blind' => false];
+        if ($invoiceId === null && ! $this->tidyBack($out)) {
+            return ['blind' => true] + $out;
+        }
         $rows = InvoiceEmail::query()->open()->when($invoiceId, fn ($q) => $q->where('invoice_id', $invoiceId))->orderBy('id')->get();
         if ($rows->isEmpty()) {
             // Nothing open to check: on the hourly check, one small read says whether Gmail answers again, so "can't
@@ -706,7 +740,7 @@ final class InvoiceEmails
                     Setting::put(self::BLIND_SETTING, null);
                 } catch (Throwable $e) {
                     if (self::isBlind($e)) {
-                        self::blind(self::why($e));
+                        self::markBlind(self::why($e));
 
                         return ['blind' => true] + $out;
                     }
@@ -719,7 +753,7 @@ final class InvoiceEmails
             return $out;
         }
         if (! self::canUse()) {
-            self::blind('Gmail isn’t connected, or Expend can’t write drafts there');
+            self::markBlind(self::CANT_WRITE_DRAFTS);
 
             return ['blind' => true] + $out;
         }
@@ -733,7 +767,7 @@ final class InvoiceEmails
                     continue;
                 }
                 if (self::isBlind($e)) {
-                    self::blind(self::why($e));
+                    self::markBlind(self::why($e));
 
                     return ['blind' => true] + $out;
                 }
@@ -752,6 +786,74 @@ final class InvoiceEmails
         }
 
         return $out;
+    }
+
+    /**
+     * Where the drafts to take out of an account connected again wait, by that account (lower case) => [ids], until a
+     * check of that account can do it.
+     */
+    public const BACK_SETTING = 'gmail_drafts_back';
+
+    /** Whether a reminder for the invoice went (from Gmail or by email) after this reminder row was made. */
+    public static function remindedSince(Invoice $invoice, InvoiceEmail $row): bool
+    {
+        return $invoice->reminded_at !== null && $row->created_at !== null && $invoice->reminded_at->gt($row->created_at);
+    }
+
+    /**
+     * Expend's own drafts left in a Google account while another was connected, which that account, connected again,
+     * no longer wants (Listeners\ResetGmailCursors lists them under it): the invoice was sent another way or voided, the
+     * invoice paid, a newer reminder went, or a newer draft took its place. Only while that account is connected (a check
+     * of another account can't see them), each is taken out while it's still as Expend made it (audited); one you edited
+     * is left, with a note. Returns false when Gmail turned Expend away (they wait for the next check).
+     */
+    private function tidyBack(array &$out): bool
+    {
+        $account = GmailClient::account();
+        $backs = (array) Setting::get(self::BACK_SETTING);
+        $ids = $account === null ? [] : array_values(array_unique(array_map('intval', (array) ($backs[$account] ?? []))));
+        if ($ids === [] || ! self::canUse()) {
+            return true;
+        }
+        $keep = function (array $left) use ($backs, $account) {
+            $backs[$account] = array_values($left);
+            Setting::put(self::BACK_SETTING, array_filter($backs));
+        };
+        $left = [];
+        $rows = InvoiceEmail::query()->whereIn('id', $ids)->where('status', 'elsewhere')->with('invoice')->orderBy('id')->get();
+        foreach ($rows as $i => $row) {
+            $invoice = $row->invoice;
+            [$why, $status] = match (true) {
+                $invoice === null || $invoice->status === 'void' => ['it was voided', 'removed'],
+                $row->kind === 'invoice' && $invoice->sent_at !== null => ['it was sent another way', 'replaced'],
+                $invoice->status !== 'issued' => ['the invoice is paid', 'removed'],
+                $row->kind === 'reminder' && self::remindedSince($invoice, $row) => ['a newer reminder was sent since', 'replaced'],
+                default => ['a newer draft took its place', 'replaced'],
+            };
+            try {
+                $gone = false;
+                if ($this->takeOut($row, $why, 'system', $status, $gone) === '') {
+                    // You edited it: left in your drafts with a note, and no longer Expend's to take out.
+                    $row->forceFill(['status' => 'replaced'])->save();
+                } elseif (! $gone) {
+                    $out['removed']++;
+                }
+            } catch (Throwable $e) {
+                if (self::isBlind($e)) {
+                    $keep([...$left, ...$rows->slice($i)->pluck('id')->map(fn ($id) => (int) $id)->all()]);
+                    self::markBlind(self::why($e));
+
+                    return false;
+                }
+                if (! self::transient($e)) {
+                    report($e);
+                }
+                $left[] = (int) $row->id;
+            }
+        }
+        $keep($left);
+
+        return true;
     }
 
     /**
@@ -803,11 +905,13 @@ final class InvoiceEmails
 
     /**
      * Take Expend's own draft out of Gmail, when you haven't edited it: the row is marked removed (or replaced, when
-     * you sent it another way or a later reminder takes its place). An edited draft is left, with a note on the row.
+     * you sent it another way or a later reminder takes its place). An edited draft is left, with a note on the row. A
+     * draft no longer in Gmail (sent or deleted there) closes the row the same way, but nothing is taken out: it's
+     * audited as invoice.gmail_draft_gone, not removed, and $gone says so.
      *
      * @return string what happened, for a message ('' when an edited draft was left)
      */
-    public function takeOut(InvoiceEmail $row, string $why, string $actor = 'system', string $status = 'removed'): string
+    public function takeOut(InvoiceEmail $row, string $why, string $actor = 'system', string $status = 'removed', ?bool &$gone = null): string
     {
         $what = $row->kind === 'reminder' ? 'The reminder for ' : 'The Gmail draft of ';
         $number = (string) Invoice::query()->whereKey($row->invoice_id)->value('number');
@@ -821,31 +925,42 @@ final class InvoiceEmails
 
             return '';
         }
-        if ($draft !== null) {
+        $gone = $draft === null;
+        $invoice = $gone && $row->status !== 'replaced' ? Invoice::query()->find($row->invoice_id) : null;
+        if ($invoice !== null && ($row->kind === 'reminder' || $invoice->sent_at === null) && ($sent = $this->sentMessage($row, $invoice)) !== null) {
+            // Sent from Gmail before Expend looked: recorded as the check would, never closed as gone (an invoice already
+            // marked as sent keeps the day you gave).
+            $this->recordSent($row, $sent, 'system', 'Sent from your Gmail');
+
+            return $what.$number.' was already sent from your Gmail.';
+        }
+        if (! $gone) {
             $gmail->delete((string) $row->gmail_draft_id);
         }
-        DB::transaction(function () use ($row, $why, $actor, $status) {
+        $said = $gone ? 'Not in your drafts any more ('.$why.')' : ucfirst($why);
+        DB::transaction(function () use ($row, $said, $actor, $status, $gone) {
             AuditLog::lockHead();
             $invoice = Invoice::query()->lockForUpdate()->find($row->invoice_id);
             $fresh = InvoiceEmail::query()->lockForUpdate()->find($row->id);
-            if ($fresh === null || ! in_array($fresh->status, ['drafted', 'replaced'], true)) {
+            if ($fresh === null || ! in_array($fresh->status, ['drafted', 'replaced', 'elsewhere'], true)) {
                 return;
             }
-            $fresh->forceFill(['status' => $fresh->status === 'replaced' ? 'replaced' : $status, 'error' => Str::limit(ucfirst($why), 240), 'checked_at' => now()])->save();
+            $fresh->forceFill(['status' => $fresh->status === 'replaced' ? 'replaced' : $status, 'error' => Str::limit($said, 240), 'checked_at' => now()])->save();
             if ($invoice) {
-                AuditLog::record('invoice.gmail_draft_removed', $invoice, null, ['number' => $invoice->number, 'kind' => $fresh->kind, 'draft' => $fresh->gmail_draft_id],
-                    Str::limit(ucfirst($why), 200), $actor);
+                AuditLog::record($gone ? 'invoice.gmail_draft_gone' : 'invoice.gmail_draft_removed', $invoice, null,
+                    ['number' => $invoice->number, 'kind' => $fresh->kind, 'draft' => $fresh->gmail_draft_id], Str::limit($said, 200), $actor);
             }
         });
         $row->refresh();
 
-        return $what.$number.' was taken out of your drafts: '.$why.'.';
+        return $gone ? $what.$number.' wasn’t in your drafts any more.' : $what.$number.' was taken out of your drafts: '.$why.'.';
     }
 
     /** Whether a Gmail failure may pass if tried again: no answer, too many requests, or Google's own error. */
     public static function transient(Throwable $e): bool
     {
         return $e instanceof ConnectionException
+            || ($e instanceof GoogleError && $e->rateLimited)
             || ($e instanceof RuntimeException && in_array($e->getCode(), [408, 429], true))
             || ($e instanceof RuntimeException && $e->getCode() >= 500 && $e->getCode() < 600);
     }
@@ -853,7 +968,8 @@ final class InvoiceEmails
     /** Whether a failure means Expend can't read Gmail at all (not connected, access ended or refused). */
     public static function isBlind(Throwable $e): bool
     {
-        return $e instanceof RuntimeException && ! $e instanceof InvalidArgumentException && in_array($e->getCode(), [0, 401, 403], true);
+        return $e instanceof RuntimeException && ! $e instanceof InvalidArgumentException && ! ($e instanceof GoogleError && $e->rateLimited)
+            && in_array($e->getCode(), [0, 401, 403], true);
     }
 
     /** What the to-do and Telegram say a draft is called: "Invoice INV-0042", "The reminder for INV-0042". */
@@ -997,9 +1113,21 @@ final class InvoiceEmails
         $plan ??= $this->plan($invoice, $row);
         $gmail = $this->gmail();
         $pdf = $invoice->number.'.pdf';
-        $since = ($row->created_at?->timestamp ?? now()->timestamp) - 60;
-        // A reminder carries the invoice's PDF too: only its own X-Expend-Ref says it's this reminder.
-        $sent = $gmail->findSent($plan['thread'], $pdf, $row->kind === 'reminder' ? $plan['ref'] : null, $since, $plan['messages'], $plan['thread'] === null);
+        // From this try, or the first draft of it still open, or closed only because another Google account was
+        // connected (elsewhere): one sent from that account while Expend couldn't see it is found and recorded, never
+        // drafted again. A draft Expend saw deleted, took out or replaced never widens it. A send already recorded on
+        // another email of the invoice is never this one's: a second reminder in the same stage carries the same
+        // X-Expend-Ref as the first.
+        $own = ($row->created_at?->timestamp ?? now()->timestamp) - 60;
+        $first = InvoiceEmail::query()->where('invoice_id', $invoice->id)->where('kind', $row->kind)->where('route', 'gmail')
+            ->whereIn('status', ['elsewhere', 'drafted'])->whereNotNull('drafted_at')->min('drafted_at');
+        $since = min($own, $first !== null ? CarbonImmutable::parse($first)->timestamp - 60 : $own);
+        // A reminder carries the invoice's PDF too: only its own X-Expend-Ref says it's this reminder. An invoice's send
+        // found only by looking back, with nothing but the PDF to say it's the invoice, counts only when it went to the
+        // client (toClient): the PDF emailed to your accountant is passed over, and the next send looked at.
+        $toClient = $this->toClient($invoice);
+        $accept = $row->kind === 'invoice' ? fn (array $m) => $m['at'] >= $own || $toClient($m) : null;
+        $sent = $gmail->findSent($plan['thread'], $pdf, $row->kind === 'reminder' ? $plan['ref'] : null, $since, $plan['messages'], $plan['thread'] === null, self::recorded($row), $accept);
         if ($sent !== null) {
             return ['sent' => $sent];
         }
@@ -1014,6 +1142,39 @@ final class InvoiceEmails
             'to' => $edited ? (self::addressIn($now['message']['headers']['to'] ?? null) ?? $plan['to']) : $plan['to'],
             'subject' => $edited ? (string) ($now['message']['headers']['subject'] ?? $plan['subject']) : $plan['subject'],
             'adopted' => true, 'edited' => $edited, 'new_email' => $plan['thread'] === null];
+    }
+
+    /**
+     * Whether a sent message (format full) went To, Cc or Bcc (your own copy keeps it) the client: one of the invoice's
+     * addresses (every one, not only
+     * the chips), an address at one of their domains or one known for the client (ClientDomains; never free mail or
+     * yours), or, when Expend knows no address or domain for them at all, anyone who isn't you. Worked out once, on the
+     * first message asked about.
+     *
+     * @return callable(array): bool
+     */
+    private function toClient(Invoice $invoice): callable
+    {
+        $known = null;
+
+        return function (array $message) use ($invoice, &$known): bool {
+            if ($known === null) {
+                $own = Opportunities::ownAddresses();
+                $addresses = array_map('strtolower', $this->everyAddress($invoice));
+                $client = ClientDomains::forClient(IncomeClient::ofInvoice($invoice));
+                $domains = collect($addresses)->map(fn (string $a) => ClientDomains::domainOf($a))->filter()
+                    ->reject(fn (string $d) => ClientDomains::freeMail($d) || collect(array_keys($own))->contains(fn ($a) => ClientDomains::domainOf($a) === $d))
+                    ->merge($client['domains'])->unique()->values()->all();
+                $known = ['addresses' => array_values(array_unique([...$addresses, ...$client['addresses']])), 'domains' => $domains, 'own' => $own];
+            }
+            preg_match_all('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', ($message['headers']['to'] ?? '').' '.($message['headers']['cc'] ?? '').' '.($message['headers']['bcc'] ?? ''), $m);
+            $to = array_values(array_unique(array_map('strtolower', $m[0])));
+            if ($known['addresses'] === [] && $known['domains'] === []) {
+                return collect($to)->contains(fn (string $a) => ! isset($known['own'][$a]));
+            }
+
+            return collect($to)->contains(fn (string $a) => in_array($a, $known['addresses'], true) || in_array(ClientDomains::domainOf($a), $known['domains'], true));
+        };
     }
 
     /**
@@ -1312,8 +1473,31 @@ final class InvoiceEmails
 
         // In its conversation, carrying the PDF; else anywhere in your sent mail (Gmail files a reply whose subject you
         // changed in a new conversation): there, a reminder only with its own X-Expend-Ref (the invoice carries the PDF too).
-        return $gmail->findSent($row->gmail_thread_id, $pdf, null, $after, null, false)
-            ?? $gmail->findSent(null, $pdf, $row->kind === 'reminder' ? self::ref($invoice, 'reminder', $row->stage) : null, $after);
+        // In the conversation a reminder is one with its own X-Expend-Ref, one with the reminder's own subject (Gmail drops
+        // the X-Expend-Ref when you edit the draft, so the reminder you sent on to someone new still counts) or one sent
+        // to the client (toClient): the invoice you forwarded there to your accountant ("Fwd: …") isn't the reminder.
+        $skip = self::recorded($row);
+        $ref = $row->kind === 'reminder' ? self::ref($invoice, 'reminder', $row->stage) : null;
+        $toClient = $this->toClient($invoice);
+        $subject = Str::lower(trim((string) $row->subject));
+        $accept = $ref !== null ? fn (array $m) => ($m['headers'][strtolower(GmailDrafts::REF_HEADER)] ?? null) === $ref
+            || ($subject !== '' && Str::lower(Str::limit(trim((string) ($m['headers']['subject'] ?? '')), 245)) === $subject)
+            || $toClient($m) : null;
+
+        return $gmail->findSent($row->gmail_thread_id, $pdf, null, $after, null, false, $skip, $accept)
+            ?? $gmail->findSent(null, $pdf, $ref, $after, null, true, $skip);
+    }
+
+    /**
+     * The sends already recorded on the invoice's other emails (Gmail ids and Message-IDs): never taken for this row's.
+     *
+     * @return list<string>
+     */
+    private static function recorded(InvoiceEmail $row): array
+    {
+        return InvoiceEmail::query()->where('invoice_id', $row->invoice_id)->whereKeyNot($row->id)->where('status', 'sent')
+            ->get(['gmail_message_id', 'rfc_message_id'])
+            ->flatMap(fn (InvoiceEmail $r) => [(string) $r->gmail_message_id, (string) $r->rfc_message_id])->filter()->unique()->values()->all();
     }
 
     /**
@@ -1341,7 +1525,9 @@ final class InvoiceEmails
             if ($fresh->kind === 'invoice') {
                 $invoice->forceFill(['sent_at' => $at, 'sent_to' => $to] + ($invoice->message_id === null && $rfc !== null ? ['message_id' => $rfc] : []))->save();
             } else {
-                $invoice->forceFill(['reminded_at' => $at, 'reminder_count' => (int) $invoice->reminder_count + 1])->save();
+                // A reminder found late (sent from Gmail before a later one) never moves the last reminder back.
+                $last = $invoice->reminded_at !== null && $invoice->reminded_at->gt($at) ? $invoice->reminded_at : $at;
+                $invoice->forceFill(['reminded_at' => $last, 'reminder_count' => (int) $invoice->reminder_count + 1])->save();
             }
             AuditLog::record($fresh->kind === 'invoice' ? 'invoice.sent' : 'invoice.reminder_sent', $invoice, null,
                 array_filter(['to' => $to, 'number' => $invoice->number, 'message_id' => $rfc, 'route' => 'gmail'], fn ($v) => $v !== null), $reason, $actor);
@@ -1427,13 +1613,42 @@ final class InvoiceEmails
         return $thread;
     }
 
-    private static function blind(string $why): void
+    /**
+     * "Expend can't see your Gmail" from now (or since it began): why, and whether you were told (kept). The invoice
+     * checks, Google ending the connection (Google\GoogleAuth) and the hourly Gmail check set it.
+     */
+    public static function markBlind(string $why): void
     {
         $was = self::cantSee();
         Setting::put(self::BLIND_SETTING, ['since' => $was['since'] ?? now()->toIso8601String(), 'why' => Str::limit($why, 200), 'told' => (bool) ($was['told'] ?? false)]);
     }
 
-    private static function why(Throwable $e): string
+    /**
+     * Why "can't see Gmail" is set when an invoice waits in drafts Expend can't check (checkAll): Gmail Health words a
+     * connection that reads Gmail fine but can't see its drafts apart from one that can't see Gmail at all.
+     */
+    public const CANT_WRITE_DRAFTS = 'Gmail isn’t connected, or Expend can’t write drafts there';
+
+    /**
+     * Whether an invoice (or reminder) is waiting in Gmail drafts that Expend can't check: Gmail isn't connected, or the
+     * connection may only read (checkAll() then keeps "can't see Gmail" for it). Reading Gmail working says nothing about
+     * those drafts, so the hourly check doesn't clear "can't see Gmail" while this is so.
+     */
+    public static function draftsUnchecked(): bool
+    {
+        return ! self::canUse() && InvoiceEmail::query()->open()->exists();
+    }
+
+    /** Gmail answered again: "can't see" ends, and a new episode tells you again. */
+    public static function clearBlind(): void
+    {
+        if (Setting::get(self::BLIND_SETTING) !== null) {
+            Setting::put(self::BLIND_SETTING, null);
+        }
+    }
+
+    /** A failure in words for "can't see Gmail" ("Gmail didn't answer", "Gmail said: …"). */
+    public static function why(Throwable $e): string
     {
         return $e instanceof ConnectionException ? 'Gmail didn’t answer' : (Str::limit(trim((string) preg_replace('/\s+/', ' ', $e->getMessage())), 200) ?: class_basename($e));
     }
