@@ -201,7 +201,7 @@ class CycleAiBudgetTest extends TestCase
 
     public function test_while_the_cycle_is_off_or_on_trial_a_read_may_use_what_the_month_has_left_as_before(): void
     {
-        $this->app->instance(AiClient::class, $this->meteredAi([FakeAiClient::json([]), FakeAiClient::json([])]));
+        $this->app->instance(AiClient::class, $this->meteredAi([FakeAiClient::text('{}'), FakeAiClient::text('{}')]));
         Setting::put('anthropic_api_key', 'test-key');
         $this->spend('reading', 4.0); // reading's whole share: only the cycle (on) reads again what's held back
         foreach (['off', 'shadow'] as $i => $mode) {

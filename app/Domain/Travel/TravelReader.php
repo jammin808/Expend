@@ -3,6 +3,7 @@
 namespace App\Domain\Travel;
 
 use App\Domain\Ai\AiClient;
+use App\Domain\Ai\AnswerForm;
 use App\Domain\Audit\AuditLog;
 use App\Domain\Documents\Grounding;
 use App\Domain\Gmail\GmailScanner;
@@ -168,9 +169,9 @@ final class TravelReader
             'system' => self::system(),
             'messages' => [['role' => 'user', 'content' => "The email was sent by {$document->email_from} on ".($document->received_at?->format('Y-m-d') ?? 'an unknown date')
                 .".\nList every hotel stay or journey it confirms, changes, cancels or gives a receipt for. If it's marketing or anything else, return an empty list.\n\n<email>\n{$text}\n</email>"]],
-            'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => self::schema()]],
+            'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => AnswerForm::wire(self::schema())]],
         ]);
-        $data = json_decode($result->text(), true);
+        $data = AnswerForm::restore(self::schema(), json_decode($result->text(), true));
 
         $items = [];
         foreach ((array) ($data['items'] ?? []) as $row) {
@@ -263,7 +264,7 @@ final class TravelReader
 You read booking confirmations, tickets and receipts for a UK self-employed freelancer, to list their hotel stays and journeys. Accuracy matters more than completeness.
 
 Rules:
-- Only what the email states. Never infer or fill gaps; use null when it isn't stated.
+- Only what the email states. Never infer or fill gaps. A text field that isn't stated takes an empty string ""; a number that isn't stated is null.
 - Each quote is copied exactly, character for character, from the email: the shortest passage containing the value.
 - Dates as YYYY-MM-DD. For a hotel, starts_on is check-in and ends_on is check-out. For a journey, starts_on is the travel date.
 - amount_minor is the total in minor units (pence or cents) in the email's currency, with currency as a 3-letter code.

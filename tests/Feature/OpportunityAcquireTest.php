@@ -437,7 +437,8 @@ class OpportunityAcquireTest extends TestCase
         $doc = $this->mailbox(self::OFFER)->fresh();
 
         $this->assertCount(1, $this->ai->requests, 'One reading of the email: no second call for the opportunity');
-        $schema = $this->ai->requests[0]['outputConfig']['format']['schema'];
+        $schema = DocumentReader::schema();
+        $this->assertStringContainsString(json_encode($schema, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), $this->ai->requests[0]['system'], 'The form is in the instructions');
         $this->assertSame(DocumentReader::OPPORTUNITY_STATUSES, $schema['properties']['opportunity']['anyOf'][1]['properties']['status_hint']['properties']['value']['enum']);
         $this->assertSame('opportunity', $doc->kind);
         $this->assertSame('Job enquiry, hold or offer', Document::KINDS['opportunity']);

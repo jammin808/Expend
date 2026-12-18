@@ -56,13 +56,19 @@ final class DocumentReader
                 ...$content,
                 ['type' => 'text', 'text' => $this->instructions($document, $jobs)],
             ]]],
-            'outputConfig' => ['effort' => AiConfig::effort(), 'format' => ['type' => 'json_schema', 'schema' => self::schema()]],
+            // No enforced answer format: the API turns one into a grammar, and this form is too big for that (first
+            // "too many parameters with union types", then "the compiled grammar is too large"). The form is in the
+            // instructions instead, and save() checks every value in the reply as it always has.
+            'outputConfig' => ['effort' => AiConfig::effort()],
         ]);
 
-        $data = json_decode($result->text(), true);
-        if (! is_array($data)) {
-            throw new RuntimeException('The AI reply could not be read.');
+        $data = self::answer($result->text());
+        if ($data === null) {
+            throw new RuntimeException($result->stopReason === 'max_tokens'
+                ? 'The AI reply was cut off before it finished. Press Read with AI to try again.'
+                : 'The AI reply could not be read. Press Read with AI to try again.');
         }
+        $data = AnswerForm::restore(self::schema(), $data);
 
         return $this->save($document, $data, $jobs, $result->model);
     }
@@ -530,7 +536,14 @@ Work being offered (the "opportunity" block):
 - dates: one entry per day, each with the words that give it; a range such as "12-14 March" gives each day in it, each with that same quote. kind is "rig" for a build, get-in or load-in day, "derig" for a de-rig, get-out or load-out day, "travel" for a travel day, otherwise "work". A date with no year is the next one on or after the date the document was sent.
 - rate: the fee or rate offered, as written, with unit "day", "hour" or "job" (a fee for the whole job). reply_by: the date they want an answer by, only if stated.
 - Use kind "opportunity" for a document whose main purpose is an enquiry, hold or offer for work that isn't booked yet; a booking confirmation is "job_invite". Work that isn't booked yet is not a new job: leave new_job null unless the document confirms the booking.
-TXT;
+TXT."\n\n".self::replyForm();
+    }
+
+    /** How to answer: the form, given in the instructions because it's too big for the API to enforce (see read()). */
+    public static function replyForm(): string
+    {
+        return "Your reply is one JSON object and nothing else: no code fence, no words before or after it. It follows this JSON Schema, with every property present and null where the schema allows null for something the document doesn't give:\n"
+            .json_encode(self::schema(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
     private function instructions(Document $document, array $jobs): string
@@ -555,6 +568,31 @@ TXT;
         $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
 
         return $d && $d->format('Y-m-d') === $value ? $value : null;
+    }
+
+    /**
+     * The JSON object in the reply: the whole reply, or the object inside a code fence or after a sentence. Null when
+     * there's no object to read.
+     */
+    public static function answer(string $reply): ?array
+    {
+        $reply = trim($reply);
+        $candidates = [$reply];
+        if (preg_match('/```(?:json)?\s*(\{.*\})\s*```/s', $reply, $m)) {
+            $candidates[] = $m[1];
+        }
+        $start = strpos($reply, '{');
+        $end = strrpos($reply, '}');
+        if ($start !== false && $end !== false && $end > $start) {
+            $candidates[] = substr($reply, $start, $end - $start + 1);
+        }
+        foreach ($candidates as $text) {
+            if (json_decode($text) instanceof \stdClass) { // an object, even an empty one; never a list
+                return json_decode($text, true);
+            }
+        }
+
+        return null;
     }
 
     public static function schema(): array
