@@ -4,10 +4,10 @@ use App\Console\Commands\IntelBackfill;
 use App\Domain\Ai\AiUsage;
 use App\Domain\Audit\AuditLog;
 use App\Domain\Banks\StarlingSync;
-use App\Domain\Calendar\CalendarSync;
-use App\Domain\Calendar\EmptyFeed;
+use App\Domain\Calendar\CalendarReader;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailScanner;
+use App\Domain\Google\CalendarApi;
 use App\Domain\Intel\AuditContext;
 use App\Domain\Intel\Cycle\CycleRunner;
 use App\Domain\Intel\Cycle\Steps\RelateCategorise;
@@ -27,7 +27,10 @@ use App\Domain\Verification\Verifier;
 use App\Jobs\CheckGmail;
 use App\Jobs\CheckInvoiceEmails;
 use App\Jobs\ScanGmail;
+use App\Jobs\SyncCalendar;
 use App\Jobs\SyncGmailLabels;
+use App\Jobs\WriteOwnCalendar;
+use App\Models\CalendarSource;
 use App\Models\CycleRun;
 use App\Models\CycleRunStep;
 use App\Models\JobCandidate;
@@ -37,6 +40,7 @@ use App\Support\UkTaxYear;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schedule;
@@ -54,26 +58,58 @@ Artisan::command('ledger:verify-audit', function () {
     return 1;
 })->purpose('Check the audit log has not been altered (a break goes first on the to-do list, and to Telegram at once)');
 
-Artisan::command('ledger:sync-calendar', function (CalendarSync $sync) {
-    if (! Setting::get('calendar_ics_url')) {
+Artisan::command('ledger:sync-calendar {--full : Read every ticked Google calendar in full again (weekly)}', function () {
+    // The scheduler never waits for Google or the feed: this only queues the read (SyncCalendar, one at a time).
+    $mode = CalendarReader::mode();
+    if ($mode === 'off') {
         $this->line('No calendar feed set.');
 
         return 0;
     }
-    try {
-        // Then the job finder looks at what's new (CalendarSync::sync queues it).
-        $count = $sync->sync();
-    } catch (EmptyFeed $e) {
-        // Kept, and not counted as a refresh: if it keeps happening, the to-do list says the calendar isn't updating.
-        $this->warn($e->getMessage());
+    if ($mode === 'ics' && ! $this->option('full') && ! CalendarReader::feedDue()) {
+        $this->line('The calendar feed was read under an hour ago.');
 
         return 0;
     }
-    Setting::put('calendar_synced_at', now()->format('Y-m-d H:i'));
-    $this->info("Synced {$count} calendar events.");
+    if ($this->option('full') && $mode === 'api') {
+        // The weekly full read brings in new occurrences of repeating entries (an incremental read only gives changes).
+        // Cleared here too, so a run already waiting in the queue does the full read.
+        $lock = Cache::lock(CalendarReader::LOCK, CalendarReader::LOCK_SECONDS);
+        if ($lock->get()) {
+            try {
+                $ids = CalendarSource::query()->api()->ticked()->whereNotNull('sync_token')->pluck('id')->all();
+                if ($ids !== []) {
+                    DB::table('calendar_sources')->whereIn('id', $ids)->update(['sync_token' => null]);
+                    AuditLog::record('calendar.sync_reset', 'Settings', null, ['calendars' => count($ids)], 'The weekly full read of your calendars', 'system');
+                }
+            } finally {
+                $lock->release();
+            }
+        }
+    }
+    SyncCalendar::dispatch($this->option('full') ? 'full' : 'schedule');
+    $this->info($mode === 'api' ? 'Calendar check queued.' : 'Calendar feed read queued.');
 
     return 0;
-})->purpose('Refresh calendar events from the private iCal feed, then look for jobs in them');
+})->purpose('Queue a read of your calendar: from Google every 15 minutes, or from the secret-address feed hourly');
+
+Artisan::command('ledger:own-calendar {--check : Compare every event in Google with what Expend wrote and rewrite any that drifted (daily)}', function () {
+    // Expend's own "Expend" calendar in Google: only queued (WriteOwnCalendar, on "reads"), never written here.
+    if (! Setting::get('own_calendar_on')) {
+        $this->line('Expend’s own calendar is switched off.');
+
+        return 0;
+    }
+    if (! CalendarApi::canOwn()) {
+        $this->line('Google hasn’t allowed Expend to keep its own calendar.');
+
+        return 0;
+    }
+    WriteOwnCalendar::dispatch($this->option('check') ? 'check' : 'schedule');
+    $this->info($this->option('check') ? 'Check of Expend’s calendar queued.' : 'Writing Expend’s calendar queued.');
+
+    return 0;
+})->purpose('Queue a write of Expend’s own calendar in Google (jobs, bills, due dates, tax dates; no amounts)');
 
 Artisan::command('ledger:find-jobs {year? : A tax year such as 2024-25; default the last 30 months and the next year} {--no-ai : Rules only}', function (JobFinder $finder, Verifier $verifier) {
     // One run of the job finder at a time (shared with the queued FindJobs and the nightly cycle's relate.jobs).
@@ -325,7 +361,13 @@ Artisan::command('ledger:cycle {action : tick, run, status, or mode to switch it
 // Skipped only when tonight's nightly run is a real one: switched on after a trial run started tonight, the old entries
 // still do tonight's work, and a step that changes records runs only while the flag is on (CycleRunner::doesNightlyWork()).
 $cycleOn = fn () => CycleRunner::doesNightlyWork();
-Schedule::command('ledger:sync-calendar')->hourly()->withoutOverlapping();
+// Every 15 minutes: only queues the read (the feed is read hourly, which the command keeps to). Weekly, every ticked
+// Google calendar is read in full again, between the Gmail rescan (05:23) and pruning failed work (05:43).
+Schedule::command('ledger:sync-calendar')->everyFifteenMinutes()->withoutOverlapping();
+Schedule::command('ledger:sync-calendar --full')->weeklyOn(0, '05:31')->timezone('Europe/London')->withoutOverlapping();
+// Expend's own calendar is written after each calendar read; once a day every event in it is checked against Expend's
+// records (one written by hand over it, or deleted, is put right), after pruning failed work (Sunday 05:43).
+Schedule::command('ledger:own-calendar --check')->dailyAt('05:51')->timezone('Europe/London')->withoutOverlapping();
 Schedule::command('ledger:verify-audit')->dailyAt('03:10')->timezone('Europe/London')->skip($cycleOn);
 Schedule::command('ledger:fetch-email')->everyFiveMinutes()->withoutOverlapping();
 // Starling statements, every morning (if connected). Imported by the system, not by you, so its history says so.

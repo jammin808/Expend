@@ -62,8 +62,10 @@ class IntegrationSettingsController extends Controller
             ],
             'gmail' => [
                 'configured' => GmailClient::configured(), 'connected' => GmailClient::connected(), 'account' => Setting::get('gmail_account'),
-                'client_id' => Setting::get('google_client_id'), 'redirect_uri' => GmailClient::redirectUri(), 'last_result' => Setting::get('gmail_last_result'),
-                'can_label' => GmailClient::canModify(), 'label' => GmailLabeller::LABEL,
+                'client_id' => Setting::get('google_client_id'), 'redirect_uri' => GmailClient::redirectUri(), 'button' => GoogleAuth::button(),
+                'last_result' => Setting::get('gmail_last_result'),
+                // Connected for the calendar only (Stage C): Google didn't allow Expend to read Gmail at all.
+                'can_read' => GmailClient::canRead(), 'can_label' => GmailClient::canModify(), 'label' => GmailLabeller::LABEL,
                 'label_on' => Setting::get('gmail_label_invoiced') !== false, 'label_status' => Setting::get('gmail_label_status'),
                 'labelled' => GmailLabel::query()->count(),
                 // Expend's own "Expend/Needs you" label (M8): your switch, how many emails carry it now, and how the last
@@ -74,14 +76,14 @@ class IntegrationSettingsController extends Controller
                     'count' => GmailFlag::query()->whereNotNull('labelled_at')->whereNull('unlabelled_at')->count(),
                 ],
                 // "Expend can't see your Gmail" while it's connected (M7, GmailHealth's blind): the card says since when and
-                // why, with Connect Gmail again, the one way to let it back in.
+                // why, with Reconnect Google, the one way to let it back in.
                 'blind' => ($health = GmailHealth::state()) !== null && $health['kind'] === 'blind'
                     ? ['since' => $health['since'], 'why' => InvoiceEmails::reason((string) ($health['why'] ?? 'Gmail didn’t let it in'))] : null,
                 // Read only, with an invoice waiting in drafts it can't check: reading works, the drafts can't be seen.
                 'drafts_unchecked' => $health !== null && $health['kind'] === 'scope' && ($health['drafts'] ?? false),
                 // The hourly check (Stage M): whether one is going, the last one's counts, and what waits to be kept; how
                 // many kept emails wait for the hourly reading allowance (M2).
-                'check' => GmailChangeCheck::summary() + ['can_check' => GmailClient::connected(), 'reading' => AutoReads::waiting()['count'], 'per_hour' => AutoReads::PER_HOUR],
+                'check' => GmailChangeCheck::summary() + ['can_check' => GmailClient::canRead(), 'reading' => AutoReads::waiting()['count'], 'per_hour' => AutoReads::PER_HOUR],
                 // What Expend read (M5): the newest arrivals by Gmail and the forwarding mailbox, with why each was kept,
                 // and forwarded emails it gave up on. Skipped mail is never listed (it isn't stored).
                 'reads' => self::readLog(),
@@ -90,6 +92,9 @@ class IntegrationSettingsController extends Controller
                     'key' => $key, 'label' => $s['label'], 'query' => GmailScanner::query($key), 'default' => $s['query'],
                 ])->values(),
             ],
+            // Stage C: what Google lets Expend do (the Google block, above Gmail) and the Calendar block.
+            'google' => CalendarSettingsController::googleProps(),
+            'calendar' => CalendarSettingsController::props(),
             'mail' => [
                 'method' => OutgoingMail::method() ?? 'log', 'chosen' => Setting::get('mail_method'),
                 'smtp_host' => Setting::get('smtp_host') ?? 'smtp.hostinger.com', 'smtp_port' => Setting::get('smtp_port') ?? 465,
@@ -346,8 +351,8 @@ class IntegrationSettingsController extends Controller
             ]);
         }
         // A connection belongs to the Google client that made it: Google won't renew it for a different one, so the
-        // old one is removed (and revoked) and the page offers Connect Gmail again.
-        $switched = $clientId !== Setting::get('google_client_id') && GmailClient::connected();
+        // old one is removed (and revoked) and the page offers the connect button again.
+        $switched = $clientId !== Setting::get('google_client_id') && GoogleAuth::connected();
         if ($switched) {
             GmailClient::disconnect();
             Setting::put('gmail_last_result', null);
@@ -372,7 +377,7 @@ class IntegrationSettingsController extends Controller
 
         return back()->with('success', match (true) {
             $switched && $clientId === null => 'Gmail settings saved. With no client ID, the Gmail connection has been removed.',
-            $switched => 'Gmail settings saved. The old connection was made with a different Google client, so it has been removed: press Connect Gmail.',
+            $switched => 'Gmail settings saved. The old connection was made with a different Google client, so it has been removed: press '.GoogleAuth::BUTTON.'.',
             default => 'Gmail settings saved.',
         });
     }
@@ -407,9 +412,7 @@ class IntegrationSettingsController extends Controller
                     : 'Google returned an error ('.preg_replace('/[^a-z_]/', '', strtolower(substr((string) $error, 0, 40))).').');
             }
             $account = GoogleAuth::complete((string) $request->query('code'), $verifier);
-            $result = ['ok' => true, 'message' => GmailClient::canModify()
-                ? "Gmail connected for {$account}: Expend can read your email and add its own labels. It never sends, moves or deletes your email."
-                : "Gmail connected for {$account}, to read only: Google didn’t allow adding labels, so the ✓ Invoiced label is off. Connect again and allow it to switch it on."];
+            $result = ['ok' => true, 'message' => self::connectedWords($account)];
         } catch (Throwable $e) {
             $result = ['ok' => false, 'message' => $e->getMessage()];
         }
@@ -419,18 +422,36 @@ class IntegrationSettingsController extends Controller
         return response()->view('gmail-return', ['result' => $result])->header('Cache-Control', 'no-store');
     }
 
+    /**
+     * What the sign-in's answer says (Stage C): everything allowed, or what wasn't. Built from what Google granted, in
+     * the same words as Settings › Integrations.
+     */
+    public static function connectedWords(string $account): string
+    {
+        $for = 'Google connected'.($account !== '' ? ' for '.$account : '').'.';
+        $missing = GoogleAuth::missing();
+        if ($missing === []) {
+            return $for.' Expend can read your email and calendars, keep its own labels, drafts and calendar, and open files attached to your calendar entries. It never sends anything, changes your own calendar entries or moves money without your press.';
+        }
+        $words = array_map(fn (string $scope) => lcfirst(GoogleAuth::WORDS[$scope]), $missing);
+
+        return $for.' Not allowed: '.implode('; ', $words).'. Expend works with the rest. To allow them, press '.GoogleAuth::BUTTON.' and tick every box.';
+    }
+
     public function disconnectGmail(): RedirectResponse
     {
         GmailClient::disconnect();
         Setting::put('gmail_last_result', null);
 
-        return back()->with('success', 'Gmail disconnected, and the app’s access revoked at Google.');
+        // One Google connection since Stage C: Gmail, the calendar and Drive all stop. The secret address is still read.
+        return back()->with('success', 'Disconnected from Google, and Expend’s access taken back there: it no longer reads your Gmail or your Google calendar.'
+            .(Setting::get('calendar_ics_url') ? ' It reads your calendar’s secret address every hour instead.' : ''));
     }
 
     public function syncGmailLabels(): RedirectResponse
     {
         if (! GmailLabeller::enabled()) {
-            return back()->with('error', 'Connect Gmail with permission to add labels, and switch the label on, first.');
+            return back()->with('error', 'Press '.GoogleAuth::BUTTON.' and allow Expend to add labels, and switch the label on, first.');
         }
         SyncGmailLabels::dispatch();
 
@@ -441,7 +462,10 @@ class IntegrationSettingsController extends Controller
     public function checkGmail(): RedirectResponse
     {
         if (! GmailClient::connected()) {
-            return back()->with('error', 'Connect Gmail first: press '.GoogleAuth::BUTTON.' in Settings › Integrations.');
+            return back()->with('error', 'Gmail isn’t connected: press '.GoogleAuth::BUTTON.' in Settings › Integrations.');
+        }
+        if (! GmailClient::canRead()) {
+            return back()->with('error', 'Google didn’t allow Expend to read your email: press '.GoogleAuth::BUTTON.' and tick “'.GoogleAuth::WORDS[GmailClient::SCOPE].'”.');
         }
         if (GmailChangeCheck::running()) {
             return back()->with('success', 'Expend is already checking your Gmail. The result shows here in a minute or two.');

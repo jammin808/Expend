@@ -6,11 +6,13 @@ use App\Domain\Audit\AuditLog;
 use App\Jobs\FindJobs;
 use App\Models\CalendarEvent;
 use App\Models\CalendarJobLink;
+use App\Models\CalendarSource;
 use App\Models\JobCandidate;
 use App\Models\Setting;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -28,6 +30,12 @@ use Throwable;
  */
 final class CalendarSync
 {
+    /** Entries the last load() found in the feed more than once (kept once). */
+    public int $repeats = 0;
+
+    /** Entries the last load() added, changed or found gone (by version: the same feed again changes nothing). */
+    public int $changed = 0;
+
     /**
      * Refresh from the feed, then let the job finder look at what's new (FindJobs, queued, which keeps to your
      * "find jobs automatically" setting). The hourly refresh and Sync now in Settings both come through here.
@@ -64,9 +72,30 @@ final class CalendarSync
     /**
      * Replace the stored entries with the feed's. Nothing is changed when the feed can't be read, isn't a calendar or
      * was cut short (it throws first), or when it has no entries at all while some are stored (EmptyFeed).
+     *
+     * Stage C: it holds the calendar lock the Google reader holds (one writer at a time; FeedBusy while the other runs),
+     * keeps one row per key (a feed that repeats an entry gives one row: $repeats says how many were dropped), and
+     * records what each entry says (CalendarVersions), so a moved or removed entry can be told once it has held across
+     * two reads. Entries stored before and not in the feed are gone ("switch" for rows Google's reading had stored).
      */
     public function load(string $ics, int $yearsBack = 4): int
     {
+        $lock = Cache::lock(CalendarReader::LOCK, CalendarReader::LOCK_SECONDS);
+        if (! $lock->get()) {
+            throw new FeedBusy(CalendarReader::BUSY);
+        }
+        try {
+            return $this->loadLocked($ics, $yearsBack);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function loadLocked(string $ics, int $yearsBack): int
+    {
+        $this->repeats = 0;
+        $this->changed = 0;
+        $started = CarbonImmutable::now();
         try {
             $calendar = Reader::read($ics, Reader::OPTION_FORGIVING);
         } catch (Throwable) {
@@ -100,7 +129,8 @@ final class CalendarSync
             $endsAt = isset($event->DTEND) ? CarbonImmutable::instance($event->DTEND->getDateTime()) : null;
             $uid = (string) ($event->UID ?? md5($startsAt.(string) $event->SUMMARY));
             // Set on each occurrence of a repeating entry: its original start, which stays the same if it's moved.
-            $recurrenceId = isset($event->{'RECURRENCE-ID'}) ? CarbonImmutable::instance($event->{'RECURRENCE-ID'}->getDateTime())->utc()->format('Y-m-d H:i:s') : null;
+            // Through the same function Google's reading uses (CalendarKeys), so the two give every entry the same key.
+            $recurrenceId = isset($event->{'RECURRENCE-ID'}) ? CalendarKeys::ofProperty($event->{'RECURRENCE-ID'}) : null;
             $rows[] = [
                 'uid' => $uid,
                 'recurrence_id' => $recurrenceId,
@@ -115,11 +145,42 @@ final class CalendarSync
             ];
         }
 
-        DB::transaction(function () use ($rows) {
+        // One row per key: a feed that repeats a UID, or two entries without one at the same start with the same title,
+        // gives one row (the last one in the feed).
+        $byKey = [];
+        foreach ($rows as $row) {
+            unset($byKey[$row['event_key']]);
+            $byKey[$row['event_key']] = $row;
+        }
+        $this->repeats = count($rows) - count($byKey);
+
+        $source = CalendarSource::feed();
+        DB::transaction(function () use ($byKey, $source, $started) {
+            // Stored entries the feed no longer has are gone; ones Google's reading had stored went with the switch to
+            // the feed (no finding comes from those).
+            $api = DB::table('calendar_sources')->where('kind', 'api')->pluck('id')->map(fn ($id) => (int) $id)->flip();
+            $gone = [];
+            $switched = [];
+            foreach (DB::table('calendar_events')->get(['event_key', 'source_id']) as $stored) {
+                if (! isset($byKey[$stored->event_key])) {
+                    if ($stored->source_id !== null && isset($api[(int) $stored->source_id])) {
+                        $switched[$stored->event_key] = true;
+                    } else {
+                        $gone[$stored->event_key] = true;
+                    }
+                }
+            }
+            $versions = CalendarVersions::recordMany($byKey, $source->id, $this->changed);
+            $this->changed += CalendarVersions::missing(array_keys(array_diff_key($gone, $switched)), 'gone');
+            CalendarVersions::missing(array_keys($switched), 'switch');
+
             CalendarEvent::query()->delete();
+            $rows = array_map(fn (array $row) => $row + ['source_id' => $source->id, 'version_id' => $versions[$row['event_key']] ?? null], array_values($byKey));
             foreach (array_chunk($rows, 500) as $chunk) {
                 CalendarEvent::query()->insert($chunk);
             }
+            // Bookkeeping only: never updated_at, which the to-do list's cache watches.
+            DB::table('calendar_sources')->where('id', $source->id)->update(['last_ok_at' => $started, 'last_error' => null, 'last_error_at' => null]);
         });
         try {
             self::repairKeys();
@@ -127,7 +188,7 @@ final class CalendarSync
             report($e); // the calendar itself is loaded
         }
 
-        return count($rows);
+        return count($byKey);
     }
 
     /**
@@ -143,8 +204,11 @@ final class CalendarSync
     public static function repairKeys(bool $allCandidates = false): array
     {
         $byUid = [];
-        foreach (DB::table('calendar_events')->select(['uid', 'recurrence_id', 'starts_at'])->get() as $e) {
-            $byUid[$e->uid][] = ['rid' => $e->recurrence_id, 'start' => substr((string) $e->starts_at, 0, 19), 'key' => CalendarEvent::keyFor($e->uid, $e->recurrence_id)];
+        $byStart = []; // start and title => keys, for a link made from a feed entry with no UID
+        foreach (DB::table('calendar_events')->select(['uid', 'recurrence_id', 'starts_at', 'summary'])->get() as $e) {
+            $key = CalendarEvent::keyFor($e->uid, $e->recurrence_id);
+            $byUid[$e->uid][] = ['rid' => $e->recurrence_id, 'start' => substr((string) $e->starts_at, 0, 19), 'key' => $key];
+            $byStart[substr((string) $e->starts_at, 0, 19).'|'.(string) $e->summary][] = $key;
         }
         $keys = [];
         $legacy = []; // the old key (UID + start) of each entry, to its key now
@@ -163,14 +227,24 @@ final class CalendarSync
         $all = CalendarJobLink::query()->orderByRaw("case when linked_by = 'you' then 0 else 1 end")->orderByDesc('updated_at')->get();
         $byKey = $all->keyBy('event_key');
         foreach ($all as $link) {
-            if (isset($keys[$link->event_key]) || ! ($events = $byUid[$link->event_uid] ?? null)) {
-                continue; // still matches its entry, or the entry is gone
+            if (isset($keys[$link->event_key])) {
+                continue; // still matches its entry
             }
             $start = $link->event_starts_at?->format('Y-m-d H:i:s');
-            $match = collect($events)->firstWhere('start', $start) ?? collect($events)->firstWhere('rid', $start)
-                ?? (count($events) === 1 && $events[0]['rid'] === null ? $events[0] : null);
-            if (! $match || ($match['rid'] === null && count($events) > 1)) {
-                continue;
+            if (! ($events = $byUid[$link->event_uid] ?? null)) {
+                // A feed entry with no UID was given a hash of its start and title as one (CalendarSync::load), which
+                // Google's own reading doesn't: the one entry with the same start and title is the same entry.
+                $same = preg_match('/^[0-9a-f]{32}$/', (string) $link->event_uid) === 1 ? ($byStart[$start.'|'.(string) $link->summary] ?? []) : [];
+                if (count($same) !== 1) {
+                    continue; // the entry is gone
+                }
+                $match = ['key' => $same[0], 'rid' => null];
+            } else {
+                $match = collect($events)->firstWhere('start', $start) ?? collect($events)->firstWhere('rid', $start)
+                    ?? (count($events) === 1 && $events[0]['rid'] === null ? $events[0] : null);
+                if (! $match || ($match['rid'] === null && count($events) > 1)) {
+                    continue;
+                }
             }
             $holder = $byKey[$match['key']] ?? null;
             if ($holder && $holder->id !== $link->id) {

@@ -589,7 +589,9 @@ class CalendarPickTest extends TestCase
             ->has('locked_years', 1)->has('job_days.2025-11-03', 1)
             ->where('events.0.key', $spill->key())->where('events.0.date', '2025-10-28')->where('events.0.last_day', '2025-11-02')
             ->has('events.0', fn (AssertableInertia $e) => $e->hasAll(['key', 'date', 'last_day', 'summary', 'location', 'all_day', 'start_time', 'end_time', 'job', 'by', 'not_job',
-                'looks_like_work', 'postcode', 'client_id', 'state', 'recurring', 'base', 'score', 'default_include'])));
+                'looks_like_work', 'postcode', 'client_id', 'state', 'recurring', 'base', 'score', 'default_include',
+                // Stage C: your reply, pencilled, from Gmail, which calendar, its files and its history.
+                'reply', 'tentative', 'from_gmail', 'calendar', 'files', 'history'])));
     }
 
     public function test_days_picked_on_the_job_page_are_added_and_its_entries_linked(): void

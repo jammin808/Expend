@@ -6,6 +6,8 @@ use App\Domain\Ai\AiClient;
 use App\Domain\Ai\AiUsage;
 use App\Domain\Ai\DocumentReader;
 use App\Domain\Audit\AuditLog;
+use App\Domain\Calendar\EntryClient;
+use App\Domain\Calendar\Guests;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\Grounding;
 use App\Domain\Intel\AuditContext;
@@ -847,7 +849,11 @@ final class JobFinder
     {
         $links = CalendarJobLink::query()->get()->keyBy('event_key');
         $out = [];
+        $byDomain = new EntryClient($this->clients);
         foreach (CalendarEvent::query()->whereBetween('starts_at', [$from->subDay()->format('Y-m-d 00:00:00'), $to->addDay()->format('Y-m-d 23:59:59')])->orderBy('starts_at')->get() as $event) {
+            if ($event->isFromGmail()) {
+                continue; // hotels and flights Google copied from Gmail: never a job (the booking emails feed Stays & travel)
+            }
             $link = $links[$event->key()] ?? null;
             if ($link && ($link->not_job || $link->work_job_id)) {
                 continue; // "not a job", or already linked (by you or automatically)
@@ -859,10 +865,16 @@ final class JobFinder
             if (trim($text) === '') {
                 continue;
             }
+            // The client: named in the entry, else the organiser's domain's client, else the one client every guest's
+            // domain gives (Stage C: read from Google; the domains never go into any prompt).
+            $client = $this->clientIn($text);
+            if ($client === null && ($id = $byDomain->fromDomains($event)) !== null) {
+                $client = $this->clients[$id] ?? null;
+            }
             $out[] = [
                 'key' => 'cal:'.$event->key(), 'type' => 'calendar', 'id' => $event->key(), 'label' => (string) $event->summary,
                 'from' => $event->day(), 'to' => JobDays::lastDay($event), 'rejected' => $link?->rejected ?? [],
-                'title' => $event->summary, 'client' => $this->clientIn($text), 'location' => self::isLink((string) $event->location) ? null : $event->location,
+                'title' => $event->summary, 'client' => $client, 'location' => self::isLink((string) $event->location) ? null : $event->location,
                 'postcode' => self::postcodeIn((string) $event->location), 'po' => null,
                 'start_time' => $event->all_day ? null : $event->localStart()->format('H:i'),
                 'end_time' => $event->all_day || ! $event->ends_at ? null : $event->localEnd()->format('H:i'),
@@ -950,6 +962,9 @@ final class JobFinder
     /** How much a calendar entry looks like paid work: 3 or more is work, 1–2 is unsure, 0 or less is not. */
     public function workScore(CalendarEvent $event): int
     {
+        if ($event->isFromGmail()) {
+            return 0; // a hotel or flight Google copied from Gmail: never work (Stage C)
+        }
         if (! $this->clientsLoaded) {
             $this->clients = Client::query()->pluck('name', 'id')->filter()->all();
             $this->clientsLoaded = true;
@@ -1267,7 +1282,8 @@ final class JobFinder
                         .'(a job day, rehearsal, build, travel day for a job, site visit) or not (personal, admin, a call). Answer only from the entry\'s own words. '
                         .'When you say it is work, quote the exact words from the entry that show it. Name a client only if the entry names one from the list.',
                     'messages' => [['role' => 'user', 'content' => 'Clients: '.json_encode(array_values($this->clients))."\n\nCalendar entries:\n"
-                        .json_encode($ask->values()->map(fn ($s, $i) => ['i' => $i, 'date' => $s['from'], 'time' => $s['start_time'], 'text' => $s['text']])->all(), JSON_UNESCAPED_UNICODE)]],
+                        // Guests' and anyone else's email addresses never go to the AI (Stage C: masked as [email]).
+                        .json_encode($ask->values()->map(fn ($s, $i) => ['i' => $i, 'date' => $s['from'], 'time' => $s['start_time'], 'text' => Guests::strip($s['text'])])->all(), JSON_UNESCAPED_UNICODE)]],
                     'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => [
                         'type' => 'object', 'additionalProperties' => false, 'required' => ['entries'],
                         'properties' => ['entries' => ['type' => 'array', 'items' => [

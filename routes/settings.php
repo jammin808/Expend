@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\CalendarSettingsController;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\IntegrationSettingsController;
 use App\Http\Controllers\LedgerSettingsController;
@@ -14,7 +15,12 @@ Route::middleware('auth')->group(function () {
 
     Route::get('settings/ledger', [LedgerSettingsController::class, 'edit'])->name('ledger.edit');
     Route::put('settings/ledger', [LedgerSettingsController::class, 'update'])->name('ledger.update');
-    Route::post('settings/calendar/sync', [LedgerSettingsController::class, 'syncCalendar'])->name('calendar.sync');
+    // Settings › Integrations › Calendar (Stage C): the secret address and Expend's own calendar, the calendars it reads,
+    // Sync now (the same path and name as when it was on Settings › Ledger) and removing Expend's calendar from Google.
+    Route::put('settings/integrations/calendar', [CalendarSettingsController::class, 'update'])->name('integrations.calendar');
+    Route::put('settings/calendar/calendars', [CalendarSettingsController::class, 'calendars'])->name('calendar.calendars');
+    Route::post('settings/calendar/sync', [CalendarSettingsController::class, 'sync'])->name('calendar.sync');
+    Route::delete('settings/calendar/own', [CalendarSettingsController::class, 'removeOwn'])->name('calendar.own.remove');
 
     Route::get('settings/integrations', [IntegrationSettingsController::class, 'edit'])->name('integrations.edit');
     Route::put('settings/integrations/ai', [IntegrationSettingsController::class, 'updateAi'])->name('integrations.ai');

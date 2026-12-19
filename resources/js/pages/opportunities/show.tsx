@@ -82,6 +82,7 @@ const ACTIONS: Record<string, string> = {
     'opportunity.expired': 'Passed with no answer',
     'opportunity.linked_to_job': 'Matched to a job you have',
     'opportunity.link_confirmed': 'You said it’s that job',
+    'opportunity.confirmed': 'Confirmed by you',
 };
 
 const ACTORS: Record<string, string> = {

@@ -22,8 +22,8 @@ use Illuminate\Support\Str;
 use RuntimeException;
 
 /**
- * The one Google sign-in, for Gmail now (and Calendar and Drive in a later stage): your own Google sign-in client, the
- * consent screen, the tokens, and every call to a Google API. The setting keys are the ones Gmail always used
+ * The one Google sign-in, for Gmail, Calendar and Drive: your own Google sign-in client, the consent screen, the tokens,
+ * and every call to a Google API (GmailClient, Google\CalendarApi, Google\DriveApi, Google\Batch). The setting keys are the ones Gmail always used
  * (gmail_refresh_token, gmail_access_token, gmail_access_expires, gmail_oauth_nonce, gmail_scopes, gmail_account); the
  * refresh token is stored encrypted.
  *
@@ -40,11 +40,34 @@ use RuntimeException;
  */
 final class GoogleAuth
 {
-    /** What the sign-in asks for. */
-    public const SCOPES = [GmailClient::SCOPE];
+    /** What the sign-in asks for: Gmail (Stage M), then the calendar reader, the calendar picker, Expend's own calendar and Drive files (Stage C). */
+    public const SCOPES = [GmailClient::SCOPE, CalendarApi::EVENTS, CalendarApi::LIST, CalendarApi::OWN, DriveApi::READ];
+
+    /** Other grants that count for one of SCOPES (an older consent screen, or a wider tick). */
+    public const ALSO = [
+        CalendarApi::EVENTS => [CalendarApi::FULL, CalendarApi::READONLY, CalendarApi::EVENTS_READONLY],
+        CalendarApi::LIST => [CalendarApi::FULL, CalendarApi::READONLY, CalendarApi::LIST_FULL],
+        CalendarApi::OWN => [CalendarApi::FULL],
+        DriveApi::READ => [DriveApi::FULL],
+    ];
+
+    /** What each of SCOPES lets Expend do, in the words Settings and the sign-in's answer use. */
+    public const WORDS = [
+        GmailClient::SCOPE => 'Read your email and add its own labels and drafts',
+        CalendarApi::EVENTS => 'Read your calendars',
+        CalendarApi::LIST => 'See which calendars you have',
+        CalendarApi::OWN => 'Keep its own “Expend” calendar',
+        DriveApi::READ => 'Open files attached to calendar entries, such as call sheets',
+    ];
 
     /** The button's name in every sentence that tells you to sign in again. */
-    public const BUTTON = 'Connect Gmail';
+    public const BUTTON = 'Reconnect Google';
+
+    /** The same button before the first connection. */
+    public const FIRST_BUTTON = 'Connect Google';
+
+    /** Nothing Expend can use was allowed on Google's screen. */
+    public const REFUSED = 'Google didn’t allow anything. Press '.self::BUTTON.' and tick the boxes on Google’s screen.';
 
     /** Google ended the connection: shown on the Settings page, and the refusal of every call until you connect again. */
     public const ENDED = 'Google ended Expend’s Gmail access: it was taken back, or your Google app is in Testing, which ends it after 7 days. Press '.self::BUTTON.' to carry on.';
@@ -149,8 +172,8 @@ final class GoogleAuth
             throw new RuntimeException('Google didn’t grant access: '.($response['error_description'] ?? $response['error'] ?? 'no refresh token returned').'.');
         }
         $granted = array_values(array_unique(array_filter(explode(' ', (string) ($response['scope'] ?? '')))));
-        if (array_intersect($granted, [...self::SCOPES, GmailClient::READONLY]) === []) {
-            throw new RuntimeException('Gmail access wasn’t granted. Tick the Gmail box on Google’s consent screen and try again.');
+        if (array_intersect($granted, self::known()) === []) {
+            throw new RuntimeException(self::REFUSED);
         }
         $gmail = array_values(array_intersect($granted, [GmailClient::SCOPE, GmailClient::READONLY]));
 
@@ -159,6 +182,10 @@ final class GoogleAuth
         Setting::put('gmail_scopes', $gmail);
         self::rememberAccess($response);
         $email = $gmail === [] ? '' : (string) (GmailClient::get('profile')['emailAddress'] ?? '');
+        // Gmail not allowed (only the calendar, say): the account comes from the calendar instead (Stage C).
+        if ($email === '' && array_intersect($granted, self::calendarScopes()) !== []) {
+            $email = (string) CalendarApi::account();
+        }
 
         $before = (string) (Setting::get('gmail_account') ?: Setting::get('gmail_last_account'));
         if ($before !== '' && $email !== '' && mb_strtolower($before) !== mb_strtolower($email)) {
@@ -177,7 +204,7 @@ final class GoogleAuth
         AuditLog::record('settings.google_connected', 'Settings', null, [
             'account' => $email,
             'granted' => array_map(self::shortName(...), $granted),
-            'missing' => array_map(self::shortName(...), array_values(array_diff(self::SCOPES, $granted))),
+            'missing' => array_map(self::shortName(...), self::missing()),
         ]);
         // A check at once, as Check now does, and a look at the invoice drafts (one opened again on connecting its
         // account again may have been sent from there): the Settings card and the to-do catch up within a minute. Not on
@@ -302,6 +329,53 @@ final class GoogleAuth
         return in_array($scope, $granted, true);
     }
 
+    /** Whether Google allows what $scope (one of SCOPES) allows: that scope, or one of its ALSO grants. */
+    public static function allows(string $scope): bool
+    {
+        foreach ([$scope, ...(self::ALSO[$scope] ?? [])] as $one) {
+            if (self::has($one)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Which of SCOPES the last sign-in didn't allow, given ALSO (a connection made before google_scopes was kept is
+     * judged by its Gmail scopes alone, so it lacks every Calendar and Drive one).
+     *
+     * @return list<string>
+     */
+    public static function missing(): array
+    {
+        return array_values(array_filter(self::SCOPES, fn (string $scope) => ! self::allows($scope)));
+    }
+
+    /** A Google connection of any kind (Gmail, the calendar, or both). */
+    public static function connected(): bool
+    {
+        return Setting::get('gmail_refresh_token') !== null;
+    }
+
+    /** The button's words: "Connect Google" before the first connection, "Reconnect Google" after it. */
+    public static function button(): string
+    {
+        return self::connected() || Setting::get('gmail_account') || Setting::get('gmail_last_account') ? self::BUTTON : self::FIRST_BUTTON;
+    }
+
+    /** Every grant Expend can use: one known is enough to connect. */
+    private static function known(): array
+    {
+        return array_values(array_unique([...self::SCOPES, GmailClient::READONLY, ...array_merge(...array_values(self::ALSO))]));
+    }
+
+    /** The grants that let Expend reach your calendar at all (so it can name the account). */
+    private static function calendarScopes(): array
+    {
+        return array_values(array_unique([CalendarApi::EVENTS, CalendarApi::LIST, CalendarApi::OWN, ...self::ALSO[CalendarApi::EVENTS], ...self::ALSO[CalendarApi::LIST]]));
+    }
+
     /** "gmail.modify" for https://www.googleapis.com/auth/gmail.modify: how a scope is named in the audit log. */
     public static function shortName(string $scope): string
     {
@@ -354,7 +428,7 @@ final class GoogleAuth
      * the body. With a timeout (seconds), a request made while you wait, it isn't retried after a wait. Returns the
      * answer; any failure Google gives throws GoogleError with its status, reason and message ("Gmail said: …").
      */
-    public static function request(string $method, string $url, array|string $query = [], ?array $json = null, array $headers = [], ?int $timeout = null): Response
+    public static function request(string $method, string $url, array|string $query = [], ?array $json = null, array $headers = [], ?int $timeout = null, ?string $body = null): Response
     {
         $method = strtoupper($method);
         $patient = $timeout === null;
@@ -365,6 +439,16 @@ final class GoogleAuth
         }
         if ($json !== null) {
             $options['json'] = $json;
+        }
+        // A body of its own (a batch's multipart/mixed): sent as given, with the Content-Type from $headers.
+        $contentType = null;
+        if ($body !== null) {
+            foreach ($headers as $name => $value) {
+                if (strcasecmp((string) $name, 'Content-Type') === 0) {
+                    $contentType = (string) $value;
+                    unset($headers[$name]);
+                }
+            }
         }
         $refreshed = false;
         $waits = self::RATE_WAITS;
@@ -381,7 +465,11 @@ final class GoogleAuth
             try {
                 $token = self::accessToken();
                 self::$spent += $cost;
-                $response = Http::withToken($token)->withHeaders($headers)->timeout(self::wait($timeout ?? 30))->send($method, $url, $options);
+                $pending = Http::withToken($token)->withHeaders($headers)->timeout(self::wait($timeout ?? 30));
+                if ($body !== null) {
+                    $pending->withBody($body, $contentType ?? 'application/octet-stream');
+                }
+                $response = $pending->send($method, $url, $options);
             } catch (ConnectionException $e) {
                 if ($retriable && $serverTries < self::SERVER_TRIES && self::timeFor(self::SERVER_WAIT_MS / 1000)) {
                     $serverTries++;

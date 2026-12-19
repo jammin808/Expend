@@ -1,3 +1,5 @@
+import type { CalendarEntryFile, CalendarEntryVersion, CalendarReply } from '@/types/calendar';
+
 /**
  * What the server sends for picking a job's days (CalendarPickController and JobCalendarController::index), as the
  * pages read it. Fields an older server doesn't send are optional, so the page still works without them.
@@ -25,6 +27,14 @@ export interface MonthEntry {
     /** The search's work score (2 or more looks like work). */
     score?: number;
     default_include?: boolean;
+    /** Stage C: your reply to an invitation, whether the entry is only "maybe", and whether Google copied it from Gmail. */
+    reply?: CalendarReply | null;
+    tentative?: boolean;
+    from_gmail?: boolean;
+    /** Its calendar's name, when Expend reads more than one. */
+    calendar?: string | null;
+    files?: CalendarEntryFile[];
+    history?: CalendarEntryVersion[];
 }
 
 /** A job that has a date as one of its days. */

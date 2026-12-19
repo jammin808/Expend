@@ -318,11 +318,11 @@ built:
   connection, Gmail turned Expend away, the connection can only read, no check has finished for 3 hours, or kept mail
   has waited over 24 hours for a read. The once-only "Expend can't see your Gmail" message now comes from the hourly
   check as well as the morning nudges, with [Reconnect Gmail], which opens the Gmail card: while Gmail turns Expend
-  away the card says "Expend can’t see your Gmail since 15 Dec: …" with **Connect Gmail** beside it. A check that
+  away the card says "Expend can’t see your Gmail since 15 Dec: …" with **Reconnect Google** beside it (named **Connect Gmail** before Stage C). A check that
   reads Gmail clears "can't see Gmail" only when no invoice waits in drafts that Expend can't check (a connection that
   may only read), so the morning nudges never say an invoice wasn't sent while that's so. That case isn't called "can't
   see": the card says "Gmail can only be read since 6 Jun: Expend reads your Gmail and still looks for POs, but it can’t
-  check its drafts, …" with **Connect Gmail** below, and the message is "Expend can read your Gmail but can’t check its
+  check its drafts, …" with **Reconnect Google** below, and the message is "Expend can read your Gmail but can’t check its
   drafts since 6 Jun, …". Gmail asking Expend to slow down, a daily quota included, is never "can't see Gmail".
   Connecting Gmail again clears "can't see Gmail" at once (on the card and the to-do, not at the next hourly check),
   unless the new connection may only read and an invoice waits in drafts; and the 3 hours without a check count from
@@ -402,6 +402,97 @@ built:
   account (`https://mail.google.com/mail/u/<account>/…`, not the browser's first signed-in account, `u/0`); in
   Telegram, where an address may not be shown, the link keeps `u/0`.
 
+**The calendar (stage C) is built (17 December 2026):** sections 2E and 2F, with the owner's answers of 17 December
+(only your main calendar is read at first, others you tick; calendar items never go to Telegram, not in /todo or
+Monday's digest; holds show on Expend's calendar as "Pencilled: …"; no pop-up reminders; a deleted Expend calendar is
+never made again; Drive files only from entries that look like work; only date changes, cancellations and your
+replies count; Google's "from Gmail" hotel and flight entries are shown, never made jobs). What changed from section 2:
+Google is read every 15 minutes, not 5; there is no "tomorrow" check; nothing about the calendar goes to Telegram;
+Expend's own calendar never shows amounts. **What to do once:** in Google Cloud, under APIs & Services › Library,
+switch on "Google Calendar API" and "Google Drive API"; then Settings › Integrations › **Reconnect Google** and tick
+every box. Until then everything works exactly as before (the secret address, hourly), with no alarm. As built:
+
+- **One Google sign-in, five permissions** (`Google\GoogleAuth::SCOPES`): read your email and add its own labels and
+  drafts (`gmail.modify`), read your calendars (`calendar.events`), see which calendars you have
+  (`calendar.calendarlist.readonly`), keep its own "Expend" calendar (`calendar.app.created`) and open files attached to
+  calendar entries, such as call sheets (`drive.readonly`). Google may let you untick any of them: Expend works with
+  what you allowed, and Settings › Integrations › Google lists each with "Allowed" or "Not allowed yet". The button is
+  **Reconnect Google** everywhere (**Connect Google** before the first sign-in). A sign-in with the calendar but not
+  Gmail still works (the account's name comes from your main calendar). Audited `settings.google_connected` with the
+  permissions granted and missing (short names, never a token).
+- **Reading your calendars** (`Calendar\CalendarReader`, `Jobs\SyncCalendar`, `ledger:sync-calendar` every 15 minutes
+  on the default queue, one at a time, 45 seconds a run; a full read again every Sunday at 05:31 London). Changes only
+  (Google's sync tokens), from 4 years back; a big first read carries on over several runs. Only the calendars you tick
+  are read: your main one at first. Holiday, birthday and weather calendars aren't offered. Without the calendar
+  permission (or with the Calendar API not switched on) the secret address is read hourly, as before, and Settings
+  says why. Expend's own calendar is never read back. Each entry keeps its cancellations, your reply (yes, maybe, no),
+  whether it's a hold ("Maybe"), its organiser and guests' domains (addresses are masked before any AI prompt or
+  assistant answer) and its files; Google's own entries made from Gmail are marked "From Gmail: not a job" and never
+  made jobs. Every change is kept as a version (`calendar_event_versions`); a change counts once it has held across
+  two whole checks.
+- **Changes on the to-do list only** (`Intel\Detectors\CalendarChanges`, group **From your calendar**, codes `cal`,
+  `calpo`, `calfile`; never on Telegram: `Intel\ToDoOnly`): an entry on a job moved to other dates [Move the job]
+  [Keep] (Move changes only the days it shows, in one go, with Undo; a job already marked done gets [Change the job's
+  days] instead); cancelled or gone while the job is booked [Mark cancelled] [Keep the job], or, when the job's other
+  entries are still in your calendar, about that day only ("“Spring tour – day 5” on 14 Feb was cancelled in your
+  calendar; Spring tour still has 10–13 Feb" [Take that day off the job] with Undo, [Keep]); you said yes to a hold
+  still pencilled [Mark confirmed]; a PO with no job whose start day is one booked job's calendar day [Link them] [Not
+  this] (only once Google reads your calendar: never from the secret address, so deploy day adds no item); a file
+  Google won't let you open [Try again] [Not needed]. A time change on the same days never makes an item, nor does an
+  entry still in another calendar you ticked. A Keep holds when Expend switches between Google and the secret address
+  (the same move isn't asked again). Nothing moves a job's days on its own.
+- **Call sheets from Drive** (`Calendar\AttachmentFetcher`, `Jobs\FetchCalendarAttachments` on "reads" after a read):
+  only from entries that look like work (on a job, an open possible job, or with a client's domain among the
+  organiser and guests), from 30 days back to 120 ahead; Google Docs come as
+  PDFs; videos, audio and folders are skipped. Each file is kept as a document (channel `drive`, "Attached to a
+  calendar entry") and put on the entry's job when you or the rules linked it (never when AI did), and only when it's
+  on no job yet: the same file on another job's entry (a crew handbook) stays where it is. The same file on several
+  entries (a weekly call sheet) is downloaded once. Drive is only read, never changed. Audited `calendar.file_skipped` and `calendar.file_unskipped` for Not needed and its Undo.
+- **Invitations** (`Calendar\InviteReader`): an .ics in an email is read exactly (never by AI), kept with its entry and
+  linked to the entry's job and booking conversation when you or the rules linked them (`calendar.invite_linked`); the
+  invoice's issue sheet can offer "The invitation for {summary}" as the conversation to reply in.
+- **Expend's own calendar** (`Calendar\OwnCalendarPlan`, `Calendar\OwnCalendarWriter`, `Jobs\WriteOwnCalendar` on
+  "reads" after each read; `ledger:own-calendar --check` daily at 05:51 London compares every event with what Expend
+  wrote): a calendar named "Expend" in your Google account, made by Expend and the only calendar it writes to
+  (`CalendarApi` refuses any other id before asking Google). In it: each job, its own colour as confirmed, invoiced
+  ("Invoiced: …") or paid ("Paid: …"); "Bill: {job}" from the day after a job until it's invoiced (then "✓ Billed"),
+  only within 60 days of the job finishing (`JobStage::DONE_WINDOW_DAYS`; older unbilled jobs stay on the to-do list,
+  not as year-long bars); invoice
+  due dates ("Due: INV-0042 · Acme Events", "✓ Paid: …" once paid); tax dates; and your pencilled holds ("Pencilled:
+  …"). A cancelled job comes off. **No amounts** (an amount typed into a job's name, such as "£450", "GBP450", "450/day"
+  or "1.2k", is taken out) and no pop-up reminders. Each event has a fixed
+  id and a hidden mark, so nothing is written twice; up to 200 changes a run in batches of 50, the rest in the next
+  run. Switch it off, or remove it from Google after a sheet, in Settings › Integrations › Calendar. If you delete it
+  in Google, Expend stops and says so in Settings; it never makes it again until you switch it back on. A different
+  Google account gets its own; Expend remembers which calendar is whose (`own_calendar_ids`), so going back to the
+  first account takes its calendar back rather than making another, and before making one it looks for the one it
+  made (an answer lost on the way never leaves two). An "Expend" calendar is never offered as a calendar to read. Audited `calendar.own_created`, `calendar.own_written` (counts), `calendar.own_deleted`
+  and `calendar.own_removed_in_google`.
+- **Settings › Integrations** (top to bottom): the banner while a sign-in from before Stage C lacks the calendar
+  ("New: Expend can read your Google calendars directly, …"), **What Google lets Expend do** (`#google`), Gmail
+  (`#gmail`), then **Calendar** (`#calendar`): how it's read, "{n} entries · checked {time}", **Sync now**
+  (`POST settings/calendar/sync`, up to 20 seconds, the rest queued), the calendars to tick (`PUT
+  settings/calendar/calendars`, audited `settings.calendar_sources`; unticking takes that calendar's entries off at
+  once and keeps your links), files on entries, Expend's own calendar (`PUT settings/integrations/calendar`, audited
+  `settings.calendar_changed`; **Remove the Expend calendar from Google**, `DELETE settings/calendar/own`; after
+  Disconnect the button gives way to words saying how to remove it) and the secret address as the fallback. Settings ›
+  Ledger points there. Sync now always moves "checked" on; Google not answering shows its words in red, never "started
+  checking". Before the Google sign-in is set up, the words say to set it up under Gmail rather than naming a button.
+  The note on switching on the Google Calendar and Drive APIs shows only while a permission is missing or Google says
+  one is off, and only once the sign-in is set up (before that, the Gmail steps name all three APIs to enable). A sign-in that allowed the calendar but not Gmail is never called read-only Gmail: the Gmail card says
+  "Google didn't allow Expend to read your email" (`GmailClient::canRead`).
+- **The calendar page's entry sheet**: chips (Maybe, your reply, From Gmail: not a job, which calendar), Files (On the
+  job, Kept, not on a job, Not shared with you, Too big to fetch, Couldn't fetch it, Not allowed yet, Not fetched (not
+  a work entry), Not needed, Waiting) and History (each version's days as a span, with your reply where it changed).
+  The phone's Back closes it and leaves the page where it was.
+- **Health** (`health.calendar`, `health.own_calendar`, `health.calendar_access`): when the calendar hasn't been read
+  for 2 hours, or Expend's own calendar has failed for 2 hours. A calendar or Drive permission missing is its own item
+  (`health.calendar_access`) and shows only once it matters (you had it and lost it, or 14 days after the first
+  calendar read since the update); until then the Settings banner asks, with no alarm. `health.own_calendar` and
+  `health.calendar_access` are to-do list only (`Intel\ToDoOnly::CODES`), never in /todo or Monday's digest; the
+  calendar not being read (`health.calendar`) still goes to Telegram, as it did before stage C.
+- **Going back from stage C**: see README step 8 ("Going back from stage C") and docs/intelligence-cycle.md 3.1.
+
 *For the owner, 24 November 2026. Code facts come from the repository at commit 3384b60. Google and legal facts were checked against official pages (section 6). "Unverified" marks anything nobody could confirm.*
 
 ## 1. Short answer
@@ -463,6 +554,7 @@ Effort: small = a day or less; medium = 2–4 days; large = a week or more. "M" 
 - **Access:** calendar.events, calendar.calendarlist.readonly, drive.readonly.
 - **Your rules:** "Not a job" is remembered, and your links are never changed. Reads are logged with reasons. Guest addresses never go to AI or Telegram: guard both the job finder's prompt and the assistant's calendar tool.
 - **Risks, effort:** false positives from notes; feed and API ids will likely match, but Google doesn't promise it. Fixes small, now; the reader medium, with M8; prompts in M5; one-tap buttons after M7, which checks an item hasn't changed since it was shown.
+- **As built (17 Dec 2026, stage C):** (1) in batch 1; (2) every 15 minutes, not 5, changes only, with each entry's history; (3) and (4) as described, Drive only from work-like entries; (6) as "From your calendar" items on the to-do list. (5), the evening "tomorrow" check, isn't built, and nothing about the calendar goes to Telegram. See "The calendar (stage C) is built" at the top.
 
 ### F. Calendar write-back and sync (C-2, C-3, B-3)
 
@@ -473,6 +565,7 @@ Effort: small = a day or less; medium = 2–4 days; large = a week or more. "M" 
 - **Why not a feed you subscribe to:** Google doesn't document how often it refreshes one (others report hours to a day; Outlook says 3–6 hours).
 - **Your rules:** Expend writes only to what it owns, audited. Findings have Keep and Not relevant.
 - **Risks, effort:** duplicates (Google doesn't promise to catch id clashes); bursts of writes. Medium each for the calendar and the findings. The findings are M8's calendar.job_changed. Law 4 needs amending.
+- **As built (17 Dec 2026, stage C):** (1) without any amounts (no "missing it costs about £X") and without pop-up reminders; jobs show as confirmed, invoiced or paid, holds as "Pencilled: …". (2) as to-do items only, never on Telegram; a change counts once it holds across two checks, and only date changes, cancellations and your replies (not times). (3) isn't built: Expend never changes, moves or answers your own entries. Law 4 was amended in batch 1. See the top.
 
 ### G. Per-job evidence timeline (B-4)
 
@@ -529,7 +622,11 @@ Smaller extras: a VAT watch on invoices rather than cash; weekly 10-minute year-
 
 - [x] Invoices and chasers as Gmail drafts in the booking thread, from the connected Gmail (chosen 24 Nov; built 25 Nov). A business "Send mail as" alias is still your choice in Gmail.
 - [x] Amend plan law 4 so Expend may write its own labels, calendar and drafts (done: section 5.1 of docs/intelligence-cycle.md).
-- [x] Which labels: only "Expend/Needs you", on by default; deleting it in Gmail switches it off (17 Dec). Whether amounts show on your calendar is still open.
+- [x] Which labels: only "Expend/Needs you", on by default; deleting it in Gmail switches it off (17 Dec).
+- [x] Amounts on Expend's calendar: none, and no pop-up reminders (17 Dec; built in stage C).
+- [x] Calendar changes on the to-do list only, never on Telegram, /todo or Monday's digest (17 Dec; built in stage C).
+- [x] Which calendars: your main one at first; you tick others in Settings › Integrations › Calendar (17 Dec).
+- [ ] After the update: switch on the Calendar and Drive APIs in Google Cloud, then press **Reconnect Google** and tick every box (see the top).
 - [x] Automatic AI reading of job mail, within the monthly AI cap, the forwarding mailbox included (17 Dec; built in stage M).
 - [ ] Statutory interest: opt in per invoice?
 - [ ] Watch: Google's AI tools terms (from 1 February 2027) may cover apps that pass Workspace data to AI. Whether they cover Expend is unclear; re-check in January.

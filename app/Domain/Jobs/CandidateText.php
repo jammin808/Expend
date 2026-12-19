@@ -181,10 +181,12 @@ final class CandidateText
         }
         $day = $event->day();
 
+        // In the order Laravel gives the address back (by name), so Inertia's first page takes the entry it arrived on
+        // instead of putting a second one after it (Back would then seem to do nothing once).
         return '/jobs/calendar?'.http_build_query(array_filter([
-            'm' => substr($day, 0, 7),
             'entry' => $source['id'],
             'job' => $partOf?->id,
+            'm' => substr($day, 0, 7),
         ]));
     }
 

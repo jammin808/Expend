@@ -106,7 +106,7 @@ final class TodoList
 {
     public const GROUPS = [
         'health' => 'Something isn’t working', 'gmail' => 'Gmail', 'imports' => 'Statements held', 'income' => 'Unpaid invoices', 'revenue' => 'Money you may be owed', 'closeout' => 'Jobs to close out', 'checks' => 'Failed checks', 'deadline' => 'Tax return', 'penalties' => 'Fines and interest',
-        'tax' => 'Tax records to check', 'offers' => 'Work to answer', 'bookings' => 'Booked with no job yet', 'invoice' => 'Invoices to send', 'claims' => 'Expenses you could claim', 'jobs' => 'Possible jobs', 'transfers' => 'Transfers between your accounts', 'phone' => 'From your phone', 'payments' => 'Payments to decide', 'rules' => 'Make it automatic', 'duplicates' => 'Possible duplicate charges', 'stays' => 'Stays and travel to decide',
+        'tax' => 'Tax records to check', 'offers' => 'Work to answer', 'bookings' => 'Booked with no job yet', 'calendar' => 'From your calendar', 'invoice' => 'Invoices to send', 'claims' => 'Expenses you could claim', 'jobs' => 'Possible jobs', 'transfers' => 'Transfers between your accounts', 'phone' => 'From your phone', 'payments' => 'Payments to decide', 'rules' => 'Make it automatic', 'duplicates' => 'Possible duplicate charges', 'stays' => 'Stays and travel to decide',
         'no_po' => 'Jobs with no PO', 'reconcile' => 'Accounts that don’t match the bank', 'missing' => 'Payments missing from statements', 'records' => 'Records to tidy', 'documents' => 'Documents held',
     ];
 
@@ -162,6 +162,9 @@ final class TodoList
         'vehicles', 'verifications', 'work_jobs',
         // Stage M: the Gmail check's runs, invoice replies and remittances, PO requests, and the PO proposals.
         'mail_checks', 'mail_events', 'po_requests', 'job_finds',
+        // Stage C: the calendars read, each entry's history, files on entries and invitations, and the entries themselves
+        // (a calendar run touches them only when something changed or a change waits for its second check).
+        'calendar_sources', 'calendar_event_versions', 'calendar_attachments', 'calendar_invites', 'calendar_events',
     ];
 
     /** Watched tables without the usual columns: what stands in for the newest row and for the latest change. */
@@ -191,7 +194,9 @@ final class TodoList
     private const WATCHED_SETTINGS = ['google_client_id', 'google_client_secret', 'gmail_refresh_token', 'gmail_last_result', 'rule_offers_declined', 'mtd_volunteer_from', 'mtd_exempt', 'mtd_exempt_from', 'mtd_exempt_never_required',
         'home_postcode', 'mileage_threshold_scope', self::AUDIT_RESULT, 'starling_token', 'starling_last_result', 'calendar_ics_url', 'calendar_synced_at',
         Health::MAILBOX_RESULT, 'imap_host', DetectorLevels::SETTING, 'intel_receipt_threshold_pence', 'intel_cycle', InvoiceEmails::BLIND_SETTING, 'gmail_scopes', 'mail_method',
-        'gmail_label_needs_you', 'gmail_history_id', 'gmail_account', 'google_scopes'];
+        'gmail_label_needs_you', 'gmail_history_id', 'gmail_account', 'google_scopes',
+        // Stage C: how the calendar and Expend's own calendar last went, and its switch.
+        'calendar_last_result', 'own_calendar_on', 'own_calendar_result'];
 
     /** This process has written to what the list is made from since it last built it (see watch()). */
     private static bool $changed = false;

@@ -35,7 +35,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
      * health, work to answer, bookings, quarterly updates and M1's three).
      */
     public const TABLE = [
-        ['health:audit', 'health.audit_chain'], ['health:starling', 'health.starling'], ['health:calendar', 'health.calendar'], ['health:mailbox', 'health.mailbox'],
+        ['health:audit', 'health.audit_chain'], ['health:starling', 'health.starling'], ['health:calendar_access', 'health.calendar_access'], ['health:calendar', 'health.calendar'], ['health:own_calendar', 'health.own_calendar'], ['health:mailbox', 'health.mailbox'],
         ['health:failed_jobs:', 'health.failed_jobs'], ['health:ai_cap', 'health.ai_cap'], ['health:gmail', 'health.gmail'],
         // M4's detectors, each a detector of its own (ELSEWHERE): here so their keys read the same everywhere.
         ['closeout:', 'job.closeout'], ['double:', 'travel.double_claim'], ['unlinked:', 'income.unlinked'], ['receipt:', 'receipt.unmatched'],
@@ -44,6 +44,10 @@ final class TodoGroupsDetector implements CoversCodes, Detector
         // Expenses from your phone (QuickEntryChecks), a detector of its own.
         ['quick_waiting:', 'receipt.waiting'], ['quick_which:', 'receipt.which'], ['quick_copy:', 'receipt.second_copy'], ['quick_photo_waiting:', 'quick.photo_waiting'],
         ['quick_photo:', 'quick.photo_differs'], ['quick_line:', 'quick.line_differs'], ['quick_held:', 'quick.held'], ['quick_card:', 'quick.maybe_card'], ['quick_same:', 'quick.maybe_same'],
+        // From your calendar (CalendarChanges), a detector of its own: an entry on a job moved, cancelled or gone, a hold
+        // you accepted, a PO on an entry's day, a file that isn't shared.
+        ['cal_moved:', 'calendar.job_changed'], ['cal_gone:', 'calendar.job_changed'], ['cal_accepted:', 'calendar.job_changed'], ['po_job:', 'calendar.po_entry'],
+        ['cal_file:', 'calendar.file_unshared'],
         ['import:', 'import.held'], ['invoice_overdue:', 'invoice.overdue'], ['underbilled:', 'invoice.underbilled'], ['recharge:', 'travel.recharge'],
         // Income design v3: paid more than it was for, and paid then voided with nothing to replace it.
         ['invoice_overpaid:', 'invoice.overpaid'], ['invoice_void_paid:', 'invoice.void_paid'],
@@ -66,7 +70,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
      * classify() still reads their keys (for the backfill, and for a finding kept without its code).
      */
     public const ELSEWHERE = [...Health::CODES, 'job.closeout', 'travel.double_claim', 'income.unlinked', 'receipt.unmatched', 'cost.no_receipt', 'dupe.cross_source',
-        'rule.drift', 'tax.saving', 'acct.unchecked', 'check.unverifiable', 'year.locked_drift', ...QuickEntryChecks::CODES];
+        'rule.drift', 'tax.saving', 'acct.unchecked', 'check.unverifiable', 'year.locked_drift', ...QuickEntryChecks::CODES, ...CalendarChanges::CODES];
 
     /** What a failed check's subject type is cited as. */
     private const CHECK_SUBJECTS = ['document' => 'doc', 'travel_item' => 'travel', 'transaction' => 'tx', 'job_candidate' => 'cand'];
@@ -191,6 +195,8 @@ final class TodoGroupsDetector implements CoversCodes, Detector
             'health.audit_chain' => $out('set:'.TodoList::AUDIT_RESULT, 'none', null),
             'health.starling' => $out('set:starling_last_result', 'none', null),
             'health.calendar' => $out('set:calendar_synced_at', 'none', null),
+            'health.own_calendar' => $out('set:own_calendar_result', 'none', null),
+            'health.calendar_access' => $out('set:google_scopes', 'none', null),
             'health.ai_cap' => $out('set:ai_monthly_cap_usd', 'none', null),
             'health.mailbox' => $out('set:'.Health::MAILBOX_RESULT, 'none', null),
             'health.gmail' => $out('set:gmail_last_result', 'none', null),
@@ -236,6 +242,10 @@ final class TodoGroupsDetector implements CoversCodes, Detector
             'acct.gap' => $out(Ref::maybe('acct', $id), in_array('twice', $parts, true) ? 'none' : 'unrecorded', $id !== null ? ['ref' => 'acct:'.$id] : null),
             'acct.stale' => $out(Ref::maybe('acct', $id), 'none', $id !== null ? ['ref' => 'acct:'.$id] : null),
             'doc.held' => $out(Ref::maybe('doc', $id), 'none', null),
+            // From your calendar: the version's entry is cited by the finding itself; the key gives the version, the PO or the file.
+            'calendar.job_changed' => $out(null, 'none', null),
+            'calendar.po_entry' => $out(Ref::maybe('doc', $id), 'none', ($j = $int($parts[1] ?? '')) !== null ? ['ref' => 'job:'.$j] : null),
+            'calendar.file_unshared' => $out(null, 'none', null),
             default => $out(null, null, null),
         };
     }

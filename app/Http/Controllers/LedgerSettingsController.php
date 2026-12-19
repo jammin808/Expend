@@ -3,12 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Audit\AuditLog;
-use App\Domain\Calendar\CalendarSync;
 use App\Domain\Matching\OwnAccounts;
 use App\Domain\Matching\TransferPairer;
 use App\Domain\Tax\TaxEstimator;
 use App\Models\Allocation;
-use App\Models\CalendarEvent;
 use App\Models\MerchantRule;
 use App\Models\Setting;
 use App\Support\UkTaxYear;
@@ -16,7 +14,6 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
-use Throwable;
 
 class LedgerSettingsController extends Controller
 {
@@ -25,7 +22,6 @@ class LedgerSettingsController extends Controller
         return Inertia::render('settings/ledger', [
             'settings' => Setting::publicAll(),
             'own' => ['names' => OwnAccounts::names(), 'saved_names' => (array) Setting::get('own_names'), 'other_accounts' => (array) Setting::get('own_other_accounts')],
-            'calendar' => ['events' => CalendarEvent::query()->count(), 'synced' => Setting::get('calendar_synced_at')],
             // The years Class 2 National Insurance was compulsory, for the weeks you were self-employed in each.
             'class2_years' => TaxEstimator::class2Years(),
         ]);
@@ -41,8 +37,6 @@ class LedgerSettingsController extends Controller
             'early_start' => 'required|date_format:H:i',
             'late_finish' => 'required|date_format:H:i',
             'mileage_threshold_scope' => 'required|in:all_vehicles,per_vehicle',
-            'calendar_ics_url' => 'nullable|url|max:1000',
-            'clear_calendar' => 'boolean',
             'own_names' => 'nullable|string|max:1000',
             'own_other_accounts' => 'nullable|string|max:2000',
             // Making Tax Digital: the year HMRC accepted you as a volunteer for the new penalties from (2024-25 at the
@@ -106,13 +100,8 @@ class LedgerSettingsController extends Controller
             Setting::put('mtd_exempt_from', $data['mtd_exempt_from'] ?: null);
             Setting::put('mtd_exempt_never_required', $data['mtd_exempt_never_required']);
         }
-        if (! empty($data['calendar_ics_url'])) {
-            Setting::put('calendar_ics_url', $data['calendar_ics_url']);
-        }
-        if ($data['clear_calendar'] ?? false) {
-            Setting::put('calendar_ics_url', null);
-        }
-        AuditLog::record('settings.updated', 'Settings', null, collect($data)->except('calendar_ics_url')->all() + $own);
+        // The calendar's secret address is saved in Settings › Integrations › Calendar (CalendarSettingsController).
+        AuditLog::record('settings.updated', 'Settings', null, $data + $own);
 
         $found = $cleared = 0;
         if ($ownChanged) {
@@ -126,21 +115,6 @@ class LedgerSettingsController extends Controller
         return back()->with('success', 'Settings saved.'
             .($found ? " Found {$found} more ".($found === 1 ? 'transfer' : 'transfers').' between your accounts to confirm.' : '')
             .($cleared ? " {$cleared} earlier transfer ".($cleared === 1 ? 'suggestion no longer fits and is' : 'suggestions no longer fit and are').' back for you to decide.' : ''));
-    }
-
-    public function syncCalendar(CalendarSync $sync): RedirectResponse
-    {
-        try {
-            $count = $sync->sync();
-            Setting::put('calendar_synced_at', now()->format('Y-m-d H:i'));
-        } catch (Throwable $e) {
-            return back()->with('error', $e->getMessage());
-        }
-
-        // The sync queues the job finder (CalendarSync::sync), which runs when it's set to look for jobs on its own.
-        return back()->with('success', "Calendar synced: {$count} ".($count === 1 ? 'entry.' : 'entries.').(Setting::get('job_finder_auto')
-            ? ' Looking for jobs in it now: possible jobs appear on the to-do list in a minute or two.'
-            : ' To look for jobs in it, press Find jobs now in the job finder.'));
     }
 
     public function rules(): Response

@@ -3,11 +3,13 @@
 namespace App\Domain\Todo;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Calendar\ChangeActions;
 use App\Domain\Charges\ChargeStatus;
 use App\Domain\Charges\CostCharges;
 use App\Domain\Charges\CostRef;
 use App\Domain\Clients\ClientIds;
 use App\Domain\Documents\AiConfig;
+use App\Domain\Google\GoogleAuth;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Income\IncomeTargets;
 use App\Domain\Income\IncomeText;
@@ -97,7 +99,10 @@ final class TodoActions
         // An invoice's draft, its email in Gmail and its reminder.
         'inv_draft_later', 'inv_to_gmail', 'inv_gmail_send', 'inv_sent_self', 'inv_chase_send', 'inv_chase_later', 'inv_paid_wait',
         // Your decision about a cost (its id is CostRef::toId's).
-        'cost_charge', 'cost_no_charge', 'cost_elsewhere', 'cost_claimed', 'cost_invoiced', 'cost_paid_back', 'cost_not_paid', 'cost_clear', 'cost_invoice_now'];
+        'cost_charge', 'cost_no_charge', 'cost_elsewhere', 'cost_claimed', 'cost_invoiced', 'cost_paid_back', 'cost_not_paid', 'cost_clear', 'cost_invoice_now',
+        // From your calendar (Stage C): a change to a job's entry, a PO on an entry's day, a file that isn't shared
+        // (Calendar\ChangeActions). Never on Telegram.
+        ...ChangeActions::CODES];
 
     /** How long "Snooze a week" snoozes for. */
     public const SNOOZE_DAYS = 7;
@@ -115,7 +120,7 @@ final class TodoActions
     public const NOT_FINISHED_NOTE = 'Not finished yet';
 
     /** The items an Undo can put back on the list (todo_undo). */
-    private const UNDOABLE = '/^(?:job_done|invoice|draft|invoice_overdue):\d+$/';
+    private const UNDOABLE = '/^(?:job_done|invoice|draft|invoice_overdue|cal_(?:moved|gone|accepted|file)):\d+$/';
 
     public function __construct(
         private AllocationWriter $writer, private DecisionService $decisions, private JobFinder $finder, private InvoiceService $invoices,
@@ -187,6 +192,7 @@ final class TodoActions
             'inv_paid_wait' => $this->paidWait(Invoice::query()->findOrFail((int) $id)),
             'cost_charge', 'cost_no_charge', 'cost_elsewhere', 'cost_claimed', 'cost_invoiced', 'cost_paid_back', 'cost_not_paid', 'cost_clear' => $this->cost($code, $id),
             'cost_invoice_now' => $this->invoiceNow($id),
+            'cal', 'calpo', 'calfile' => app(ChangeActions::class)->run($code, $id),
             default => throw new InvalidArgumentException('Unknown action.'),
         };
     }
@@ -200,6 +206,9 @@ final class TodoActions
      */
     public static function followUp(string $code, string $id): array
     {
+        if (in_array($code, ChangeActions::CODES, true)) {
+            return ChangeActions::followUp($code, $id);
+        }
         $job = in_array($code, ['job_done', 'job_not_yet', 'job_cancel', 'job_reopen', 'job_uncancel', 'job_invoice'], true) && preg_match('/^(\d+)/', $id, $m) === 1
             ? WorkJob::query()->find((int) $m[1]) : null;
         $draft = $job ? Invoice::query()->where('work_job_id', $job->id)->where('status', 'draft')->orderByDesc('id')->first(['id']) : null;
@@ -329,7 +338,7 @@ final class TodoActions
     private function toGmail(Invoice $invoice): string
     {
         if (! InvoiceEmails::canUse()) {
-            throw new InvalidArgumentException('Connect Gmail (with permission to write drafts) to put it there, or email it from Expend.');
+            throw new InvalidArgumentException('Press '.GoogleAuth::BUTTON.' and allow Expend to write drafts to put it there, or email it from Expend.');
         }
         if ($invoice->status !== 'issued' || $invoice->sent_at !== null) {
             throw (new ModelNotFoundException)->setModel(Invoice::class, [$invoice->id]); // sent or voided since

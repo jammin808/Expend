@@ -390,7 +390,7 @@ export default function Travel({
                         <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
                             <p>
                                 <Mail className="mr-2 inline size-4" />
-                                Connect Gmail so the app can find your hotel bookings, travel receipts and POs.
+                                Reconnect Google and allow Gmail so the app can find your hotel bookings, travel receipts and POs.
                             </p>
                             <Button size="sm" asChild>
                                 <Link href="/settings/integrations#gmail">Set up Gmail</Link>

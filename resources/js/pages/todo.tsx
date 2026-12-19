@@ -15,7 +15,8 @@ import { useId, useState, type FormEvent } from 'react';
 interface Item {
     key: string;
     group: string;
-    priority: 1 | 2 | 3;
+    // 4 (a file on a calendar entry that isn't shared, a photo still on the phone) is listed under "When you can", last.
+    priority: 1 | 2 | 3 | 4;
     title: string;
     detail: string | null;
     href: string | null;
@@ -376,7 +377,7 @@ export default function Todo({
                         {total === 0
                             ? 'Nothing needs you right now.'
                             : `${total} ${total === 1 ? 'thing needs' : 'things need'} you, most urgent first.`}{' '}
-                        The same list comes to Telegram each Monday, with buttons.
+                        The same list, except items from your calendar, comes to Telegram each Monday, with buttons.
                     </p>
                     <Link
                         href="/todo/history"
@@ -421,7 +422,7 @@ export default function Todo({
                 )}
 
                 {([1, 2, 3] as const).map((p) => {
-                    const list = shown.filter((i) => i.priority === p);
+                    const list = shown.filter((i) => Math.min(i.priority, 3) === p);
                     if (!list.length) return null;
                     return (
                         <section key={p} className="space-y-2">

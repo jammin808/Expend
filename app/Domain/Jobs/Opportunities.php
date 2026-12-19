@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Models\WorkJob;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -382,6 +383,55 @@ final class Opportunities
             $o->update(['status' => 'confirmed', 'decided_at' => now(), 'decided_by' => $by]);
             $links = $this->linkDocuments($o, $job);
             AuditLog::record('opportunity.link_confirmed', $o, $before, self::snapshot($o) + ['documents_linked' => $links['linked']], 'It’s '.$job->title, $by);
+
+            return $o;
+        });
+    }
+
+    /**
+     * You said yes to a hold in your calendar and pressed Mark confirmed (Stage C): an opportunity with no job yet is
+     * confirmed, as yours (it then waits for you to add it as a job). One already confirmed stays as it is; one you
+     * declined or put away, or that went elsewhere, isn't open any more and is refused.
+     */
+    public function markConfirmed(Opportunity $opportunity, string $by = 'you', ?string $reason = null): Opportunity
+    {
+        self::owner($by);
+
+        return DB::transaction(function () use ($opportunity, $by, $reason) {
+            $o = Opportunity::query()->lockForUpdate()->findOrFail($opportunity->id);
+            if ($o->status === 'confirmed' && $o->decided_by !== null) {
+                return $o;
+            }
+            if (! in_array($o->status, Opportunity::OPEN, true)) {
+                throw new InvalidArgumentException('It isn’t open any more: it’s '.mb_strtolower(Opportunity::STATUSES[$o->status] ?? $o->status).'.');
+            }
+            $before = self::snapshot($o);
+            $o->update(['status' => 'confirmed', 'decided_at' => now(), 'decided_by' => $by]);
+            AuditLog::record('opportunity.confirmed', $o, $before, self::snapshot($o), $reason, $by);
+
+            return $o;
+        });
+    }
+
+    /**
+     * Undo of Mark confirmed (markConfirmed() or confirmLink() from the calendar): back to what it was before, as the
+     * history recorded it (its stage, and undecided). It stays on its job, if it has one. Only while that confirmation
+     * is still the last thing that changed it.
+     */
+    public function unconfirm(Opportunity $opportunity, string $by = 'you'): Opportunity
+    {
+        self::owner($by);
+
+        return DB::transaction(function () use ($opportunity, $by) {
+            $o = Opportunity::query()->lockForUpdate()->findOrFail($opportunity->id);
+            $last = AuditEvent::query()->where('subject_type', 'Opportunity')->where('subject_id', $o->id)->orderByDesc('id')->first(['id', 'action', 'before']);
+            if ($o->status !== 'confirmed' || $last === null || ! in_array($last->action, ['opportunity.confirmed', 'opportunity.link_confirmed'], true)) {
+                throw (new ModelNotFoundException)->setModel(Opportunity::class, [$o->id]);
+            }
+            $status = $last->before['status'] ?? null;
+            $before = self::snapshot($o);
+            $o->update(['status' => isset(Opportunity::STAGES[$status]) ? $status : self::furthestStage($o), 'decided_at' => null, 'decided_by' => null, 'reopened_at' => now()]);
+            AuditLog::record('opportunity.reopened', $o, $before, self::snapshot($o), 'Undo of Mark confirmed', $by);
 
             return $o;
         });

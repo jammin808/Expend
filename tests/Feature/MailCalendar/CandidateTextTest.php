@@ -53,7 +53,7 @@ class CandidateTextTest extends TestCase
         $text = CandidateText::for($c);
         $this->assertSame('Possible job: Acme Awards rig', $text['title']);
         $this->assertSame('From your calendar: Thu 3 Dec, 08:00–18:00, Acme Arena, Leeds LS1 1AA', $text['detail']);
-        $this->assertSame('/jobs/calendar?m=2026-12&entry='.$e->key(), $text['href']);
+        $this->assertSame('/jobs/calendar?entry='.$e->key().'&m=2026-12', $text['href']);
         $this->assertTrue($text['from_calendar']);
         $this->assertNull($text['part_of']);
     }
@@ -100,7 +100,7 @@ class CandidateTextTest extends TestCase
 
         $text = CandidateText::for($this->fromCalendar($e, ['client_name' => 'Acme Events']));
         $this->assertSame(['job_id' => $awards->id, 'title' => 'Acme Awards', 'label' => 'Part of Acme Awards',
-            'href' => '/jobs/calendar?m=2026-12&entry='.$e->key().'&job='.$awards->id], $text['part_of']);
+            'href' => '/jobs/calendar?entry='.$e->key().'&job='.$awards->id.'&m=2026-12'], $text['part_of']);
 
         // The same place, no client: still offered; a different client and place on the same day never is.
         $place = $this->fromCalendar($this->entry('derig-1', '2026-12-06 08:00:00', '2026-12-06 12:00:00', 'De-rig', 'Town Hall, Leeds'), ['location' => 'Town Hall, Leeds']);
@@ -137,6 +137,23 @@ class CandidateTextTest extends TestCase
             ->assertInertia(fn (AssertableInertia $page) => $page->component('jobs/calendar', false)->where('open.key', $e->key())->where('open.job_id', $job->id));
         $this->get('/jobs/calendar?m=2026-12&entry=not-a-key')->assertOk()
             ->assertInertia(fn (AssertableInertia $page) => $page->where('open', null));
+    }
+
+    public function test_the_entry_links_come_back_as_the_same_address_so_back_closes_then_leaves(): void
+    {
+        // Inertia puts its first page on the history in place of the one the link opened only when the server gives
+        // back the same address; Laravel gives it back sorted by name, so the links are written that way. Otherwise a
+        // second entry goes on, and after Back closes the entry's sheet the next Back seems to do nothing.
+        $this->actingAs(User::factory()->create(['name' => 'Alex Smith']));
+        $acme = Client::query()->create(['name' => 'Acme Events']);
+        $job = WorkJob::query()->create(['title' => 'Acme Awards', 'client_id' => $acme->id, 'starts_on' => '2026-12-04', 'ends_on' => '2026-12-05', 'status' => 'booked']);
+        $e = $this->entry('awards-1', '2026-12-03 08:00:00', '2026-12-03 18:00:00', 'Rig day');
+        $text = CandidateText::for($this->fromCalendar($e, ['client_name' => 'Acme Events']));
+        $this->assertSame('/jobs/calendar?entry='.$e->key().'&job='.$job->id.'&m=2026-12', $text['part_of']['href'] ?? null);
+
+        foreach ([$text['href'], $text['part_of']['href']] as $href) {
+            $this->get($href)->assertOk()->assertInertia(fn (AssertableInertia $page) => $page->component('jobs/calendar', false)->url($href));
+        }
     }
 
     public function test_part_of_is_never_offered_for_a_job_you_said_it_isnt_part_of(): void

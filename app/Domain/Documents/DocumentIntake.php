@@ -3,6 +3,7 @@
 namespace App\Domain\Documents;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Calendar\InviteReader;
 use App\Domain\Gmail\AutoReads;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Jobs\OpportunityRules;
@@ -31,14 +32,20 @@ final class DocumentIntake
 {
     public const MAX_BYTES = 30 * 1024 * 1024;
 
-    /** Sources that bring documents in without you handing each one over: a Gmail search, the mailbox. */
-    private const ARRIVES_BY_ITSELF = ['gmail', 'email'];
+    /** Sources that bring documents in without you handing each one over: a Gmail search, the mailbox, a calendar entry's file. */
+    private const ARRIVES_BY_ITSELF = ['gmail', 'email', 'drive'];
+
+    /** The read log's routes (document_arrivals.channel); anything else is an upload. */
+    private const CHANNELS = ['gmail', 'email', 'telegram', 'drive'];
 
     /**
      * Keep a document. Besides who it's from and when, $meta may say what kind it is when you said so ('kind': a
      * receipt from the phone, rather than 'unknown' until it's read), and 'read' => false when the caller queues the
      * AI read itself. For the read log: 'external_id' (the Gmail message id, or the mailbox's Message-ID), 'reason' (why
      * it was kept), 'mail_check_id' (the hourly check that kept it) and 'auto_read' (work mail read with AI on its own).
+     *
+     * An invitation file (.ics, text/calendar) is never read with AI (it lists every guest): Calendar\InviteReader reads
+     * it exactly, and the email it came in goes on the entry's job when you or the rules put the entry on one.
      *
      * @throws \RuntimeException when the file couldn't be written (nothing is kept then)
      */
@@ -66,6 +73,7 @@ final class DocumentIntake
         }
 
         $isEmail = $ext === 'eml' || $mime === 'message/rfc822';
+        $invite = ! $isEmail && InviteReader::isInvite($name, $mime);
         $document = Document::query()->create([
             'parent_id' => $parentId,
             'source' => $source,
@@ -89,6 +97,13 @@ final class DocumentIntake
         } else {
             $extracted = TextExtractor::extract(Storage::disk('local')->path($path), $mime, $name);
             $document->update(['text' => $extracted['text'], 'text_status' => $extracted['status']]);
+            if ($invite) {
+                try {
+                    InviteReader::read($document);
+                } catch (Throwable $e) {
+                    report($e); // a broken invitation stays a plain document
+                }
+            }
         }
 
         // What arrives by itself (a Gmail search, the mailbox) is received by the system; what you upload or send in
@@ -98,10 +113,17 @@ final class DocumentIntake
         if ($parentId === null) {
             self::arrived($document, $source, $meta);
         }
+        if ($isEmail && ! ($meta['held'] ?? false)) {
+            try {
+                InviteReader::linkEmail($document->fresh());
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
 
         // 'read' => false: the caller reads it itself (the phone's receipts are read on their own queue: Quick\QuickEntries).
         $auto = (bool) ($meta['auto_read'] ?? false);
-        if (($meta['held'] ?? false) === false && ($meta['read'] ?? true) !== false && ! self::readByCaller($source, $parentId)) {
+        if (($meta['held'] ?? false) === false && ($meta['read'] ?? true) !== false && ! $invite && ! self::readByCaller($source, $parentId)) {
             if ($isEmail) {
                 $this->readOrSpot($document->fresh(), false, $auto);
             } elseif (self::aiReads($meta)) {
@@ -154,7 +176,7 @@ final class DocumentIntake
             $subject = $meta['subject'] ?? $document->email_subject;
             DB::table('document_arrivals')->insertOrIgnore([
                 'document_id' => $document->id,
-                'channel' => in_array($source, ['gmail', 'email', 'telegram'], true) ? $source : 'upload',
+                'channel' => in_array($source, self::CHANNELS, true) ? $source : 'upload',
                 'external_id' => $external,
                 'sender' => $from !== null && $from !== '' ? mb_substr((string) $from, 0, 300) : null,
                 'subject' => $subject !== null && $subject !== '' ? mb_substr((string) $subject, 0, 500) : null,
@@ -296,6 +318,7 @@ final class DocumentIntake
             'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'eml' => 'message/rfc822',
+            'ics' => 'text/calendar',
             'txt', 'md' => 'text/plain',
             'csv' => 'text/csv',
             default => 'application/octet-stream',

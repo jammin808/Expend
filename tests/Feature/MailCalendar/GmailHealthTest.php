@@ -94,7 +94,7 @@ class GmailHealthTest extends TestCase
         $item = $items['health:gmail'];
         $this->assertSame(['health', 'Gmail not connected since 1 Mar', '/settings/integrations#gmail', 'health.gmail'], [$item['group'], $item['title'], $item['href'], $item['code']]);
         $this->assertStringContainsString('Until you connect it again, Expend can’t look for POs, see replies to invoices or put drafts in Gmail.', $item['detail']);
-        $this->assertStringEndsWith('Press Connect Gmail in Settings › Integrations.', $item['detail']);
+        $this->assertStringEndsWith('Press Reconnect Google in Settings › Integrations.', $item['detail']);
         $this->assertTrue($item['snooze_only']);
         $this->assertArrayNotHasKey('gmail', $items, 'The old inline item is gone');
         $this->assertStringNotContainsString('@', $item['title'].$item['detail']);
@@ -120,7 +120,7 @@ class GmailHealthTest extends TestCase
         Setting::put('gmail_scopes', [GmailClient::READONLY]);
         $item = $this->items()['health:gmail'];
         $this->assertSame('Gmail can only be read', $item['title']);
-        $this->assertSame('Expend can read your Gmail but can’t add its labels or write drafts there. Press Connect Gmail and allow Expend to change your email: it only ever adds its own labels and drafts.', $item['detail']);
+        $this->assertSame('Expend can read your Gmail but can’t add its labels or write drafts there. Press Reconnect Google and allow Expend to change your email: it only ever adds its own labels and drafts.', $item['detail']);
 
         // A check that finished, then none for over 3 hours (the last one failed, with its reason).
         Setting::put('gmail_scopes', [GmailClient::SCOPE]);
@@ -139,7 +139,7 @@ class GmailHealthTest extends TestCase
         $item = $this->items()['health:gmail'];
         $this->assertSame('Expend can’t see your Gmail since 1 Mar', $item['title']);
         $this->assertStringStartsWith('Gmail turned Expend away (', $item['detail']);
-        $this->assertStringEndsWith('Until it can see it, Expend won’t look for POs or say an invoice wasn’t sent. Press Connect Gmail in Settings › Integrations.', $item['detail']);
+        $this->assertStringEndsWith('Until it can see it, Expend won’t look for POs or say an invoice wasn’t sent. Press Reconnect Google in Settings › Integrations.', $item['detail']);
     }
 
     // 36
@@ -205,13 +205,13 @@ class GmailHealthTest extends TestCase
         $this->assertTrue($gmail['connected']);
         $this->assertSame(['since' => now()->toIso8601String(), 'why' => 'Gmail said no (403)'], $gmail['blind']);
 
-        // Not connected: the card's own Connect Gmail and steps show instead (the health item says "not connected").
+        // Not connected: the card's own connect button and steps show instead (the health item says "not connected").
         Setting::put('gmail_refresh_token', null);
         $this->assertNull($this->get('/settings/integrations')->assertOk()->viewData('page')['props']['gmail']['blind']);
 
         $source = (string) file_get_contents(resource_path('js/pages/settings/integrations.tsx'));
-        $this->assertMatchesRegularExpression('/\{gmail\.blind && \(.*?Expend can’t see your Gmail.*?router\.post\(\'\/settings\/gmail\/connect\'\)\}>\s*Connect Gmail\s*<\/Button>/s', $source);
-        $this->assertStringContainsString('(!gmail.connected || (!gmail.can_label && !gmail.blind))', $source, 'One Connect Gmail on the card at a time');
+        $this->assertMatchesRegularExpression('/\{gmail\.blind && \(.*?Expend can’t see your Gmail.*?router\.post\(\'\/settings\/gmail\/connect\'\)\}>\s*\{gmail\.button\}\s*<\/Button>/s', $source);
+        $this->assertStringContainsString('(!gmail.connected || (!gmail.can_label && !gmail.blind))', $source, 'One connect button on the card at a time');
     }
 
     // The check line: "Checking now…" from the press until the check finishes; a check that didn't finish says so in red

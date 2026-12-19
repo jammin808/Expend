@@ -85,7 +85,7 @@ pin     = 8 hex characters: a prefix of the content hash the claim relied on
 | `acct`, `sbal` | `accounts.id`, `statement_balances.id` | none | |
 | `doc` | `documents.id` | `documents.sha256` | facts are cited as `doc:55#f=rate@ab12cd34`, never by `document_facts.id` (rows are re-created on re-read) |
 | `gmail` | `gmail_messages.message_id` | none | |
-| `cal` | `calendar_events.event_key` | `calendar_event_versions.content_sha1` (M8) | `event_key` survives the hourly reload; row ids don't |
+| `cal` | `calendar_events.event_key` | `calendar_event_versions.content_sha1` (M8) | `event_key` survives the hourly reload; row ids don't. **As built (stage C, 17 Dec 2026):** `CalendarChanges` pins its subject as `cal:{event_key}@{content_sha1}` of the version it read (a file's item is unpinned) |
 | `travel`, `job`, `jday`, `cand`, `jfind`, `trip`, `rule` | the row id | none | |
 | `quick` | `quick_entries.id` | none | an expense or receipt from your phone (PLAN.md §6.12): "Your receipt from your phone · £12.50 parking · 25 Nov 2026", opening `/quick/entries/{id}` |
 | `inv` | `invoices.id` | `pdf_sha256` once issued | |
@@ -254,6 +254,20 @@ prefix) for rows written before the method column existed.
   until it's done, a reply whose conversation Gmail can't show then waiting for the next run; an email counts by its
   type, whatever kind an AI reading gave it. Their to-do keys hold the email's document id, not the event's, so a
   dismissal made before still fits its own email.
+  **Going back from stage C** (`migrate:rollback --step=6`, then the release before; README step 8 says it for the
+  owner): `2026_12_23_000101`'s `down` takes `App\Jobs\SyncCalendar`, `WriteOwnCalendar` and
+  `FetchCalendarAttachments` waiting in the database queue out (others stay); `000102` and `000104` delete the
+  `todo_dismissals` held under their rows' ids (`cal_moved:`, `cal_gone:`, `cal_accepted:`, `cal_file:`), since the ids
+  start over coming forward and an old Keep would hide a new item; `000103` drops only its own nullable columns from
+  `calendar_events` (rows and `calendar_job_links` stay). The versions go, so open "From your calendar" items are
+  forgotten (the owner deals with them first). Settings stay (`google_scopes`, `own_calendar_id`, `own_calendar_ids`,
+  `calendar_ics_url`): coming forward, `calendar_sources` is new, so the first read is full, and Expend's own calendar
+  is adopted by its id and its events by `expend=1` (no duplicates). The Expend calendar in Google is left as it was,
+  not updated, while the release before runs. A code-only rollback (the release before on this schema, then this one
+  again) is safe too: the release before's hourly feed load writes rows with `source_id` null; the first API read that
+  finds such rows made after the last full read, while ticked API calendars hold sync tokens, clears those tokens and
+  reads in full (`CalendarReader::afterOldCode`,
+  `calendar.sync_reset`, `reason: earlier_release`), so `sweepLeftovers` never empties the calendar.
 
 ### 3.2 New tables
 
@@ -363,6 +377,15 @@ Unique: (link, subject_ref).
 **`calendar_event_versions`** (M8, `2026_12_18_000001_acquisition_evidence.php`). `CalendarSync::load` deletes
 and reloads `calendar_events` every hour and keeps only the summary and location, so a cancelled or moved job is
 invisible today.
+
+**As built (stage C, 17 Dec 2026):** in its own migration, `2026_12_23_000102_create_calendar_event_versions.php`,
+written by `Calendar\CalendarVersions` from both the Google reader and the feed. Beyond the table below it has
+`source_id` (null when the calendar goes), `google_id`, `my_response` (needsAction, accepted, tentative, declined),
+`organiser_domain`, `all_day`, `current_since`, `superseded_at`, `missing_why` (gone, cancelled, source, switch,
+window) and `ai_verdict`, with unique (`event_key`, `content_sha1`); statuses are stored lower case. A change counts
+only once it has held across two whole checks of its calendar (`CalendarVersions::settled`), and only date changes,
+cancellations and your replies make findings; a version from the feed-to-Google switch, a calendar you unticked or
+one leaving the read window never does.
 
 | Column | Type |
 |---|---|
@@ -849,9 +872,11 @@ same finding instead of a new finding.
 | `rule.drift` | M4 | Rules the owner overrode at least twice in 90 days (from honest audit events since M2) | none | certain |
 | `tax.saving` | M4 | `TaxSavings::review` items with status action or check and a `saving_pence` | claimable | as reported |
 | `acct.unchecked`, `check.unverifiable` | M4 | Reconciler method `none`; verification `unverifiable` on money | none | n/a (info) |
-| `health.*` | M2, M4, M5 | Audit chain; `starling_last_result` failing; `calendar_synced_at` over 2 hours; mailbox blocked (`mailbox_last_result`); reads `waiting_budget` or failed on the cap; `failed_jobs` (`Detectors\Health`, M4, one detector covering six codes, and since stage M `health.gmail` as well: `Gmail\GmailHealth`, key `health:gmail`, for an ended connection, Gmail turning Expend away, a read-only connection, no check finished for 3 hours, or kept mail waiting over 24 hours to be read). A cycle step failing (`health.cycle_step`, `Detectors\CycleStepFailing`, M5) | none | n/a |
+| `health.*` | M2, M4, M5 | Audit chain; `starling_last_result` failing; `calendar_synced_at` over 2 hours; mailbox blocked (`mailbox_last_result`); reads `waiting_budget` or failed on the cap; `failed_jobs` (`Detectors\Health`, M4, one detector covering six codes, and since stage M `health.gmail` as well: `Gmail\GmailHealth`, key `health:gmail`, for an ended connection, Gmail turning Expend away, a read-only connection, no check finished for 3 hours, or kept mail waiting over 24 hours to be read). **Since stage C (17 Dec 2026)** `Detectors\Health` also covers `health.own_calendar` (Expend's own calendar in Google not written for over the set hours while it's on, key `health:own_calendar`) and `health.calendar_access` (a calendar or Drive permission the last sign-in didn't give, once it matters: you had it and lost it, or 14 days after the first calendar read since the update; key `health:calendar_access`, link `#google`); both are to-do only (`Intel\ToDoOnly::CODES`). `health.calendar` (the calendar not read for two hours) still reaches Telegram as before. A cycle step failing (`health.cycle_step`, `Detectors\CycleStepFailing`, M5) | none | n/a |
 | `year.locked_drift` | M4 | The lock snapshot's figures against `ReturnSummary::for` now | none | certain |
-| `calendar.job_changed` | M8 | A calendar version moved or set `STATUS:CANCELLED` while the job still has a booked stay, costs or no cancellation invoice | owed_to_you or at_risk | strong |
+| `calendar.job_changed` | M8 | A calendar version moved or set `STATUS:CANCELLED` while the job still has a booked stay, costs or no cancellation invoice. **As built (stage C, `Detectors\CalendarChanges`, group `calendar` "From your calendar", to-do only):** a job's entry moved to other dates (`cal_moved:{version}`, [Move the job] [Keep]), cancelled or gone while the job is booked (`cal_gone:{version}`, [Mark cancelled] [Keep the job]), one cancelled or gone entry of a job whose other days are still in your calendar (`cal_gone:{version}`, [Take that day off the job] with Undo, [Keep]; the job stays booked), or you said yes to a hold still pencilled (`cal_accepted:{version}`, [Mark confirmed]); settled versions only. When the press can't be one tap (a locked tax year, an invoiced job, days on more than one entry) the item says why and links to the job's days instead. As built its direction is none and its grade certain | owed_to_you or at_risk (as built: none) | strong (as built: certain) |
+| `calendar.po_entry` | stage C | A PO with no job whose start date is a day your calendar has on one booked job (`po_job:{document}:{job}`, [Link them] [Not this]); to-do only | none | possible |
+| `calendar.file_unshared` | stage C | A file on a work entry that Google Drive won't let your account open (`cal_file:{attachment}`, [Try again] [Not needed]); to-do only | none | certain |
 | `decision.evidence_changed` | M8 | An owner decision whose cited evidence pin changed (a booking amended after a stay was decided; a document re-read) | none | strong |
 | `receipt.waiting`, `receipt.which`, `receipt.second_copy`, `quick.photo_differs`, `quick.line_differs`, `quick.held`, `quick.maybe_card`, `quick.maybe_same`, `quick.photo_waiting` | quick add | `QuickEntryChecks` (one detector, group "From your phone", normal level): a business-card receipt with no bank line 7 days after a statement covers its day or after 21 days, with near misses (±15%, ±7 days) first; a receipt that fits more than one line, or a line that already has one; the photo's read against what you typed; a receipt whose figures changed after it went on a line you decided; an entry kept, not added (locked year, no rate, details missing, the same photo); a cash or personal-card cost against a card payment of the same amount within two days; the same amount twice within a day (skipped when two merchant names read from the photos differ); a photo still on the phone after 24 hours. It only reads, and `forEntry()` gives the phone's reply its warnings | unrecorded or at_risk (none for a photo still on the phone) | certain for your own entries' states; likely for `receipt.which` and `receipt.second_copy`; possible for `quick.photo_differs`, `quick.maybe_card` and `quick.maybe_same` |
 
@@ -1081,7 +1106,10 @@ in a locked year.
 3. Nothing irreversible is automatic: a kind without an undo handler has a ceiling of 2.
 4. Expend writes freely only to what it owns, and every such write is audited: its own Gmail labels ("✓ Invoiced"
    and, since 17 Dec 2026, "Expend/Needs you"), its own Google calendar and its own Gmail drafts (invoices,
-   reminders and, since 17 Dec 2026, PO requests). Sending anything to a client (invoices, reminders, replies, PO
+   reminders and, since 17 Dec 2026, PO requests). The own calendar is built (stage C, 17 Dec 2026): one calendar
+   named "Expend" that Expend made (`calendar.app.created`), written by `Calendar\OwnCalendarWriter` with no amounts,
+   audited `calendar.own_created`, `calendar.own_written` (counts per run), `calendar.own_deleted` and
+   `calendar.own_removed_in_google`; `Google\CalendarApi` refuses to write to any other calendar id. Sending anything to a client (invoices, reminders, replies, PO
    requests), changing the owner's own calendar entries and moving money always need the owner's press.
    *Amended 24 November 2026 by the owner's mail and calendar decision (docs/mail-and-calendar.md); before that,
    nothing left the app except the "✓ Invoiced" label.* Access is not autonomy: the Gmail and calendar permissions
@@ -1482,8 +1510,10 @@ for an invoice-to-job link (an issued invoice is never changed).
   `RecommendAlerts::NOT_ALERTED`), and kinds below the fold.
   A shadow run only counts what it would send. **Since stage M (17 Dec 2026)** `Intel\ToDoOnly` holds the rest:
   `ToDoOnly::NOT_ALERTED` (`invoice.reply`, `invoice.remittance`) are never alerted, and the to-do-only lists
-  (`ToDoOnly::CODES`, `ToDoOnly::GROUPS`, empty until stage C) keep a code or group off every Telegram message (alerts,
-  the morning report's message and `/todo`) while it stays on the to-do list and the report page.
+  (`ToDoOnly::CODES`, `ToDoOnly::GROUPS`) keep a code or group off every Telegram message (alerts,
+  the morning report's message, `/todo` and the Monday digest) while it stays on the to-do list and the report page.
+  **Since stage C (17 Dec 2026)** they hold `calendar.job_changed`, `calendar.po_entry`, `calendar.file_unshared`,
+  `health.own_calendar`, `health.calendar_access` and the group `calendar` ("From your calendar"): nothing about the calendar is ever on Telegram.
 - **Buttons:** Snooze a week and Not relevant with preset reasons ("Both charges were real", "Refunded", "Not
   mine", "Other") from M3; Undo an act or the run from M9; Allow / Not yet on promotion offers (the first promotion
   of a kind needs the web); `/pause` and `/resume`.
@@ -1493,7 +1523,11 @@ for an invoice-to-job link (an issued invoice is never changed).
   whose data wouldn't fit is left out, never cut; "Snooze a week" decides something, so an old 3-part snooze button is
   refused; a press on something already settled says "Already dealt with". Since 17 Dec 2026 a press on changed state
   answers "This has changed since this message, so nothing was done: check it on the to-do list.", with [Open the
-  to-do list] under the message (the toast has the words only).
+  to-do list] under the message (the toast has the words only). Stage C's buttons `cal` (move, unmove, keep, cancel, dropday, undropday, confirm, unconfirm), `calpo` and `calfile`
+  (`Calendar\ChangeActions`) are fingerprinted the same way on the to-do list (`Fingerprints`, from
+  `ChangeActions::state`: the version's `content_sha1`, superseded and missing times, the entry's job link and the
+  job's days or status; for `calpo` the document's job; for `calfile` the file's status), though they never reach
+  Telegram.
 - Only the paired chat is accepted (as today). The channel is recorded in the audit context.
 - **As built (clients, jobs and invoices, 25 Nov 2026):** `ledger:job-finished` asks "Arena load-in: last day was
   yesterday. All done?" with [Done] [Not yet] / [Cancelled] [Open the job], once per job and finish
@@ -2037,6 +2071,11 @@ later milestone rebases on whatever has merged. Task 52 (job opportunities, PO c
   - Reconciler in the pocket's own currency.
 - **Detectors:** `calendar.job_changed` and `decision.evidence_changed`.
 - **Privacy:** `Intel\Redactor` on discovery prompts.
+- **As built for the calendar (stage C, 17 Dec 2026):** `calendar_event_versions` came with stage C
+  (`2026_12_23_000102_create_calendar_event_versions.php`, section 3.2), with `calendar_sources`,
+  `calendar_attachments`, `calendar_invites`, `own_calendar_events` and nullable columns on `calendar_events`
+  (`2026_12_23_000101`, `000103` to `000106`). `calendar.job_changed` is one of three codes of
+  `Detectors\CalendarChanges` (section 4.4), all to-do only.
 
 **Files.**
 

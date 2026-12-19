@@ -776,7 +776,7 @@ function IssuedScreen({
                             {!issued.gmail && (
                                 <p className="text-muted-foreground text-xs">
                                     <Link className="underline" href="/settings/integrations#gmail">
-                                        Connect Gmail
+                                        Reconnect Google
                                     </Link>{' '}
                                     to put invoices in the booking conversation.
                                 </p>

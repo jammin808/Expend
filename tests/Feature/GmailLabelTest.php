@@ -166,7 +166,8 @@ class GmailLabelTest extends TestCase
     {
         Setting::put('google_client_id', 'abc.apps.googleusercontent.com');
         parse_str(parse_url(GmailClient::authUrl(), PHP_URL_QUERY), $q);
-        $this->assertSame('https://www.googleapis.com/auth/gmail.modify', $q['scope']);
+        // Gmail's scope comes first; Stage C adds the calendar and Drive ones after it.
+        $this->assertSame('https://www.googleapis.com/auth/gmail.modify', explode(' ', $q['scope'])[0]);
         $this->assertTrue(GmailClient::canModify());
         $this->assertInstanceOf(Document::class, new Document);
     }
@@ -190,7 +191,7 @@ class GmailLabelTest extends TestCase
             GmailClient::search('from:x');
             $this->fail('Should have stopped');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('Press Connect Gmail to carry on', $e->getMessage());
+            $this->assertStringContainsString('Press Reconnect Google to carry on', $e->getMessage());
             $this->assertSame(401, $e->getCode());
         }
 

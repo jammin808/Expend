@@ -9,6 +9,7 @@ use App\Domain\Clients\ClientDomains;
 use App\Domain\Clients\ClientIds;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailDrafts;
+use App\Domain\Google\GoogleAuth;
 use App\Domain\Google\GoogleError;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Jobs\JobCreator;
@@ -1000,7 +1001,7 @@ final class InvoiceEmails
     private function assertCanUse(): void
     {
         if (! self::canUse()) {
-            throw new InvalidArgumentException('Connect Gmail (with permission to write drafts) to put invoices in the booking conversation: issue it only, or email it from Expend.');
+            throw new InvalidArgumentException('Press '.GoogleAuth::BUTTON.' and allow Expend to write drafts to put invoices in the booking conversation: issue it only, or email it from Expend.');
         }
     }
 

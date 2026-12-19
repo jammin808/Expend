@@ -2,6 +2,7 @@
 
 namespace App\Domain\Gmail;
 
+use App\Domain\Calendar\InviteReader;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Google\GoogleAuth;
@@ -192,6 +193,12 @@ final class GmailScanner
             ]);
         } catch (UniqueConstraintViolationException) {
             return null; // another run kept the same email at the same moment: it's kept once
+        }
+        // Its invitations (Calendar\InviteReader) learn their conversation now, for an invoice's booking thread.
+        try {
+            InviteReader::inThread($document, $message['thread_id'] ?? null);
+        } catch (Throwable $e) {
+            report($e);
         }
 
         // A booking from a hotel or travel company found by a job's search is read as a stay or journey too.

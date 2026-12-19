@@ -97,6 +97,10 @@ final class Grades
         'quick.maybe_card' => [self::POSSIBLE, 'A cash or personal-card cost and a card payment of the same amount within two days'],
         'quick.maybe_same' => [self::POSSIBLE, 'Two records of the same amount within a day'],
         'quick.photo_waiting' => [self::CERTAIN, 'Your entry, sent without its photo'],
+        // Stage C: from your calendar (to-do items only, never on Telegram: ToDoOnly).
+        'calendar.job_changed' => [self::CERTAIN, 'Your calendar entry, checked twice, and your job'],
+        'calendar.po_entry' => [self::POSSIBLE, 'The PO’s date and your calendar entry on a job'],
+        'calendar.file_unshared' => [self::CERTAIN, 'Google Drive’s answer for the file'],
     ];
 
     public static function valid(?string $grade): bool

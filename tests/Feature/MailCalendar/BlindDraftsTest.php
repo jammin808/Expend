@@ -92,7 +92,7 @@ class BlindDraftsTest extends TestCase
         $words = GmailHealth::words($state);
         $this->assertSame('Gmail can only be read since 6 Jun', $words['title']);
         $this->assertSame('Expend reads your Gmail and still looks for POs, but it can’t check its drafts, so it can’t tell whether the invoice waiting there went. '
-            .'Until it can, it won’t say it wasn’t sent. Press Connect Gmail and allow Expend to change your email: it only ever adds its own labels and drafts.', $words['detail']);
+            .'Until it can, it won’t say it wasn’t sent. Press Reconnect Google and allow Expend to change your email: it only ever adds its own labels and drafts.', $words['detail']);
 
         $this->at('2026-06-06 09:13');
         $this->artisan('ledger:invoice-nudges')->assertSuccessful();

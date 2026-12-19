@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailScanner;
+use App\Domain\Google\GoogleAuth;
 use App\Domain\Matching\Suggester;
 use App\Domain\Travel\TravelMatcher;
 use App\Jobs\ReadTravelEmail;
@@ -68,7 +69,7 @@ class TravelController extends Controller
     {
         $data = $request->validate(['tax_year' => 'required|string|max:7', 'searches' => 'array', 'searches.*' => Rule::in(array_keys(GmailScanner::SEARCHES))]);
         if (! GmailClient::connected()) {
-            return back()->with('error', 'Connect Gmail first, in Settings › Integrations.');
+            return back()->with('error', 'Gmail isn’t connected: press '.GoogleAuth::BUTTON.' in Settings › Integrations.');
         }
         $label = UkTaxYear::fromLabel($data['tax_year'])->label();
         foreach ($data['searches'] ?? ['hotels', 'travel'] as $search) {

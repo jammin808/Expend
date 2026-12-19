@@ -287,7 +287,9 @@ class AutoReadTest extends TestCase
 
         $email = $this->email('Invitation: Arena load-in');
         $sent = collect($ai->requests)->map(fn (array $r) => json_encode($r['messages'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
-        $this->assertGreaterThanOrEqual(2, $sent->count(), 'The email and its calendar file');
+        // Stage C (C3): the calendar file itself is never sent to the AI (Calendar\InviteReader reads it exactly).
+        $this->assertCount(1, $sent, 'The email only, not its calendar file');
+        $this->assertStringNotContainsString('BEGIN:VCALENDAR', $sent[0]);
         $mail = $sent->first(fn (string $s) => str_contains($s, 'You have been invited'));
         $this->assertNotNull($mail);
         $this->assertStringContainsString('producer@acme-events.example.test', $mail, 'The sender stays');

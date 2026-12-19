@@ -3,7 +3,11 @@
 namespace App\Domain\Intel\Detectors;
 
 use App\Domain\Banks\StarlingSync;
+use App\Domain\Calendar\CalendarReader;
 use App\Domain\Gmail\GmailHealth;
+use App\Domain\Google\CalendarApi;
+use App\Domain\Google\DriveApi;
+use App\Domain\Google\GoogleAuth;
 use App\Domain\Intel\Contracts\CoversCodes;
 use App\Domain\Intel\Contracts\Detector;
 use App\Domain\Intel\Coverage;
@@ -11,6 +15,8 @@ use App\Domain\Intel\Cycle\CycleContext;
 use App\Domain\Intel\FindingDraft;
 use App\Domain\Mail\MailboxFetcher;
 use App\Domain\Todo\TodoList;
+use App\Models\AuditEvent;
+use App\Models\CalendarSource;
 use App\Models\Document;
 use App\Models\GmailMessage;
 use App\Models\Setting;
@@ -39,9 +45,24 @@ final class Health implements CoversCodes, Detector
 {
     public const CODE = 'health';
 
-    public const VERSION = 2;
+    public const VERSION = 3;
 
-    public const CODES = ['health.audit_chain', 'health.starling', 'health.calendar', 'health.mailbox', 'health.failed_jobs', 'health.ai_cap', 'health.gmail'];
+    public const CODES = ['health.audit_chain', 'health.starling', 'health.calendar', 'health.mailbox', 'health.failed_jobs', 'health.ai_cap', 'health.gmail',
+        'health.own_calendar', 'health.calendar_access'];
+
+    /** Expend's own calendar in Google failing for longer than this many hours is listed. */
+    public const OWN_CALENDAR_HOURS = 2;
+
+    /** A Google permission Stage C needs and the last sign-in didn't give is listed this many days after it arrived. */
+    public const SCOPE_GRACE_DAYS = 14;
+
+    /** What Expend can't do without each of the calendar and Drive permissions, in health.calendar's words. */
+    public const SCOPE_WORDS = [
+        CalendarApi::EVENTS => 'read your calendars',
+        CalendarApi::LIST => 'see which calendars you have',
+        CalendarApi::OWN => 'keep its own Expend calendar',
+        DriveApi::READ => 'open files attached to calendar entries',
+    ];
 
     /** Where the mailbox fetch keeps how it last went: {ok: bool, at: ISO time, error?: string}. */
     public const MAILBOX_RESULT = 'mailbox_last_result';
@@ -81,7 +102,8 @@ final class Health implements CoversCodes, Detector
         $this->coverage = [];
         $drafts = [];
         foreach (['health.audit_chain' => 'audit', 'health.starling' => 'starling', 'health.calendar' => 'calendar', 'health.mailbox' => 'mailbox',
-            'health.failed_jobs' => 'failedJobs', 'health.ai_cap' => 'aiCap', 'health.gmail' => 'gmail'] as $code => $check) {
+            'health.failed_jobs' => 'failedJobs', 'health.ai_cap' => 'aiCap', 'health.gmail' => 'gmail', 'health.own_calendar' => 'ownCalendar',
+            'health.calendar_access' => 'calendarAccess'] as $code => $check) {
             try {
                 $found = $this->{$check}();
                 if ($found !== null) {
@@ -137,20 +159,155 @@ final class Health implements CoversCodes, Detector
             .'Check the connection in Settings › Integrations, or import the statement yourself.', '/settings/integrations', 'set:starling_last_result');
     }
 
+    /**
+     * Your calendar not read as it should be (Stage C, design section 12). With Google's own reading (api), the oldest
+     * last whole read of a ticked calendar more than TodoList::CALENDAR_STALE_HOURS hours ago, with its last error;
+     * with the secret address (ics), the last read, as before (this one may reach Telegram, as it did before Stage C).
+     */
     private function calendar(): ?FindingDraft
     {
-        if (! Setting::get('calendar_ics_url')) {
+        $stale = match (CalendarReader::mode()) {
+            'api' => $this->apiStale(),
+            'ics' => $this->feedStale(),
+            default => null,
+        };
+
+        return $stale === null ? null : $this->draft('health:calendar', 'health.calendar', $stale['title'], $stale['detail'], '/settings/integrations#calendar', $stale['subject']);
+    }
+
+    /**
+     * The calendar and Drive permissions the last sign-in didn't give, once they matter: you had one and lost it, or
+     * they arrived SCOPE_GRACE_DAYS days ago and you haven't reconnected (until then the Settings banner asks, not an
+     * alarm). Its own code (health.calendar_access, in ToDoOnly::CODES): about the calendar, so never on Telegram.
+     */
+    private function calendarAccess(): ?FindingDraft
+    {
+        $missing = $this->missingScopes();
+        if ($missing === []) {
             return null;
         }
+
+        return $this->draft('health:calendar_access', 'health.calendar_access', 'Expend can’t '.self::orList(array_map(fn ($s) => self::SCOPE_WORDS[$s], $missing)),
+            'Press '.GoogleAuth::button().' in Settings › Integrations and tick every box.', '/settings/integrations#google', 'set:google_scopes');
+    }
+
+    /** @return array{title: string, detail: string, subject: string}|null */
+    private function apiStale(): ?array
+    {
+        $limit = now()->subHours(TodoList::CALENDAR_STALE_HOURS);
+        $sources = CalendarSource::query()->api()->ticked()->get();
+        $oldest = null;
+        $never = false;
+        foreach ($sources as $source) {
+            if ($source->last_ok_at === null) {
+                $never = $never || ($source->created_at !== null && $source->created_at->lt($limit));
+
+                continue;
+            }
+            if ($oldest === null || $source->last_ok_at->lt($oldest)) {
+                $oldest = $source->last_ok_at;
+            }
+        }
+        if ($sources->isEmpty()) {
+            // Google lets Expend read the calendar, but no calendar has been read since: as long as the connection.
+            $connected = Setting::get('gmail_connected_at');
+            $never = is_string($connected) && $connected !== '' && CarbonImmutable::parse($connected)->lt($limit);
+        }
+        if (! $never && ($oldest === null || ! $oldest->lt($limit))) {
+            return null;
+        }
+        $error = $sources->filter(fn (CalendarSource $s) => filled($s->last_error))->sortByDesc(fn (CalendarSource $s) => $s->last_error_at?->getTimestamp() ?? 0)->first()?->last_error
+            ?? (data_get(Setting::get('calendar_last_result'), 'ok') === false ? data_get(Setting::get('calendar_last_result'), 'message') : null);
+        $error = is_string($error) && trim($error) !== '' ? rtrim(trim($error), '.').'. ' : '';
+
+        return ['title' => $oldest !== null ? 'Calendar not updated since '.self::london($oldest->toIso8601String())->format('j M, H:i') : 'Calendar not updated yet',
+            'detail' => 'Expend reads your Google calendar every 15 minutes. '.$error.'Check Settings › Integrations › Calendar.', 'subject' => 'set:calendar_last_result'];
+    }
+
+    /** @return array{title: string, detail: string, subject: string}|null */
+    private function feedStale(): ?array
+    {
         $synced = Setting::get('calendar_synced_at');
         $at = is_string($synced) && $synced !== '' ? self::london($synced) : null;
         if ($at !== null && ! $at->lt(now()->subHours(TodoList::CALENDAR_STALE_HOURS))) {
             return null;
         }
 
-        return $this->draft('health:calendar', 'health.calendar', $at ? 'Calendar not updated since '.$at->format('j M, H:i') : 'Calendar not updated yet',
-            'It’s read from your calendar link every hour, and jobs are found from it. Check the link in Settings › Ledger still works: calendar apps sometimes issue a new one.',
-            '/settings/ledger', 'set:calendar_synced_at');
+        return ['title' => $at ? 'Calendar not updated since '.$at->format('j M, H:i') : 'Calendar not updated yet',
+            'detail' => 'It’s read from your calendar’s secret address every hour, and jobs are found from it. Check the address in Settings › Integrations › Calendar '
+                .'still works: calendar apps sometimes issue a new one.', 'subject' => 'set:calendar_synced_at'];
+    }
+
+    /**
+     * The calendar and Drive permissions the last sign-in didn't give, once they matter: only with a Google connection,
+     * and only for one you had at an earlier sign-in (lost), or all of them once SCOPE_GRACE_DAYS days have passed since
+     * Expend first read your calendar this way or that (the first calendar row: about when they arrived).
+     *
+     * @return list<string>
+     */
+    private function missingScopes(): array
+    {
+        if (! GoogleAuth::connected()) {
+            return [];
+        }
+        $missing = array_values(array_filter(array_keys(self::SCOPE_WORDS), fn (string $scope) => ! GoogleAuth::allows($scope)));
+        if ($missing === []) {
+            return [];
+        }
+        $since = CalendarSource::query()->min('created_at');
+        if ($since !== null && CarbonImmutable::parse($since)->lte(now()->subDays(self::SCOPE_GRACE_DAYS))) {
+            return $missing;
+        }
+        $had = [];
+        foreach (AuditEvent::query()->where('action', 'settings.google_connected')->orderByDesc('id')->limit(20)->get(['after']) as $event) {
+            foreach ((array) ($event->after['granted'] ?? []) as $short) {
+                $had[$short] = true;
+            }
+        }
+
+        return array_values(array_filter($missing, function (string $scope) use ($had) {
+            foreach ([$scope, ...(GoogleAuth::ALSO[$scope] ?? [])] as $one) {
+                if (isset($had[GoogleAuth::shortName($one)])) {
+                    return true;
+                }
+            }
+
+            return false;
+        }));
+    }
+
+    /** "a", "a or b", "a, b or c". */
+    private static function orList(array $words): string
+    {
+        $last = array_pop($words);
+
+        return $words === [] ? (string) $last : implode(', ', $words).' or '.$last;
+    }
+
+    /**
+     * Expend's own calendar in Google not being written (own_calendar_result.ok false) for more than OWN_CALENDAR_HOURS
+     * hours, while it's on: since failing_since when the writer keeps it, else since the result's time.
+     */
+    private function ownCalendar(): ?FindingDraft
+    {
+        $result = Setting::get('own_calendar_result');
+        if (! is_array($result) || ($result['ok'] ?? true) !== false || ! Setting::get('own_calendar_on')) {
+            return null;
+        }
+        $since = $result['failing_since'] ?? $result['at'] ?? null;
+        try {
+            $since = is_string($since) && $since !== '' ? CarbonImmutable::parse($since) : null;
+        } catch (Throwable) {
+            $since = null;
+        }
+        if ($since === null || ! $since->lt(now()->subHours(self::OWN_CALENDAR_HOURS))) {
+            return null;
+        }
+        $message = trim((string) ($result['message'] ?? ''));
+
+        return $this->draft('health:own_calendar', 'health.own_calendar', 'Expend’s calendar in Google isn’t updating',
+            $message !== '' ? $message : 'Expend couldn’t write its own calendar in Google. Check Settings › Integrations › Calendar.',
+            '/settings/integrations#calendar', 'set:own_calendar_result');
     }
 
     /**
@@ -186,7 +343,8 @@ final class Health implements CoversCodes, Detector
         $name = class_basename((string) (json_decode((string) $last->payload, true)['displayName'] ?? ''));
         $what = ['ReadDocument' => 'reading a document', 'ReadTravelEmail' => 'reading a booking email', 'ScanGmail' => 'a Gmail search', 'FindJobs' => 'the job finder',
             'SyncGmailLabels' => 'the Gmail labels', 'GatherFromGmail' => 'gathering a job’s emails', 'GatherForJob' => 'gathering a job’s records', 'HandleTelegramUpdate' => 'a Telegram message',
-            'RunCycleStep' => 'a step of the nightly check', 'CheckGmail' => 'checking Gmail'][$name] ?? ($name ?: 'a task');
+            'RunCycleStep' => 'a step of the nightly check', 'CheckGmail' => 'checking Gmail', 'SyncCalendar' => 'reading your calendar',
+            'WriteOwnCalendar' => 'writing Expend’s calendar', 'FetchCalendarAttachments' => 'fetching files from calendar entries'][$name] ?? ($name ?: 'a task');
 
         return $this->draft('health:failed_jobs:'.$last->id, 'health.failed_jobs', $failed.' background '.($failed === 1 ? 'task' : 'tasks').' failed in the last week',
             'The newest: '.$what.($last->failed_at ? ', '.self::london((string) $last->failed_at)->format('j M Y, H:i') : '').'. '

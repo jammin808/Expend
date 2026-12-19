@@ -13,7 +13,7 @@ class DocumentArrival extends Model
 {
     public const UPDATED_AT = null;
 
-    public const CHANNELS = ['upload', 'email', 'gmail', 'telegram'];
+    public const CHANNELS = ['upload', 'email', 'gmail', 'telegram', 'drive'];
 
     /** Why it was kept, in words (the reason codes of GmailChangeCheck, the PO searches, the mailbox). */
     public const WORDS = [
@@ -34,6 +34,7 @@ class DocumentArrival extends Model
         'broad' => 'Found by the job’s Gmail search',
         'forwarded' => 'Forwarded to your Expend mailbox',
         'held' => 'Forwarded, held for you to approve',
+        'calendar_file' => 'Attached to a calendar entry',
     ];
 
     /** The built-in searches' names in "Found by the … search". */

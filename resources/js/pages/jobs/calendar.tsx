@@ -1,8 +1,9 @@
 import { DayStrip, revealStrip } from '@/components/calendar-pick/day-strip';
+import { EntryChips, EntryFiles, EntryHistory } from '@/components/calendar-pick/entry-extras';
 import { entriesByDate, MonthGrid } from '@/components/calendar-pick/month-grid';
 import { PickBar } from '@/components/calendar-pick/pick-bar';
 import { hasEdits, PICKED_DAYS_KEPT, PickReview, type ReviewDraft } from '@/components/calendar-pick/pick-review';
-import { ResponsiveSheet } from '@/components/calendar-pick/responsive-sheet';
+import { ResponsiveSheet, SheetBody } from '@/components/calendar-pick/responsive-sheet';
 import { type JobDayMark, type LockedYear, type MonthEntry } from '@/components/calendar-pick/types';
 import { CALENDAR_KEY, useDayPick } from '@/components/calendar-pick/use-day-pick';
 import { useMinWidth } from '@/components/calendar-pick/use-min-width';
@@ -11,8 +12,8 @@ import { DoneButton } from '@/components/done-prompt';
 import { JobForm } from '@/components/job-form';
 import { JobsTabs } from '@/components/jobs-tabs';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import AppLayout from '@/layouts/app-layout';
+import { afterFirstPage } from '@/lib/back-guard';
 import { entryPicked, fillDates, includedEntries, monthOf, plural, shiftMonth } from '@/lib/day-pick';
 import { datesBetween, londonToday } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -118,15 +119,32 @@ export default function JobCalendar({
     job_days?: Record<string, JobDayMark[]>;
     locked_years?: LockedYear[];
 }) {
-    const [open, setOpen] = useState<Entry | null>(() => (opening ? (events.find((e) => e.key === opening.key) ?? null) : null));
-    // Opened once per arrival: the address loses ?entry= and &job= straight away, so an action in the entry that comes
-    // back to this page (Not a job, Not part of this job) doesn't open the same entry again.
+    const [open, setOpen] = useState<Entry | null>(null);
+    // The entry to open on arrival (and the job it may be part of), as the page first came: the address loses ?entry=
+    // and &job= when it opens, so an action in the entry that comes back to this page (Not a job, Not part of this
+    // job) doesn't open the same entry again. It opens once Inertia has put the page on the history: the address is
+    // changed in place first, then the sheet puts its own entry over it, so one Back closes it and the next leaves the
+    // page. Inertia's own copy of the page follows.
+    const [arrival] = useState(opening);
     useEffect(() => {
-        if (!opening) return;
-        const url = new URL(window.location.href);
-        url.searchParams.delete('entry');
-        url.searchParams.delete('job');
-        router.replace({ url: url.pathname + url.search, props: (props) => ({ ...props, open: null }), preserveState: true, preserveScroll: true });
+        if (!arrival) return;
+        return afterFirstPage(() => {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('entry');
+            url.searchParams.delete('job');
+            try {
+                window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+            } catch {
+                // Inertia's replace below still changes it.
+            }
+            router.replace({
+                url: url.pathname + url.search,
+                props: (props) => ({ ...props, open: null }),
+                preserveState: true,
+                preserveScroll: true,
+            });
+            setOpen(events.find((e) => e.key === arrival.key) ?? null);
+        });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     const [workOnly, setWorkOnly] = useState(false);
@@ -279,7 +297,7 @@ export default function JobCalendar({
                 {days.length === 0 && (
                     <p className="text-muted-foreground rounded-xl border p-6 text-center text-sm">
                         {events.length === 0
-                            ? 'No calendar entries this month. Add your calendar in Settings › Ledger, then sync it.'
+                            ? 'No calendar entries this month. Connect your calendar in Settings › Integrations › Calendar, then sync it.'
                             : 'Nothing that looks like work this month.'}
                     </p>
                 )}
@@ -380,16 +398,17 @@ export default function JobCalendar({
                 )}
             </ResponsiveSheet>
 
-            <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
-                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-                    {open && (
+            {/* The entry's sheet: the phone's Back closes it (and the page stays), with a close button big enough to hit. */}
+            <ResponsiveSheet open={!!open} onOpenChange={(o) => !o && setOpen(null)} title={open?.summary ?? ''} closeOnBack>
+                {open && (
+                    <SheetBody className="grid gap-4">
                         <EntryPanel
                             key={open.key + open.date}
                             e={open}
                             jobs={jobs}
                             clients={clients}
                             today={today}
-                            partOf={opening?.key === open.key && jobs.some((j) => j.id === opening.job_id) ? opening.job_id : null}
+                            partOf={arrival?.key === open.key && jobs.some((j) => j.id === arrival.job_id) ? arrival.job_id : null}
                             picked={pick.dates.length}
                             onPickDays={(e, fresh) => {
                                 if (fresh) pick.startWith(e);
@@ -398,9 +417,9 @@ export default function JobCalendar({
                             }}
                             onDone={() => setOpen(null)}
                         />
-                    )}
-                </DialogContent>
-            </Dialog>
+                    </SheetBody>
+                )}
+            </ResponsiveSheet>
         </AppLayout>
     );
 }
@@ -499,15 +518,13 @@ function EntryPanel({
 
     return (
         <>
-            <DialogHeader>
-                <DialogTitle>{e.summary}</DialogTitle>
-            </DialogHeader>
-            <p className="text-muted-foreground -mt-2 text-sm">
+            <p className="text-muted-foreground text-sm">
                 {dayLabel(e.date)}
                 {e.last_day !== e.date ? ` to ${dayLabel(e.last_day)}` : ''}
                 {e.start_time ? ` · ${e.start_time}${e.end_time ? '–' + e.end_time : ''}` : ''}
                 {e.location ? ` · ${e.location}` : ''}
             </p>
+            <EntryChips e={e} />
 
             {e.job ? (
                 <div className="space-y-3 text-sm">
@@ -532,6 +549,9 @@ function EntryPanel({
                         </Button>
                     </div>
                 </div>
+            ) : e.from_gmail ? (
+                // A hotel or flight Google copied from Gmail: shown, never a job (no "This is a job" here).
+                <p className="text-muted-foreground text-sm">Google added this from an email. Expend shows it but never makes a job of it.</p>
             ) : (
                 <div className="space-y-4">
                     <div className="flex flex-wrap gap-1 border-b text-sm" role="tablist">
@@ -547,7 +567,7 @@ function EntryPanel({
                                 aria-selected={mode === m}
                                 onClick={() => setMode(m)}
                                 className={cn(
-                                    '-mb-px border-b-2 px-3 py-2',
+                                    '-mb-px min-h-10 border-b-2 px-3 py-2',
                                     mode === m ? 'border-foreground font-medium' : 'text-muted-foreground border-transparent',
                                 )}
                             >
@@ -668,6 +688,8 @@ function EntryPanel({
                     )}
                 </div>
             )}
+            <EntryFiles e={e} />
+            <EntryHistory e={e} />
         </>
     );
 }

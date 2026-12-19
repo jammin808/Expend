@@ -2,6 +2,8 @@
 
 namespace App\Domain\Ai;
 
+use App\Domain\Calendar\EntryClient;
+use App\Domain\Calendar\Guests;
 use App\Domain\Documents\Grounding;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Income\Lines;
@@ -35,6 +37,7 @@ use App\Domain\Todo\TodoList;
 use App\Models\Allocation;
 use App\Models\BankTransaction;
 use App\Models\CalendarEvent;
+use App\Models\CalendarSource;
 use App\Models\Category;
 use App\Models\Client;
 use App\Models\Document;
@@ -129,7 +132,8 @@ final class AssistantTools
                 'inputSchema' => $obj(['date_from' => $str, 'date_to' => $str, 'query' => $str])],
             ['name' => 'job_sheet', 'description' => 'Everything about one job: dates, times, venue, travel, accommodation, contacts and other details read from documents (each marked verified or not, with its source), hotel stays and journeys found in Gmail with their booking references, linked costs and income, mileage, documents and invoices.',
                 'inputSchema' => $obj(['job_id' => $int], ['job_id'])],
-            ['name' => 'calendar', 'description' => 'Calendar entries and jobs between two dates. A job is listed only when one of its days falls in them (days_in_these_dates); the days between a rig and a de-rig aren\'t job days.',
+            ['name' => 'calendar', 'description' => 'Calendar entries and jobs between two dates. A job is listed only when one of its days falls in them (days_in_these_dates); the days between a rig and a de-rig aren\'t job days. '
+                .'An entry may say status tentative (pencilled), your_reply (yes, maybe, no, not yet), its client, from_gmail (a hotel or flight Google copied from Gmail: not a job) and which calendar.',
                 'inputSchema' => $obj(['date_from' => $str, 'date_to' => $str], ['date_from', 'date_to'])],
             ['name' => 'search_documents', 'description' => 'Find documents (POs, job invites, production packs, call sheets, bookings, receipts, emails) by words, kind or job.',
                 'inputSchema' => $obj(['query' => $str, 'kind' => ['type' => 'string', 'enum' => array_keys(Document::KINDS)], 'job_id' => $int, 'limit' => $int])],
@@ -770,6 +774,12 @@ final class AssistantTools
             $to = $from->addDays(120);
         }
         $after = $to->addDay();
+        // Stage C: your reply, whether it's pencilled, the client and which calendar; never organiser or guest domains,
+        // never the description, and any address in the words masked.
+        $byClient = new EntryClient(Client::query()->pluck('name', 'id')->filter()->all());
+        $ticked = CalendarSource::query()->ticked()->pluck('name', 'id');
+        $sources = $ticked->count() > 1 ? $ticked->all() : [];
+        $replies = ['accepted' => 'yes', 'tentative' => 'maybe', 'declined' => 'no', 'needsAction' => 'not yet'];
 
         return [
             'from' => $from->format('Y-m-d'), 'to' => $to->format('Y-m-d'),
@@ -778,11 +788,16 @@ final class AssistantTools
                     ->where(fn ($q) => $q->where('all_day', false)->where('starts_at', '>=', $from->utc()->format('Y-m-d H:i:s'))->where('starts_at', '<', $after->utc()->format('Y-m-d H:i:s')))
                     ->orWhere(fn ($q) => $q->where('all_day', true)->where('starts_at', '>=', $from->format('Y-m-d 00:00:00'))->where('starts_at', '<', $after->format('Y-m-d 00:00:00'))))
                 ->orderBy('starts_at')->limit(100)->get()
-                ->map(fn (CalendarEvent $e) => [
+                ->map(fn (CalendarEvent $e) => array_filter([
                     'when' => $e->all_day ? $e->day() : $e->localStart()->format('Y-m-d H:i'),
                     'until' => $e->all_day ? $e->lastDay()->format('Y-m-d') : $e->localEnd()?->format('Y-m-d H:i'),
-                    'what' => $e->summary, 'where' => $e->location,
-                ])->all(),
+                    'what' => $e->summary !== null ? Guests::strip($e->summary) : null, 'where' => $e->location !== null ? Guests::strip($e->location) : null,
+                    'status' => $e->status === 'tentative' ? 'tentative' : null,
+                    'your_reply' => $replies[$e->my_response] ?? null,
+                    'client' => $byClient->for($e),
+                    'from_gmail' => $e->isFromGmail() ?: null,
+                    'calendar' => $e->source_id !== null ? ($sources[$e->source_id] ?? null) : null,
+                ], fn ($v) => $v !== null) + ['what' => null])->all(),
             // Jobs with a day in these dates (the days between a rig and a de-rig aren't the job's), with those days.
             'jobs' => WorkJob::query()->with('days')->whereDate('starts_on', '<=', $to->format('Y-m-d'))->whereDate('ends_on', '>=', $from->format('Y-m-d'))->orderBy('starts_on')->get()
                 ->map(fn (WorkJob $j) => [$j, collect($j->dayList())->filter(fn ($d) => $d['date'] >= $from->format('Y-m-d') && $d['date'] <= $to->format('Y-m-d'))->values()->all()])

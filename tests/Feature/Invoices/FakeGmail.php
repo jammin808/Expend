@@ -90,7 +90,8 @@ final class FakeGmail
     private const SYSTEM_LABELS = ['INBOX', 'SENT', 'DRAFT', 'SPAM', 'TRASH', 'CHAT', 'UNREAD', 'STARRED', 'IMPORTANT',
         'CATEGORY_PERSONAL', 'CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
 
-    public static function install(): self
+    /** $fakeHttp false: the caller answers HTTP itself and hands Gmail's requests to answer() (FakeCalendar does). */
+    public static function install(bool $fakeHttp = true): self
     {
         Setting::put('gmail_refresh_token', 'rt');
         Setting::put('gmail_access_token', 'at');
@@ -99,7 +100,9 @@ final class FakeGmail
         Setting::put('gmail_account', self::ACCOUNT);
         Setting::put('gmail_label_invoiced', false); // the ✓ Invoiced label has its own tests
         $gmail = new self;
-        Http::fake(fn (Request $request, array $options = []) => $gmail->answer($request, $options));
+        if ($fakeHttp) {
+            Http::fake(fn (Request $request, array $options = []) => $gmail->answer($request, $options));
+        }
 
         return $gmail;
     }

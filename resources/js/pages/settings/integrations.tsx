@@ -1,6 +1,8 @@
 import { askFirst } from '@/components/confirm-sheet';
 import HeadingSmall from '@/components/heading-small';
 import { NativeSelect } from '@/components/native-select';
+import CalendarSettings from '@/components/settings/calendar-settings';
+import GoogleAccessBlock, { GoogleBanner } from '@/components/settings/google-access';
 import { toast } from '@/components/toaster';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -10,10 +12,14 @@ import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
 import SettingsLayout from '@/layouts/settings/layout';
 import { londonToday } from '@/lib/format';
+import { type CalendarSettings as CalendarProps, type GoogleAccess } from '@/types/calendar';
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 interface Props {
+    /** Stage C: what Google lets Expend do (the block above Gmail), and the Calendar block. */
+    google: GoogleAccess;
+    calendar: CalendarProps;
     ai: {
         key_set: boolean;
         key_from_env: boolean;
@@ -54,8 +60,12 @@ interface Props {
         account: string | null;
         client_id: string | null;
         redirect_uri: string;
+        /** The connect button's words: "Connect Google" before the first connection, "Reconnect Google" after it. */
+        button: string;
         last_result: { ok: boolean; message: string; at: string } | null;
         searches: { key: string; label: string; query: string; default: string }[];
+        /** Connected for the calendar only (Gmail's box left unticked): Google didn't allow Expend to read Gmail at all. */
+        can_read: boolean;
         can_label: boolean;
         label: string;
         label_on: boolean;
@@ -69,7 +79,7 @@ interface Props {
             count: number;
             status: { at: string; ok: boolean; message: string | null; deleted_by_you: boolean } | null;
         };
-        /** "Expend can't see your Gmail" while connected (M7): since when and why; pressing Connect Gmail again lets it in. */
+        /** "Expend can't see your Gmail" while connected (M7): since when and why; pressing Reconnect Google lets it in. */
         blind: { since: string | null; why: string } | null;
         /** Read only, with an invoice waiting in drafts it can't check: reading works, so this isn't "can't see Gmail". */
         drafts_unchecked: boolean;
@@ -394,7 +404,7 @@ const yesterday = () => {
 const importFromProblem = (from: string) =>
     from <= '2015-01-01' ? 'Pick a day after 1 January 2015.' : from > yesterday() ? 'Pick a day before today.' : null;
 
-export default function Integrations({ ai, business, email, telegram, gmail, mail: out, starling }: Props) {
+export default function Integrations({ ai, business, email, telegram, gmail, mail: out, starling, google, calendar }: Props) {
     const starlingForm = useForm({ token: '' });
     const aiForm = useForm({
         api_key: '',
@@ -446,6 +456,190 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
             <Head title="Integrations" />
             <SettingsLayout>
                 <div className="space-y-10">
+                    <GoogleBanner google={google} configured={gmail.configured} />
+                    <GoogleAccessBlock google={google} configured={gmail.configured} />
+
+                    <section id="gmail" className="space-y-4">
+                        <HeadingSmall
+                            title="Gmail"
+                            description="Expend looks at your Gmail every hour for work: POs, replies about invoices, and emails from your clients. It keeps only what looks like work and skips the rest without storing it. It can add and remove its own labels (✓ Invoiced, Expend/Needs you) and write its own drafts for you to send. It never sends, moves or deletes your email; it deletes only its own drafts."
+                        />
+                        {gmail.last_result && (
+                            <p
+                                className={
+                                    gmail.last_result.ok
+                                        ? 'text-sm text-emerald-700 dark:text-emerald-400'
+                                        : 'text-sm text-rose-700 dark:text-rose-400'
+                                }
+                            >
+                                {gmail.last_result.message}
+                            </p>
+                        )}
+                        {gmail.connected ? (
+                            <div className="space-y-2 text-sm">
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                                        Connected as {gmail.account}
+                                        {gmail.blind
+                                            ? '.'
+                                            : !gmail.can_read
+                                              ? ' for the calendar only.'
+                                              : gmail.can_label
+                                                ? ': it can read your email, add its own labels and write its own drafts.'
+                                                : ': it can only read.'}
+                                    </p>
+                                    <Button variant="ghost" onClick={() => router.delete('/settings/gmail', { preserveScroll: true })}>
+                                        Disconnect
+                                    </Button>
+                                </div>
+                                {gmail.blind && (
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <p className="text-rose-700 dark:text-rose-400">
+                                            Expend can’t see your Gmail{gmail.blind.since ? ` since ${day(gmail.blind.since)}` : ''}:{' '}
+                                            {gmail.blind.why}. Until it can, it won’t look for POs or say an invoice wasn’t sent.
+                                        </p>
+                                        <Button variant="outline" className="h-10" onClick={() => router.post('/settings/gmail/connect')}>
+                                            {gmail.button}
+                                        </Button>
+                                    </div>
+                                )}
+                                {gmail.can_read && <GmailCheckRow check={gmail.check} />}
+                                {gmail.can_label ? (
+                                    <>
+                                        <div className="flex flex-wrap items-center gap-3">
+                                            <span className="inline-flex items-center rounded bg-[#16a766] px-1.5 py-0.5 text-xs font-medium text-white">
+                                                {gmail.label}
+                                            </span>
+                                            <span className="text-muted-foreground">
+                                                {gmail.labelled} email{gmail.labelled === 1 ? '' : 's'} labelled
+                                                {gmail.label_status ? `, last checked ${gmail.label_status.at.slice(0, 16).replace('T', ' ')}` : ''}
+                                            </span>
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => router.post('/settings/gmail/labels', {}, { preserveScroll: true })}
+                                                disabled={!gmail.label_on}
+                                            >
+                                                Update labels now
+                                            </Button>
+                                        </div>
+                                        <NeedsYouRow gmail={gmail} />
+                                    </>
+                                ) : !gmail.can_read ? (
+                                    <p className="text-amber-700 dark:text-amber-400">
+                                        Google didn’t allow Expend to read your email, so it can’t look for POs, see replies to invoices or put drafts
+                                        in Gmail. Press {gmail.button} and tick “Read your email and add its own labels and drafts”.
+                                    </p>
+                                ) : (
+                                    <p className="text-amber-700 dark:text-amber-400">
+                                        This connection can only read.{' '}
+                                        {gmail.drafts_unchecked && !gmail.blind
+                                            ? 'Expend still looks for POs, but it can’t check the invoice waiting in its drafts, so it won’t say that invoice wasn’t sent. '
+                                            : ''}
+                                        To get Expend’s labels ({gmail.label}, {gmail.needs_you.label}) and PO requests in your drafts
+                                        {gmail.drafts_unchecked && !gmail.blind ? ', and to check that invoice' : ''}, press {gmail.button} and allow
+                                        Expend to change your email: it only adds or removes its own labels and writes its own drafts.
+                                    </p>
+                                )}
+                                {!!gmail.label_status?.missing.length && (
+                                    <p className="text-muted-foreground text-xs">
+                                        Invoiced, but the PO email wasn’t found in Gmail: {gmail.label_status.missing.join(', ')}. Link the PO email
+                                        to the job under Documents, or add the PO number on the job.
+                                    </p>
+                                )}
+                            </div>
+                        ) : (
+                            <ol className="text-muted-foreground list-decimal space-y-1.5 pl-5 text-sm">
+                                <li>
+                                    Go to console.cloud.google.com and create a project (for example "Expense Ledger"). Under APIs & Services ›
+                                    Library, enable the <strong>Gmail API</strong>, the <strong>Google Calendar API</strong> and the{' '}
+                                    <strong>Google Drive API</strong>.
+                                </li>
+                                <li>
+                                    Under Google Auth Platform, set up the consent screen: External, your own email as the contact, and this privacy
+                                    page: <code className="bg-muted rounded px-1 font-mono text-xs break-all">{route('privacy')}</code>. Under{' '}
+                                    <strong>Audience</strong>, press <strong>Publish app</strong> so it's <strong>In production</strong>. Left in
+                                    Testing, Google ends the access every 7 days (the app tells you on Telegram, and reconnecting is one click here).
+                                </li>
+                                <li>
+                                    Under Clients, create an OAuth client of type <strong>Web application</strong> with this authorised redirect URI:
+                                    <code className="bg-muted mt-1 block rounded px-2 py-1 font-mono text-xs break-all">{gmail.redirect_uri}</code>
+                                </li>
+                                <li>Paste the client ID and secret below, save, then press {gmail.button}.</li>
+                                <li>
+                                    Sign in with your Gmail address. Google warns that it hasn't verified the app (it's your own private app): choose
+                                    Advanced, then the link to go to the app. Allow it to view and change your email: the app uses that only to read,
+                                    to add or remove its own labels ({gmail.label}, {gmail.needs_you.label}) and to write its own drafts for you to
+                                    send. If the app is still in Testing, “Access blocked” means the address you signed in with isn't on its test-user
+                                    list.
+                                </li>
+                            </ol>
+                        )}
+                        {(gmail.connected || gmail.reads.length > 0 || gmail.mailbox_given_up.length > 0) && (
+                            <GmailReadLog reads={gmail.reads} givenUp={gmail.mailbox_given_up} />
+                        )}
+                        <form
+                            className="space-y-3"
+                            onSubmit={(e) => (
+                                e.preventDefault(),
+                                gm.put('/settings/integrations/gmail', { preserveScroll: true, onSuccess: () => gm.setData('client_secret', '') })
+                            )}
+                        >
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                <Input
+                                    placeholder="Client ID (…apps.googleusercontent.com)"
+                                    value={gm.data.client_id}
+                                    onChange={(e) => gm.setData('client_id', e.target.value)}
+                                />
+                                <Input
+                                    type="password"
+                                    autoComplete="off"
+                                    placeholder={gmail.configured ? 'Client secret saved (encrypted)' : 'Client secret'}
+                                    value={gm.data.client_secret}
+                                    onChange={(e) => gm.setData('client_secret', e.target.value)}
+                                />
+                            </div>
+                            {Object.values(gm.errors).map((e) => (
+                                <p key={e} className="text-sm text-rose-700 dark:text-rose-400">
+                                    {e}
+                                </p>
+                            ))}
+                            <label className="flex min-h-10 items-center gap-2 text-sm md:min-h-0">
+                                <Checkbox checked={gm.data.label_invoiced} onCheckedChange={(v) => gm.setData('label_invoiced', !!v)} />
+                                Put a green {gmail.label} label on the PO email in Gmail once the job is invoiced (taken off if the invoice is voided)
+                            </label>
+                            <details className="text-sm">
+                                <summary className="text-muted-foreground cursor-pointer">Edit the Gmail searches</summary>
+                                <div className="mt-2 space-y-2">
+                                    {gmail.searches.map((q) => (
+                                        <div key={q.key} className="space-y-1">
+                                            <Label>{q.label}</Label>
+                                            <Textarea
+                                                rows={3}
+                                                className="font-mono text-xs"
+                                                value={gm.data.queries[q.key]}
+                                                onChange={(e) => gm.setData('queries', { ...gm.data.queries, [q.key]: e.target.value })}
+                                            />
+                                        </div>
+                                    ))}
+                                    <p className="text-muted-foreground text-xs">
+                                        Gmail search syntax. The tax year's dates are added automatically. Clear a box to go back to the default.
+                                    </p>
+                                </div>
+                            </details>
+                            <div className="flex gap-2">
+                                <Button disabled={gm.processing}>Save</Button>
+                                {gmail.configured && (!gmail.connected || (!gmail.can_label && !gmail.blind)) && (
+                                    <Button type="button" variant="outline" onClick={() => router.post('/settings/gmail/connect')}>
+                                        {gmail.button}
+                                    </Button>
+                                )}
+                            </div>
+                        </form>
+                    </section>
+
+                    <CalendarSettings calendar={calendar} />
+
                     <form
                         className="space-y-4"
                         onSubmit={(e) => (
@@ -765,177 +959,6 @@ export default function Integrations({ ai, business, email, telegram, gmail, mai
                                 <FormErrors errors={starlingForm.errors} />
                             </form>
                         )}
-                    </section>
-
-                    <section id="gmail" className="space-y-4">
-                        <HeadingSmall
-                            title="Gmail"
-                            description="Expend looks at your Gmail every hour for work: POs, replies about invoices, and emails from your clients. It keeps only what looks like work and skips the rest without storing it. It can add and remove its own labels (✓ Invoiced, Expend/Needs you) and write its own drafts for you to send. It never sends, moves or deletes your email; it deletes only its own drafts."
-                        />
-                        {gmail.last_result && (
-                            <p
-                                className={
-                                    gmail.last_result.ok
-                                        ? 'text-sm text-emerald-700 dark:text-emerald-400'
-                                        : 'text-sm text-rose-700 dark:text-rose-400'
-                                }
-                            >
-                                {gmail.last_result.message}
-                            </p>
-                        )}
-                        {gmail.connected ? (
-                            <div className="space-y-2 text-sm">
-                                <div className="flex flex-wrap items-center gap-3">
-                                    <p className="font-medium text-emerald-700 dark:text-emerald-400">
-                                        Connected as {gmail.account}
-                                        {gmail.blind
-                                            ? '.'
-                                            : gmail.can_label
-                                              ? ': it can read your email, add its own labels and write its own drafts.'
-                                              : ': it can only read.'}
-                                    </p>
-                                    <Button variant="ghost" onClick={() => router.delete('/settings/gmail', { preserveScroll: true })}>
-                                        Disconnect
-                                    </Button>
-                                </div>
-                                {gmail.blind && (
-                                    <div className="flex flex-wrap items-center gap-3">
-                                        <p className="text-rose-700 dark:text-rose-400">
-                                            Expend can’t see your Gmail{gmail.blind.since ? ` since ${day(gmail.blind.since)}` : ''}:{' '}
-                                            {gmail.blind.why}. Until it can, it won’t look for POs or say an invoice wasn’t sent.
-                                        </p>
-                                        <Button variant="outline" className="h-10" onClick={() => router.post('/settings/gmail/connect')}>
-                                            Connect Gmail
-                                        </Button>
-                                    </div>
-                                )}
-                                <GmailCheckRow check={gmail.check} />
-                                {gmail.can_label ? (
-                                    <>
-                                        <div className="flex flex-wrap items-center gap-3">
-                                            <span className="inline-flex items-center rounded bg-[#16a766] px-1.5 py-0.5 text-xs font-medium text-white">
-                                                {gmail.label}
-                                            </span>
-                                            <span className="text-muted-foreground">
-                                                {gmail.labelled} email{gmail.labelled === 1 ? '' : 's'} labelled
-                                                {gmail.label_status ? `, last checked ${gmail.label_status.at.slice(0, 16).replace('T', ' ')}` : ''}
-                                            </span>
-                                            <Button
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => router.post('/settings/gmail/labels', {}, { preserveScroll: true })}
-                                                disabled={!gmail.label_on}
-                                            >
-                                                Update labels now
-                                            </Button>
-                                        </div>
-                                        <NeedsYouRow gmail={gmail} />
-                                    </>
-                                ) : (
-                                    <p className="text-amber-700 dark:text-amber-400">
-                                        This connection can only read.{' '}
-                                        {gmail.drafts_unchecked && !gmail.blind
-                                            ? 'Expend still looks for POs, but it can’t check the invoice waiting in its drafts, so it won’t say that invoice wasn’t sent. '
-                                            : ''}
-                                        To get Expend’s labels ({gmail.label}, {gmail.needs_you.label}) and PO requests in your drafts
-                                        {gmail.drafts_unchecked && !gmail.blind ? ', and to check that invoice' : ''}, press Connect Gmail again and
-                                        allow Expend to change your email: it only adds or removes its own labels and writes its own drafts.
-                                    </p>
-                                )}
-                                {!!gmail.label_status?.missing.length && (
-                                    <p className="text-muted-foreground text-xs">
-                                        Invoiced, but the PO email wasn’t found in Gmail: {gmail.label_status.missing.join(', ')}. Link the PO email
-                                        to the job under Documents, or add the PO number on the job.
-                                    </p>
-                                )}
-                            </div>
-                        ) : (
-                            <ol className="text-muted-foreground list-decimal space-y-1.5 pl-5 text-sm">
-                                <li>
-                                    Go to console.cloud.google.com and create a project (for example "Expense Ledger"). Under APIs & Services ›
-                                    Library, enable the <strong>Gmail API</strong>.
-                                </li>
-                                <li>
-                                    Under Google Auth Platform, set up the consent screen: External, your own email as the contact, and this privacy
-                                    page: <code className="bg-muted rounded px-1 font-mono text-xs break-all">{route('privacy')}</code>. Under{' '}
-                                    <strong>Audience</strong>, press <strong>Publish app</strong> so it's <strong>In production</strong>. Left in
-                                    Testing, Google ends the access every 7 days (the app tells you on Telegram, and reconnecting is one click here).
-                                </li>
-                                <li>
-                                    Under Clients, create an OAuth client of type <strong>Web application</strong> with this authorised redirect URI:
-                                    <code className="bg-muted mt-1 block rounded px-2 py-1 font-mono text-xs break-all">{gmail.redirect_uri}</code>
-                                </li>
-                                <li>Paste the client ID and secret below, save, then press Connect Gmail.</li>
-                                <li>
-                                    Sign in with your Gmail address. Google warns that it hasn't verified the app (it's your own private app): choose
-                                    Advanced, then the link to go to the app. Allow it to view and change your email: the app uses that only to read,
-                                    to add or remove its own labels ({gmail.label}, {gmail.needs_you.label}) and to write its own drafts for you to
-                                    send. If the app is still in Testing, “Access blocked” means the address you signed in with isn't on its test-user
-                                    list.
-                                </li>
-                            </ol>
-                        )}
-                        {(gmail.connected || gmail.reads.length > 0 || gmail.mailbox_given_up.length > 0) && (
-                            <GmailReadLog reads={gmail.reads} givenUp={gmail.mailbox_given_up} />
-                        )}
-                        <form
-                            className="space-y-3"
-                            onSubmit={(e) => (
-                                e.preventDefault(),
-                                gm.put('/settings/integrations/gmail', { preserveScroll: true, onSuccess: () => gm.setData('client_secret', '') })
-                            )}
-                        >
-                            <div className="grid gap-3 sm:grid-cols-2">
-                                <Input
-                                    placeholder="Client ID (…apps.googleusercontent.com)"
-                                    value={gm.data.client_id}
-                                    onChange={(e) => gm.setData('client_id', e.target.value)}
-                                />
-                                <Input
-                                    type="password"
-                                    autoComplete="off"
-                                    placeholder={gmail.configured ? 'Client secret saved (encrypted)' : 'Client secret'}
-                                    value={gm.data.client_secret}
-                                    onChange={(e) => gm.setData('client_secret', e.target.value)}
-                                />
-                            </div>
-                            {Object.values(gm.errors).map((e) => (
-                                <p key={e} className="text-sm text-rose-700 dark:text-rose-400">
-                                    {e}
-                                </p>
-                            ))}
-                            <label className="flex min-h-10 items-center gap-2 text-sm md:min-h-0">
-                                <Checkbox checked={gm.data.label_invoiced} onCheckedChange={(v) => gm.setData('label_invoiced', !!v)} />
-                                Put a green {gmail.label} label on the PO email in Gmail once the job is invoiced (taken off if the invoice is voided)
-                            </label>
-                            <details className="text-sm">
-                                <summary className="text-muted-foreground cursor-pointer">Edit the Gmail searches</summary>
-                                <div className="mt-2 space-y-2">
-                                    {gmail.searches.map((q) => (
-                                        <div key={q.key} className="space-y-1">
-                                            <Label>{q.label}</Label>
-                                            <Textarea
-                                                rows={3}
-                                                className="font-mono text-xs"
-                                                value={gm.data.queries[q.key]}
-                                                onChange={(e) => gm.setData('queries', { ...gm.data.queries, [q.key]: e.target.value })}
-                                            />
-                                        </div>
-                                    ))}
-                                    <p className="text-muted-foreground text-xs">
-                                        Gmail search syntax. The tax year's dates are added automatically. Clear a box to go back to the default.
-                                    </p>
-                                </div>
-                            </details>
-                            <div className="flex gap-2">
-                                <Button disabled={gm.processing}>Save</Button>
-                                {gmail.configured && (!gmail.connected || (!gmail.can_label && !gmail.blind)) && (
-                                    <Button type="button" variant="outline" onClick={() => router.post('/settings/gmail/connect')}>
-                                        Connect Gmail
-                                    </Button>
-                                )}
-                            </div>
-                        </form>
                     </section>
 
                     <form className="space-y-4" onSubmit={(e) => (e.preventDefault(), saveMail(false))}>

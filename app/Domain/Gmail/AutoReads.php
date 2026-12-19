@@ -3,6 +3,7 @@
 namespace App\Domain\Gmail;
 
 use App\Domain\Ai\AiUsage;
+use App\Domain\Calendar\InviteReader;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Intel\Cycle\Steps\AcquireRetryReads;
@@ -115,6 +116,7 @@ final class AutoReads
         }
 
         return $out->unique('id')
+            ->filter(fn (Document $d) => ! InviteReader::isInviteDocument($d)) // read exactly, never with AI
             ->filter(fn (Document $d) => $d->kind !== 'email' || $d->status !== 'new' || DocumentIntake::worthReading($d, $d->source === 'gmail'))
             ->sortBy([fn (Document $a, Document $b) => [$a->received_at?->getTimestamp() ?? 0, $a->id] <=> [$b->received_at?->getTimestamp() ?? 0, $b->id]])
             ->values();

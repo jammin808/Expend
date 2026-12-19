@@ -538,6 +538,31 @@ the columns once, check a preview, save the profile.
 - If Gmail's "Events from Gmail" setting is on, hotel reservations may already show up as calendar events.
   Treat them as one more source for stays (§6.5) and deduplicate them against the booking email.
 
+**Reading from Google (built 17 Dec 2026, stage C; docs/mail-and-calendar.md has the detail).** With the calendar
+allowed at the Google sign-in, Expend reads your calendars through the Calendar API every 15 minutes, changes only
+(`calendar.events`, `calendar.calendarlist.readonly`); the secret address stays as the fallback, read hourly as before,
+whenever Google can't be used. Only the calendars you tick are read: your main one at first. Google's own entries made
+from Gmail ("Events from Gmail") are shown marked "From Gmail: not a job" and never made jobs; they're not used for
+stays. Each entry keeps its history, and changes that matter (a job's entry moved or cancelled, a hold you said yes to,
+a PO on a job's calendar day, a call sheet you can't open) are items in the to-do group **From your calendar**, never on
+Telegram (a call sheet you can't open is the lowest priority, listed last under "When you can"). Files attached to work
+entries (call sheets) are fetched from Drive (`drive.readonly`) as documents.
+Expend also keeps its own calendar, "Expend", in your Google account (`calendar.app.created`): your jobs, "Bill: …"
+until invoiced, invoice due dates, tax dates and pencilled holds, **with no amounts** and no pop-up reminders. It never
+changes, moves or answers your own entries.
+
+**The calendar page's entry sheet** (since stage C) shows chips under the date: "Maybe" for a hold not confirmed,
+your reply ("You said yes", "You said maybe", "You said no", "You haven’t replied"), "From Gmail: not a job" (grey;
+such an entry has no "This is a job" choice) and the calendar's name when you read more than one. Under the entry,
+**Files** lists each attached file with what became of it ("On the job", "Kept, not on a job", "Not shared with you",
+"Not allowed yet", "Too big to fetch", "Not fetched (not a work entry)", "Not needed", "Not fetched", "Waiting",
+"Couldn’t fetch it" once the tries are used up), and **History** (folded) lists up to 5 earlier versions, newest first,
+with each version's days and your reply when it changed ("Seen 14 Dec: 3–4 Dec, “Acme Awards rig”, you said yes",
+"Cancelled (seen 15 Dec)") when the entry has changed. The entry opens in a sheet: on a phone it comes up from the
+bottom with a 44px Close, and Back closes it (a link with `?entry=` opens it once Inertia has put the page on the
+history, so one Back closes it and the next leaves; the to-do list writes these links with their parts in the order the
+server gives the address back, `?entry=…&job=…&m=…`, so no second copy of the page goes on the history).
+
 **Picking a job's days (built 25 Nov 2026).** A job is often a rig day, show days and a de-rig, with travel days, and
 not always one after another. On the calendar page you tap the days of one job (or drag across a run, Fill a gap of up
 to 62 days, or tap an entry's circle to pick all of its days), up to 120 days, then check them in one list and make one
@@ -1355,7 +1380,7 @@ error toast. Inertia makes every redirect after a PUT, PATCH or DELETE a 303, so
 often in a minute says "That's a lot of tries in a minute. Wait a moment, then try again." rather than a 429 page
 (the sign-in pages show it too).
 The Inbox says a refused save once, in the server's words, then "It's back in your queue.", with the card put back.
-Links within Expend to a part of a page (Connect Gmail and Turn on email to Settings › Integrations' `#gmail` and
+Links within Expend to a part of a page (Reconnect Google and Turn on email to Settings › Integrations' `#gmail` and
 `#sending`, "Set it up…" to a client's `#terms`, Mileage, a job, a document, and the item drawer's "Connected to") move
 within the app without reloading it and scroll to that part. The demo statement records how many rows it holds and
 its dates, so its Undo sheet says "Its 7 transactions stop counting."
@@ -1397,6 +1422,12 @@ Stage M (17 Dec 2026) adds one message, sent the same way: **"PO found"**, "PO 4
 or PO number, outside quiet hours. When Telegram refuses its buttons, its words go alone. "Expend can't see your Gmail"
 carries [Reconnect Gmail] to Settings › Integrations' `#gmail`. A Gmail link on a button opens Gmail's first signed-in
 account (`mail/u/0`), so the chat never shows an address; Expend's own pages open the connected account.
+Stage C (17 Dec 2026) adds no Telegram message: nothing about the calendar goes there. The to-do group **From your
+calendar** and its three codes, and the two calendar health items (`health.own_calendar`, Expend's calendar not updating;
+`health.calendar_access`, a calendar or Drive permission missing), are never in an alert, the morning report's message,
+`/todo` or the Monday digest (`Intel\ToDoOnly`); they're on the to-do list and the overnight report page only, and the
+to-do page says so ("The same list, except items from your calendar, comes to Telegram each Monday"). The older
+`health.calendar` (the calendar not read for two hours) still reaches Telegram as it did before stage C.
 
 **Not built** (owner decisions or later): credit notes and automatic credits; disbursements; VAT on invoices; a VAT
 watch on supplies made; the claim pack; Expend learning an arrangement by itself; converting costs into another
@@ -1575,9 +1606,19 @@ tries again next hour." when it stopped) with **Check now** ("Checking now…" f
 kept emails wait to be read, "What Expend read" (each kept email and why), the ✓ Invoiced and **Expend/Needs you**
 switches (the second saves as you tick it, and says so if you deleted the label in Gmail), and, for a read-only
 connection ("Gmail can only be read since …" when an invoice waits in drafts Expend can't check) or while Gmail turns
-Expend away ("Expend can’t see your Gmail since …"), why to press Connect Gmail again, with the button. A check that
+Expend away ("Expend can’t see your Gmail since …"), why to press Reconnect Google (the button's name since Stage C; "Connect Google" before the first connection), with the button. A check that
 Gmail asked to slow down, a daily quota included, says so ("Gmail asked Expend to slow down") and carries on with the
-follow-up; it's never "can't see". On a phone a floating **+** button opens **Add expense** (§6.12): photo, amount, what it was,
+follow-up; it's never "can't see". Since stage C (17 Dec 2026) Settings › Integrations starts with **What Google lets
+Expend do** (`#google`): the five permissions of the one Google sign-in ("Read your email and add its own labels and
+drafts", "Read your calendars", "See which calendars you have", "Keep its own “Expend” calendar", "Open files attached
+to calendar entries, such as call sheets"), each "Allowed" or "Not allowed yet", **Reconnect Google** while one is
+missing, and the words to switch on the Calendar and Drive APIs in Google Cloud; above it, while a sign-in from before
+stage C lacks the calendar, a banner: "New: Expend can read your Google calendars directly, fetch call sheets and keep
+its own calendar. Reconnect Google once to allow it." Then the Gmail card, then **Calendar** (`#calendar`): how Expend
+reads it, "{n} entries · checked {14:05}" (or what went wrong, in red), **Sync now**, the calendars to tick (saved on
+tap), files on calendar entries, the switch for Expend's own calendar with how it's going and **Remove the Expend
+calendar from Google** (after a sheet), and the secret address as the fallback. Settings › Ledger's Calendar section is
+one line pointing there. On a phone a floating **+** button opens **Add expense** (§6.12): photo, amount, what it was,
 how you paid.
 
 ### 9.2 Key flows

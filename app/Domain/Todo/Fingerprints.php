@@ -2,6 +2,7 @@
 
 namespace App\Domain\Todo;
 
+use App\Domain\Calendar\ChangeActions;
 use App\Domain\Charges\CostRef;
 use App\Domain\Intel\DetectorLevels;
 use App\Domain\Intel\Detectors\TravelUnclaimed;
@@ -151,6 +152,8 @@ final class Fingerprints
                 && $row->charge === ['cost_charge' => 'recharge', 'cost_no_charge' => 'no_charge', 'cost_elsewhere' => 'elsewhere', 'cost_claimed' => 'elsewhere', 'cost_invoiced' => 'invoiced'][$code],
             'cost_paid_back', 'cost_not_paid' => ($row = self::costRow($code, $id)) !== null && $row->outcome !== null,
             'cost_clear' => ($ref = CostRef::fromId($id)) !== null && CostCharge::query()->where('cost_ref', $ref)->whereNotNull('charge')->doesntExist(),
+            // From your calendar: as each press would leave it (Calendar\ChangeActions::settled()).
+            'cal', 'calpo', 'calfile' => ChangeActions::settled($code, $id),
             default => false,
         };
     }
@@ -255,6 +258,9 @@ final class Fingerprints
             'det_raise', 'det_lower' => DetectorLevels::levelOf(str_replace(':', '.', $id)),
             'veto_lift' => ($v = Veto::query()->find($int)) ? ['key' => $v->veto_key, 'lifted' => $v->lifted_at !== null] : null,
             'qx' => self::quick($id),
+            // From your calendar: the entry's version, the job's days or the opportunity, the PO, the file
+            // (Calendar\ChangeActions::state()).
+            'cal', 'calpo', 'calfile' => ChangeActions::state($code, $id),
             default => null,
         };
     }

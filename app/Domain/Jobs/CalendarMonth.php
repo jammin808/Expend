@@ -2,10 +2,16 @@
 
 namespace App\Domain\Jobs;
 
+use App\Domain\Calendar\AttachmentFetcher;
+use App\Domain\Calendar\ChangeFacts;
 use App\Domain\Documents\Grounding;
+use App\Models\CalendarAttachment;
 use App\Models\CalendarEvent;
+use App\Models\CalendarEventVersion;
 use App\Models\CalendarJobLink;
+use App\Models\CalendarSource;
 use App\Models\Client;
+use App\Models\Document;
 use App\Models\JobDay;
 use App\Models\TaxYear;
 use App\Models\WorkJob;
@@ -38,6 +44,7 @@ final class CalendarMonth
         $links = CalendarJobLink::query()->whereIn('event_key', $events->map->key()->all())->get()->keyBy('event_key');
         $jobs = WorkJob::query()->whereIn('id', $links->pluck('work_job_id')->filter()->unique()->values()->all())->get(['id', 'title', 'status'])->keyBy('id');
         $clients = Client::query()->orderBy('name')->get(['id', 'name']);
+        $this->more($events);
 
         return [
             'month' => $from->format('Y-m'),
@@ -50,10 +57,55 @@ final class CalendarMonth
         ];
     }
 
+    /** Stage C: the files on these entries, what each said before, and the calendars' names when more than one is read. */
+    private array $files = [];
+
+    private array $history = [];
+
+    private array $sources = [];
+
+    /** @param  Collection<int, CalendarEvent>  $events */
+    private function more(Collection $events): void
+    {
+        $keys = $events->map->key()->unique()->values();
+        $this->files = [];
+        $this->history = [];
+        foreach ($keys->chunk(500) as $chunk) {
+            foreach (CalendarAttachment::query()->whereIn('event_key', $chunk->all())->whereNull('gone_at')->orderBy('id')
+                ->get(['event_key', 'title', 'status', 'document_id', 'tries', 'skipped_why']) as $f) {
+                // A file given up on (failed AttachmentFetcher::TRIES times) is never fetched again by itself: it says so
+                // rather than "Waiting".
+                $this->files[$f->event_key][] = ['title' => $f->title, 'status' => $f->status, 'document_id' => $f->document_id,
+                    'why' => $f->status === 'skipped' ? $f->skipped_why : null, 'given_up' => $f->status === 'failed' && (int) $f->tries >= AttachmentFetcher::TRIES];
+            }
+            foreach (CalendarEventVersion::query()->whereIn('event_key', $chunk->all())->orderByDesc('id')
+                ->get(['event_key', 'summary', 'starts_at', 'ends_at', 'all_day', 'first_seen_at', 'status', 'my_response']) as $v) {
+                if (count($this->history[$v->event_key] ?? []) < 5) {
+                    // Its days as a span ("5–6 Dec"), so a change of the last day alone reads differently.
+                    $this->history[$v->event_key][] = ['seen' => $v->first_seen_at?->setTimezone(CalendarEvent::TZ)->format('Y-m-d'), 'date' => $v->day(),
+                        'when' => ChangeFacts::span(ChangeFacts::days($v) ?: [$v->day()]), 'summary' => $v->summary, 'cancelled' => $v->status === 'cancelled',
+                        'reply' => $v->my_response];
+                }
+            }
+        }
+        // A fetched file is "on the job" when its document is on one (an entry the AI put on a job keeps its file off it).
+        $docs = collect($this->files)->flatten(1)->pluck('document_id')->filter()->unique()->values();
+        $onJob = $docs->isEmpty() ? [] : Document::query()->whereIn('id', $docs->all())->whereNotNull('work_job_id')->pluck('id')->flip()->all();
+        foreach ($this->files as $key => $files) {
+            foreach ($files as $i => $f) {
+                $this->files[$key][$i]['on_job'] = $f['document_id'] !== null && isset($onJob[$f['document_id']]);
+            }
+        }
+        $ticked = CalendarSource::query()->ticked()->pluck('name', 'id');
+        $this->sources = $ticked->count() > 1 ? $ticked->all() : [];
+    }
+
     /** One entry as the calendar page shows it. */
     private function entry(CalendarEvent $e, ?CalendarJobLink $link, Collection $jobs, Collection $clients): array
     {
         $job = $link?->work_job_id ? $jobs[$link->work_job_id] ?? null : null;
+        // A hotel or flight Google copied from Gmail is shown, but never as work (Stage C: "From Gmail: not a job").
+        $fromGmail = $e->isFromGmail();
         $score = $this->finder->workScore($e);
         $state = self::state($link);
         $recurring = $e->recurrence_id !== null;
@@ -67,7 +119,10 @@ final class CalendarMonth
             'postcode' => self::postcode((string) $e->location),
             'client_id' => $clients->first(fn ($c) => self::mentions($e->text(), $c->name))?->id,
             'state' => $state, 'recurring' => $recurring, 'base' => JobDays::baseTitle($e->summary), 'score' => $score,
-            'default_include' => self::ticks($state, $score, $recurring),
+            'default_include' => ! $fromGmail && self::ticks($state, $score, $recurring),
+            'reply' => $e->my_response, 'tentative' => $e->status === 'tentative', 'from_gmail' => $fromGmail,
+            'calendar' => $e->source_id !== null ? ($this->sources[$e->source_id] ?? null) : null,
+            'files' => $this->files[$e->key()] ?? [], 'history' => $this->history[$e->key()] ?? [],
         ];
     }
 

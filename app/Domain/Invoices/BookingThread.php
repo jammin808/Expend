@@ -7,6 +7,7 @@ use App\Domain\Clients\ClientIds;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailLabeller;
 use App\Domain\Jobs\Opportunities;
+use App\Models\CalendarInvite;
 use App\Models\Client;
 use App\Models\Document;
 use App\Models\GmailMessage;
@@ -20,7 +21,8 @@ use Throwable;
  * offer of work. In order:
  *  1. the job's PO email's conversation (GmailLabeller::poMessages);
  *  2. the conversation the job's enquiry or offer came in (opportunities.thread_key);
- *  3. other conversations linked to the job (its emails Gmail found) from the client's own domains, newest first.
+ *  3. the conversations of invitations for the job's calendar entries (calendar_invites on the job), newest first;
+ *  4. other conversations linked to the job (its emails Gmail found) from the client's own domains, newest first.
  * None of them: a new email. A client whose invoices go as a new email (invoice_route 'new'), or who pays without an
  * invoice from you ('none'), never gets a conversation. 'Use another conversation' on the issue sheet lists them all.
  *
@@ -31,8 +33,9 @@ final class BookingThread
     public function __construct(private GmailLabeller $labeller) {}
 
     /**
-     * @return list<array{thread_id:string, how:string, subject:?string, from:?string, at:?string}> most fitting first;
-     *                                                                                              how: po | enquiry | job
+     * Most fitting first; how: po | enquiry | invite (with the entry's summary) | job.
+     *
+     * @return list<array{thread_id:string, how:string, subject:?string, from:?string, at:?string, summary?:string}>
      */
     public function candidates(Invoice $invoice, bool $search = false): array
     {
@@ -41,9 +44,9 @@ final class BookingThread
             return [];
         }
         $out = [];
-        $add = function (?string $thread, string $how) use (&$out) {
+        $add = function (?string $thread, string $how, array $extra = []) use (&$out) {
             if ($thread !== null && $thread !== '' && ! isset($out[$thread])) {
-                $out[$thread] = ['thread_id' => $thread, 'how' => $how] + self::about($thread);
+                $out[$thread] = ['thread_id' => $thread, 'how' => $how] + self::about($thread) + $extra;
             }
         };
 
@@ -58,6 +61,11 @@ final class BookingThread
         // The enquiry's conversations, found through its emails (its thread key is rarely a Gmail one).
         Opportunity::query()->where('work_job_id', $job->id)->orderByDesc('last_seen_at')->orderByDesc('id')->get()
             ->each(fn (Opportunity $o) => array_map(fn (string $thread) => $add($thread, 'enquiry'), Opportunities::gmailThreads($o)));
+
+        // The invitations for the job's calendar entries (Calendar\InviteReader put them on it): their conversations.
+        CalendarInvite::query()->where('work_job_id', $job->id)->whereNotNull('gmail_thread_id')
+            ->orderByDesc('received_at')->orderByDesc('id')->get(['gmail_thread_id', 'summary'])
+            ->each(fn (CalendarInvite $i) => $add($i->gmail_thread_id, 'invite', ['summary' => (string) $i->summary]));
 
         $domains = $this->domains($invoice, $job);
         if ($domains !== []) {

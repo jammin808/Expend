@@ -423,7 +423,7 @@ class GmailChangeCheckTest extends TestCase
         $run = $this->check();
 
         $this->assertSame('blind', $run->status);
-        $this->assertStringContainsString('Connect Gmail', (string) $run->error);
+        $this->assertStringContainsString('Reconnect Google', (string) $run->error);
         $this->assertNull(Setting::get('gmail_refresh_token'));
         $this->assertSame('Google ended the connection', InvoiceEmails::cantSee()['why']);
         $this->assertSame($cursor, Setting::get('gmail_history_id'));
@@ -768,7 +768,7 @@ class GmailChangeCheckTest extends TestCase
 
         Setting::put('gmail_refresh_token', null);
         $this->from('/settings/integrations')->post('/settings/gmail/check')
-            ->assertRedirect('/settings/integrations')->assertSessionHas('error', 'Connect Gmail first: press Connect Gmail in Settings › Integrations.');
+            ->assertRedirect('/settings/integrations')->assertSessionHas('error', 'Gmail isn’t connected: press Reconnect Google in Settings › Integrations.');
         Queue::assertNothingPushed();
 
         Setting::put('gmail_refresh_token', 'rt');

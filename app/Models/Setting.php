@@ -119,6 +119,19 @@ class Setting extends Model
         'gmail_connected_at' => null,
         // Forwarded emails the mailbox couldn't store: {Message-ID: {tries, at, subject, error}}, pruned after 30 days.
         'mailbox_failures' => [],
+        // The calendar (Stage C): when it was last read ('Y-m-d H:i', London time), and how the last run went, {ok, mode
+        // (api | ics), message, at, changed}, for Settings and the health check (Calendar\CalendarReader).
+        'calendar_synced_at' => null,
+        'calendar_last_result' => null,
+        // Expend's own "Expend" calendar in Google: your switch (it's written only while this is on and Google allows
+        // calendar.app.created), the id Google gave it, and how the last write went, {ok, message, at, inserted, updated,
+        // deleted, failed}.
+        'own_calendar_on' => true,
+        'own_calendar_id' => null,
+        'own_calendar_result' => null,
+        // The Expend calendar Expend made in each Google account it was connected to, {account (lower case): calendar id},
+        // so going back to an account picks its own calendar up again instead of making a second one.
+        'own_calendar_ids' => [],
     ];
 
     protected $primaryKey = 'key';

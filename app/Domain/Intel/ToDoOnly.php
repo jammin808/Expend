@@ -16,11 +16,15 @@ final class ToDoOnly
     /** A reply about an unpaid invoice, a remittance email: to-do items, never an alert (Stage M, M9). */
     public const NOT_ALERTED = ['invoice.reply', 'invoice.remittance'];
 
-    /** Never on Telegram (Stage C adds its calendar changes). */
-    public const CODES = [];
+    /**
+     * Never on Telegram: Stage C's calendar changes, POs on an entry's day and files not shared (the owner's choice), and
+     * Stage C's two calendar health items: Expend's own calendar not updating and a calendar or Drive permission missing.
+     * (health.calendar, the calendar not read for two hours, reached Telegram before Stage C and still does.)
+     */
+    public const CODES = ['calendar.job_changed', 'calendar.po_entry', 'calendar.file_unshared', 'health.own_calendar', 'health.calendar_access'];
 
-    /** Whole to-do groups never on Telegram (Stage C adds calendar). */
-    public const GROUPS = [];
+    /** Whole to-do groups never on Telegram: "From your calendar". */
+    public const GROUPS = ['calendar'];
 
     /** @return list<string> */
     public static function codes(): array

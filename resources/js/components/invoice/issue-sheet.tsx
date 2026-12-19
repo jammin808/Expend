@@ -14,9 +14,13 @@ import { useEffect, useState } from 'react';
 const THREAD_WORDS: Record<MailThread['how'], string> = {
     po: 'The PO email',
     enquiry: 'The enquiry',
+    invite: 'The invitation',
     job: 'An email about the job',
     new: 'A new email',
 };
+
+/** A conversation in words: "The PO email", or "The invitation for Acme Awards". */
+const threadWords = (t: MailThread) => (t.how === 'invite' && t.summary ? `The invitation for ${t.summary}` : THREAD_WORDS[t.how]);
 
 /** An email address the server takes: one address with an ending, like accounts@client.co.uk. */
 const looksLikeEmail = (a: string) => /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]{2,}$/.test(a.trim());
@@ -289,7 +293,7 @@ export function IssueSheet({
                                 {chosen
                                     ? chosen.thread_id === 'new'
                                         ? 'A new email'
-                                        : `${THREAD_WORDS[chosen.how]}${chosen.subject ? `: ${chosen.subject}` : ''}`
+                                        : `${threadWords(chosen)}${chosen.subject ? `: ${chosen.subject}` : ''}`
                                     : 'A new email'}
                             </p>
                             {threads.length > 0 && (
@@ -314,7 +318,7 @@ export function IssueSheet({
                                                 thread === t.thread_id ? 'border-primary' : 'hover:bg-muted',
                                             )}
                                         >
-                                            <span className="font-medium">{THREAD_WORDS[t.how]}</span>
+                                            <span className="font-medium">{threadWords(t)}</span>
                                             {t.subject && <span className="text-muted-foreground max-w-full truncate text-xs">{t.subject}</span>}
                                         </button>
                                     ))}

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Domain\Ai\AiClient;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Gmail\GmailClient;
+use App\Domain\Google\GoogleAuth;
 use App\Domain\Matching\Suggester;
 use App\Domain\Travel\TravelDays;
 use App\Domain\Travel\TravelMatcher;
@@ -102,7 +103,8 @@ class GmailTravelTest extends TestCase
 
         $url = GmailClient::authUrl();
         parse_str(parse_url($url, PHP_URL_QUERY), $q);
-        $this->assertSame(GmailClient::SCOPE, $q['scope']);
+        // One sign-in for Gmail, the calendar and Drive (Stage C): every scope is asked for.
+        $this->assertSame(implode(' ', GoogleAuth::SCOPES), $q['scope']);
         $this->assertSame('S256', $q['code_challenge_method']);
         $this->assertSame('offline', $q['access_type']);
 
@@ -117,7 +119,7 @@ class GmailTravelTest extends TestCase
         $url = GmailClient::authUrl();
         parse_str(parse_url($url, PHP_URL_QUERY), $q);
         $response = $this->get('/settings/gmail/callback?code=xyz&state='.urlencode($q['state']));
-        $response->assertOk()->assertSee('Gmail connected');
+        $response->assertOk()->assertSee('Google connected for jo@example.com');
         $this->assertSame('rt', Setting::get('gmail_refresh_token'));
         $this->assertStringNotContainsString('rt', (string) Setting::query()->find('gmail_refresh_token')->value, 'Stored encrypted');
         $this->assertSame('"rt"', Crypt::decryptString(Setting::query()->find('gmail_refresh_token')->value));

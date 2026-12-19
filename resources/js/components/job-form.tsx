@@ -447,7 +447,7 @@ export function JobForm({
                 {fieldError('po_number')}
             </div>
             <div className="self-end">
-                <label className={cn('flex items-center gap-2 pb-2 text-sm', (outside || full) && 'min-h-11 pb-0')}>
+                <label className={cn('flex min-h-10 items-center gap-2 pb-2 text-sm md:min-h-0', (outside || full) && 'min-h-11 pb-0 md:min-h-11')}>
                     <input
                         type="checkbox"
                         className={outside || full ? 'size-5' : 'size-4'}

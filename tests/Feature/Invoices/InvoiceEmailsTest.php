@@ -230,7 +230,7 @@ class InvoiceEmailsTest extends TestCase
     {
         Setting::put('gmail_scopes', ['https://www.googleapis.com/auth/gmail.readonly']);
         $draft = $this->draftInvoice();
-        $this->assertSame('Connect Gmail (with permission to write drafts) to put invoices in the booking conversation: issue it only, or email it from Expend.',
+        $this->assertSame('Press Reconnect Google and allow Expend to write drafts to put invoices in the booking conversation: issue it only, or email it from Expend.',
             $this->refusal(fn () => $this->emails()->issueToGmail($draft, '2026-06-05')));
         $this->assertSame('draft', $draft->fresh()->status, 'Not issued');
     }

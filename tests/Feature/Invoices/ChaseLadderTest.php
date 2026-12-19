@@ -201,7 +201,7 @@ class ChaseLadderTest extends TestCase
         $this->assertSame([], $this->gmail->drafts);
 
         Setting::put('gmail_scopes', ['https://www.googleapis.com/auth/gmail.readonly']);
-        $this->assertSame('Connect Gmail (with permission to write drafts) to make a reminder there, or send one from Expend.', $this->refusal(fn () => $this->ladder()->make($invoice)));
+        $this->assertSame('Press Reconnect Google and allow Expend to write drafts to make a reminder there, or send one from Expend.', $this->refusal(fn () => $this->ladder()->make($invoice)));
     }
 
     public function test_a_one_tap_reminder_waits_for_money_that_may_be_for_it_the_invoice_page_can_still_ask(): void

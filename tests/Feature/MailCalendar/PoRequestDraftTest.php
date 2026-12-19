@@ -176,7 +176,7 @@ class PoRequestDraftTest extends TestCase
     public function test_without_permission_to_write_drafts_its_refused_and_the_email_link_stays(): void
     {
         Setting::put('gmail_scopes', [GmailClient::READONLY]);
-        $this->press()->assertSessionHas('error', 'Press Connect Gmail in Settings › Integrations and allow Expend to write drafts to put the request there. Or use “Email it yourself”.');
+        $this->press()->assertSessionHas('error', 'Press Reconnect Google in Settings › Integrations and allow Expend to write drafts to put the request there. Or use “Email it yourself”.');
         $this->assertSame([], $this->gmail->created);
         $this->assertSame(0, PoRequest::query()->count());
 

@@ -185,7 +185,9 @@ final class JobGatherer
         $from = CarbonImmutable::parse($job->starts_on->format('Y-m-d'));
         $to = CarbonImmutable::parse($job->ends_on->format('Y-m-d'));
         $events = CalendarEvent::query()->whereBetween('starts_at', [$from->subDays(8)->format('Y-m-d 00:00:00'), $to->addDays(8)->format('Y-m-d 23:59:59')])->get()
-            ->filter(fn (CalendarEvent $e) => $e->day() >= $from->subDays(7)->format('Y-m-d') && $e->day() <= $to->addDays(7)->format('Y-m-d'));
+            ->filter(fn (CalendarEvent $e) => $e->day() >= $from->subDays(7)->format('Y-m-d') && $e->day() <= $to->addDays(7)->format('Y-m-d'))
+            // Hotels and flights Google copied from Gmail aren't job days (Stage C: shown as "From Gmail: not a job").
+            ->reject(fn (CalendarEvent $e) => $e->isFromGmail());
         $links = CalendarJobLink::query()->whereIn('event_key', $events->map->key())->get()->keyBy('event_key');
         $titles = $events->filter(fn (CalendarEvent $e) => ($links[$e->key()] ?? null)?->work_job_id === $job->id)
             ->map(fn ($e) => JobDays::baseTitle($e->summary))->filter(fn ($t) => mb_strlen($t) >= 4)->unique()->all();

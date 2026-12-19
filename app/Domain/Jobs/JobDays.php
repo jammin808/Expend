@@ -448,6 +448,92 @@ final class JobDays
         return ['added' => $added, 'changed' => $changed, 'yours' => $yours];
     }
 
+    /**
+     * "Move the job" on a calendar change (Calendar\ChangeActions): the job's days the entry held ($held, all the job's)
+     * that aren't among the entry's days now go, and each of the entry's days the job doesn't have yet is added as the
+     * entry's (its kind from the title, its times on its first and last day). A day the job has on one of the entry's
+     * new dates already is left as it is. One history entry for the lot, with the days taken off (each as it was, with
+     * where it came from) in after.moved_from so Undo can put them back; then the job's first and last dates follow.
+     *
+     * @param  iterable<JobDay>  $held
+     * @param  list<string>  $dates  the entry's days now
+     * @return array{removed: list<string>, added: list<string>}
+     */
+    public static function moveToEntry(WorkJob $job, iterable $held, CalendarEvent $entry, array $dates, string $reason, array $extra = []): array
+    {
+        $before = self::rows($job);
+        $have = JobDay::query()->where('work_job_id', $job->id)->get()->keyBy(fn (JobDay $d) => $d->on_date->format('Y-m-d'));
+        $movedFrom = [];
+        foreach ($held as $day) {
+            $date = $day->on_date->format('Y-m-d');
+            if (in_array($date, $dates, true) || ! isset($have[$date])) {
+                continue;
+            }
+            $movedFrom[] = ['date' => $date, 'kind' => $day->kind, 'start_time' => self::minute($day->start_time), 'end_time' => self::minute($day->end_time),
+                'note' => $day->note === '' ? null : $day->note, 'source' => $day->source, 'calendar_key' => $day->calendar_key];
+            $have[$date]->delete();
+        }
+        $kind = self::kindFrom((string) $entry->summary);
+        $first = $dates[0] ?? null;
+        $last = $dates === [] ? null : end($dates);
+        $added = [];
+        foreach ($dates as $date) {
+            if (isset($have[$date]) && ! in_array($date, array_column($movedFrom, 'date'), true)) {
+                continue;
+            }
+            JobDay::query()->create(['work_job_id' => $job->id, 'on_date' => $date, 'kind' => $kind, 'source' => 'calendar', 'calendar_key' => $entry->event_key,
+                'start_time' => $date === $first && ! $entry->all_day ? $entry->localStart()->format('H:i') : null,
+                'end_time' => $date === $last && ! $entry->all_day && $entry->ends_at ? $entry->localEnd()->format('H:i') : null]);
+            $added[] = $date;
+        }
+        $job->unsetRelation('days');
+        AuditLog::record('job.days_changed', $job, ['days' => $before], ['days' => self::rows($job), 'removed' => array_column($movedFrom, 'date'), 'added' => $added,
+            'moved_from' => $movedFrom] + $extra, $reason);
+        self::sync($job);
+        self::afterRemoval($job, $before);
+
+        return ['removed' => array_column($movedFrom, 'date'), 'added' => $added];
+    }
+
+    /**
+     * Undo of moveToEntry(): the days it took off come back as they were, and the days it added go, unless you've
+     * changed them since (then they're yours and stay). One history entry; the job's first and last dates follow.
+     *
+     * @param  list<array{date: string, kind: string, start_time: ?string, end_time: ?string, note: ?string, source: ?string, calendar_key: ?string}>  $movedFrom
+     * @param  list<string>  $added
+     * @return array{removed: list<string>, added: list<string>}
+     */
+    public static function moveBack(WorkJob $job, array $movedFrom, array $added, string $key, string $reason, array $extra = []): array
+    {
+        $before = self::rows($job);
+        $back = [];
+        foreach ($movedFrom as $row) {
+            if (JobDay::query()->where('work_job_id', $job->id)->whereDate('on_date', $row['date'])->exists()) {
+                continue;
+            }
+            JobDay::query()->create(['work_job_id' => $job->id, 'on_date' => $row['date'], 'kind' => array_key_exists($row['kind'] ?? '', JobDay::KINDS) ? $row['kind'] : 'work',
+                'start_time' => $row['start_time'] ?? null, 'end_time' => $row['end_time'] ?? null, 'note' => $row['note'] ?? null,
+                'source' => $row['source'] ?? 'calendar', 'calendar_key' => $row['calendar_key'] ?? null]);
+            $back[] = $row['date'];
+        }
+        $gone = [];
+        foreach ($added as $date) {
+            $day = JobDay::query()->where('work_job_id', $job->id)->whereDate('on_date', $date)->first();
+            if ($day && $day->source === 'calendar' && $day->calendar_key === $key && JobDay::query()->where('work_job_id', $job->id)->count() > 1) {
+                $day->delete();
+                $gone[] = $date;
+            }
+        }
+        $job->unsetRelation('days');
+        if ($back !== [] || $gone !== []) {
+            AuditLog::record('job.days_changed', $job, ['days' => $before], ['days' => self::rows($job), 'removed' => $gone, 'added' => $back] + $extra, $reason);
+        }
+        self::sync($job);
+        self::afterRemoval($job, $before);
+
+        return ['removed' => $gone, 'added' => $back];
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Move a job's first or last day to its new date, keeping what it is (a de-rig moved a day later). */

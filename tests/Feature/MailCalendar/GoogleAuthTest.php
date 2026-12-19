@@ -116,7 +116,9 @@ class GoogleAuthTest extends TestCase
         $this->assertSame('alex@example.test', Setting::get('gmail_account'));
 
         $event = AuditEvent::query()->where('action', 'settings.google_connected')->sole();
-        $this->assertSame(['account' => 'alex@example.test', 'granted' => ['gmail.modify', 'openid', 'userinfo.email'], 'missing' => []], $event->after);
+        // Stage C asks for the calendar and Drive too: not ticked here, so named missing.
+        $this->assertSame(['account' => 'alex@example.test', 'granted' => ['gmail.modify', 'openid', 'userinfo.email'],
+            'missing' => ['calendar.events', 'calendar.calendarlist.readonly', 'calendar.app.created', 'drive.readonly']], $event->after);
         $this->assertStringNotContainsString('rt-new', json_encode($event->toArray()));
         $this->assertStringNotContainsString('at-new', json_encode($event->toArray()));
         $this->assertFalse(AuditEvent::query()->where('action', 'settings.gmail_connected')->exists(), 'the old event is replaced');
@@ -128,18 +130,19 @@ class GoogleAuthTest extends TestCase
         GoogleAuth::complete('code', 'verifier');
         $this->assertSame([GmailClient::READONLY], Setting::get('gmail_scopes'));
         $this->assertFalse(GmailClient::canModify());
-        $this->assertSame(['gmail.modify'], AuditEvent::query()->where('action', 'settings.google_connected')->sole()->after['missing']);
+        $this->assertSame(['gmail.modify', 'calendar.events', 'calendar.calendarlist.readonly', 'calendar.app.created', 'drive.readonly'],
+            AuditEvent::query()->where('action', 'settings.google_connected')->sole()->after['missing']);
 
-        // Nothing Expend can use granted: today's refusal, and nothing stored.
+        // Nothing Expend can use granted: the refusal (Stage C's words, naming the button), and nothing stored.
         Setting::put('gmail_refresh_token', null);
         Setting::put('google_scopes', null);
         Setting::put('gmail_scopes', null);
         $this->fakeSignIn('openid https://www.googleapis.com/auth/userinfo.email');
         try {
             GoogleAuth::complete('code', 'verifier');
-            $this->fail('No Gmail scope should be refused');
+            $this->fail('Nothing known granted should be refused');
         } catch (RuntimeException $e) {
-            $this->assertSame('Gmail access wasn’t granted. Tick the Gmail box on Google’s consent screen and try again.', $e->getMessage());
+            $this->assertSame('Google didn’t allow anything. Press Reconnect Google and tick the boxes on Google’s screen.', $e->getMessage());
         }
         $this->assertNull(Setting::get('gmail_refresh_token'));
         $this->assertSame([], Setting::get('google_scopes'));
@@ -344,7 +347,7 @@ class GoogleAuthTest extends TestCase
         }
 
         $this->assertNull(Setting::get('gmail_refresh_token'));
-        $this->assertSame(['ok' => false, 'message' => 'Google ended Expend’s Gmail access: it was taken back, or your Google app is in Testing, which ends it after 7 days. Press Connect Gmail to carry on.'],
+        $this->assertSame(['ok' => false, 'message' => 'Google ended Expend’s Gmail access: it was taken back, or your Google app is in Testing, which ends it after 7 days. Press Reconnect Google to carry on.'],
             array_intersect_key(Setting::get('gmail_last_result'), ['ok' => 1, 'message' => 1]));
         $this->assertSame('Google ended the connection', InvoiceEmails::cantSee()['why']);
         $this->assertFalse(InvoiceEmails::cantSee()['told']);

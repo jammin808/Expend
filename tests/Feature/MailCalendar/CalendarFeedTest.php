@@ -5,6 +5,7 @@ namespace Tests\Feature\MailCalendar;
 use App\Domain\Calendar\CalendarSync;
 use App\Domain\Calendar\EmptyFeed;
 use App\Jobs\FindJobs;
+use App\Jobs\SyncCalendar;
 use App\Models\CalendarEvent;
 use App\Models\Setting;
 use App\Models\User;
@@ -122,7 +123,12 @@ class CalendarFeedTest extends TestCase
         Queue::fake();
         Http::fake(['calendar.example.test/*' => Http::response($this->ics())]);
 
-        $this->artisan('ledger:sync-calendar')->expectsOutputToContain('came back with no entries')->assertSuccessful();
+        // Stage C: the command only queues the read (the scheduler never waits for the feed); the queued run reads it.
+        $this->artisan('ledger:sync-calendar')->expectsOutputToContain('Calendar feed read queued')->assertSuccessful();
+        Queue::assertPushed(SyncCalendar::class, 1);
+        (new SyncCalendar)->handle();
+        $this->assertStringContainsString('came back with no entries', Setting::get('calendar_last_result')['message']);
+        $this->assertFalse(Setting::get('calendar_last_result')['ok']);
 
         $this->assertSame('2026-11-24 08:00', Setting::get('calendar_synced_at'), 'Not a refresh: the health check notices if it keeps happening');
         $this->assertSame(1, CalendarEvent::query()->count());
@@ -135,7 +141,11 @@ class CalendarFeedTest extends TestCase
         Queue::fake();
         Http::fake(['calendar.example.test/*' => Http::response($this->ics($this->vevent('awards-1', 'DTSTART:20261203T080000Z', 'Acme Awards rig')))]);
 
-        $this->artisan('ledger:sync-calendar')->expectsOutputToContain('Synced 1 calendar events')->assertSuccessful();
+        // Stage C: the command only queues the read; the queued run reads the feed and queues the job finder.
+        $this->artisan('ledger:sync-calendar')->expectsOutputToContain('Calendar feed read queued')->assertSuccessful();
+        Queue::assertNotPushed(FindJobs::class);
+        (new SyncCalendar)->handle();
+        $this->assertSame('Calendar synced: 1 entry.', Setting::get('calendar_last_result')['message']);
 
         Queue::assertPushed(FindJobs::class, 1);
         $this->assertSame('2026-11-24 10:00', Setting::get('calendar_synced_at'));

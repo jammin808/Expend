@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\MailCalendar;
 
+use App\Domain\Gmail\GmailClient;
 use App\Domain\Intel\Cycle\CycleContext;
 use App\Domain\Intel\Cycle\CycleRunner;
 use App\Domain\Intel\Cycle\MorningReport;
@@ -9,6 +10,7 @@ use App\Domain\Intel\Cycle\Steps\RecommendAlerts;
 use App\Domain\Intel\ToDoOnly;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\TodoList;
+use App\Models\CalendarSource;
 use App\Models\Document;
 use App\Models\Finding;
 use App\Models\Setting;
@@ -17,6 +19,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -76,8 +79,9 @@ class ToDoOnlyTest extends TestCase
     public function test_invoice_replies_and_remittances_are_never_alerted(): void
     {
         $this->assertSame(['invoice.reply', 'invoice.remittance'], ToDoOnly::NOT_ALERTED);
-        $this->assertSame([], ToDoOnly::CODES, 'Empty until Stage C');
-        $this->assertSame([], ToDoOnly::GROUPS);
+        // Stage C: the calendar's items are to-do only (design C §10), and so are its two calendar health items.
+        $this->assertSame(['calendar.job_changed', 'calendar.po_entry', 'calendar.file_unshared', 'health.own_calendar', 'health.calendar_access'], ToDoOnly::CODES);
+        $this->assertSame(['calendar'], ToDoOnly::GROUPS);
         $this->finding(['code' => 'invoice.remittance', 'group' => 'invoice', 'title' => 'Remittance from Acme Events for £1,380: look for the payment',
             'amount_pence' => 138000, 'direction' => 'owed_to_you']);
         $this->finding(['code' => 'invoice.reply', 'group' => 'invoice', 'title' => 'Acme Events replied about INV-0042', 'amount_pence' => 138000, 'direction' => 'owed_to_you']);
@@ -127,5 +131,35 @@ class ToDoOnlyTest extends TestCase
             $this->assertSame(['Nothing needs you this week. 👍'], $this->sent(), json_encode($config));
             $this->assertNotNull(collect(TodoList::build(100)['items'])->firstWhere('key', 'doc:'.$doc->id), 'Still on the to-do list');
         }
+    }
+
+    /**
+     * Stage C's calendar health items stay on the to-do list: Expend's own calendar failing for three hours, and the
+     * calendar and Drive permissions still missing 14 days after the calendar was first read, never reach /todo or the
+     * Monday digest, nor the morning report's message (design C §17: nothing new about the calendar on Telegram).
+     */
+    public function test_stage_c_calendar_health_items_never_reach_telegram(): void
+    {
+        Http::preventStrayRequests();
+        Setting::put('own_calendar_on', true);
+        Setting::put('own_calendar_result', ['ok' => false, 'at' => now()->toIso8601String(), 'failing_since' => now()->subHours(3)->toIso8601String(),
+            'message' => 'Google said Expend’s calendar is gone. Switch it on again in Settings › Integrations › Calendar.']);
+        FakeCalendar::install([GmailClient::SCOPE]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => []])]);
+        Setting::put('calendar_ics_url', 'https://calendar.example.test/private/basic.ics');
+        Setting::put('calendar_synced_at', now()->format('Y-m-d H:i'));
+        CalendarSource::feed();
+        DB::table('calendar_sources')->update(['created_at' => now()->subDays(15)]);
+
+        $keys = array_column(TodoList::build(100)['items'], 'key');
+        $this->assertContains('health:own_calendar', $keys, 'On the to-do list');
+        $this->assertContains('health:calendar_access', $keys, 'On the to-do list');
+
+        Telegram::sendTodo('42');
+        $this->assertSame(['Nothing needs you this week. 👍'], $this->sent());
+
+        $text = MorningReport::telegram(MorningReport::build(app(CycleRunner::class)->start('morning')));
+        $this->assertStringNotContainsString('Expend’s calendar in Google', $text);
+        $this->assertStringNotContainsString('open files attached to calendar entries', $text);
     }
 }

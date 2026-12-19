@@ -1,0 +1,219 @@
+{
+ "kind": "calendar#events",
+ "etag": "\"p33cdd61ojpmvs0g\"",
+ "summary": "alex@example.test",
+ "description": "",
+ "updated": "2026-09-01T09:00:00.000Z",
+ "timeZone": "Europe/London",
+ "accessRole": "owner",
+ "defaultReminders": [
+  {
+   "method": "popup",
+   "minutes": 30
+  }
+ ],
+ "nextSyncToken": "CPDAlvWDx70CEPDAlvWDx70CGAU=",
+ "items": [
+  {
+   "kind": "calendar#event",
+   "etag": "\"3456789012345000\"",
+   "id": "7u8v9a0b1c2d3e4f5g6h_20261006T080000Z",
+   "status": "confirmed",
+   "htmlLink": "https://www.google.com/calendar/event?eid=example",
+   "created": "2026-06-01T10:00:00.000Z",
+   "updated": "2026-08-01T10:00:00.000Z",
+   "summary": "Acme weekly show",
+   "location": "Acme Theatre",
+   "creator": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "organizer": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "start": {
+    "dateTime": "2026-10-06T09:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "end": {
+    "dateTime": "2026-10-06T19:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "recurringEventId": "7u8v9a0b1c2d3e4f5g6h",
+   "originalStartTime": {
+    "dateTime": "2026-10-06T09:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "iCalUID": "7u8v9a0b1c2d3e4f5g6h@google.com",
+   "sequence": 0,
+   "reminders": {
+    "useDefault": true
+   },
+   "eventType": "default"
+  },
+  {
+   "kind": "calendar#event",
+   "etag": "\"3456789012345000\"",
+   "id": "7u8v9a0b1c2d3e4f5g6h_20261013T080000Z",
+   "status": "confirmed",
+   "htmlLink": "https://www.google.com/calendar/event?eid=example",
+   "created": "2026-06-01T10:00:00.000Z",
+   "updated": "2026-08-01T10:00:00.000Z",
+   "summary": "Acme weekly show",
+   "location": "Acme Theatre",
+   "creator": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "organizer": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "start": {
+    "dateTime": "2026-10-14T10:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "end": {
+    "dateTime": "2026-10-14T20:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "recurringEventId": "7u8v9a0b1c2d3e4f5g6h",
+   "originalStartTime": {
+    "dateTime": "2026-10-13T09:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "iCalUID": "7u8v9a0b1c2d3e4f5g6h@google.com",
+   "sequence": 1,
+   "reminders": {
+    "useDefault": true
+   },
+   "eventType": "default"
+  },
+  {
+   "kind": "calendar#event",
+   "etag": "\"3456789012345000\"",
+   "id": "7u8v9a0b1c2d3e4f5g6h_20261027T090000Z",
+   "status": "confirmed",
+   "htmlLink": "https://www.google.com/calendar/event?eid=example",
+   "created": "2026-06-01T10:00:00.000Z",
+   "updated": "2026-08-01T10:00:00.000Z",
+   "summary": "Acme weekly show",
+   "location": "Acme Theatre",
+   "creator": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "organizer": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "start": {
+    "dateTime": "2026-10-27T09:00:00Z",
+    "timeZone": "Europe/London"
+   },
+   "end": {
+    "dateTime": "2026-10-27T19:00:00Z",
+    "timeZone": "Europe/London"
+   },
+   "recurringEventId": "7u8v9a0b1c2d3e4f5g6h",
+   "originalStartTime": {
+    "dateTime": "2026-10-27T09:00:00Z",
+    "timeZone": "Europe/London"
+   },
+   "iCalUID": "7u8v9a0b1c2d3e4f5g6h@google.com",
+   "sequence": 0,
+   "reminders": {
+    "useDefault": true
+   },
+   "eventType": "default"
+  },
+  {
+   "kind": "calendar#event",
+   "etag": "\"3456789012345000\"",
+   "id": "7u8v9a0b1c2d3e4f5g6h_20261103T090000Z",
+   "status": "confirmed",
+   "htmlLink": "https://www.google.com/calendar/event?eid=example",
+   "created": "2026-06-01T10:00:00.000Z",
+   "updated": "2026-08-01T10:00:00.000Z",
+   "summary": "Acme weekly show",
+   "location": "Acme Theatre",
+   "creator": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "organizer": {
+    "email": "alex@example.test",
+    "self": true
+   },
+   "start": {
+    "dateTime": "2026-11-04T09:00:00Z",
+    "timeZone": "Europe/London"
+   },
+   "end": {
+    "dateTime": "2026-11-04T19:00:00Z",
+    "timeZone": "Europe/London"
+   },
+   "recurringEventId": "7u8v9a0b1c2d3e4f5g6h",
+   "originalStartTime": {
+    "dateTime": "2026-11-03T09:00:00Z",
+    "timeZone": "Europe/London"
+   },
+   "iCalUID": "7u8v9a0b1c2d3e4f5g6h@google.com",
+   "sequence": 1,
+   "reminders": {
+    "useDefault": true
+   },
+   "eventType": "default"
+  },
+  {
+   "kind": "calendar#event",
+   "etag": "\"3456789012345000\"",
+   "id": "60q30c1g60o30e1i60o4ac1g60rj8gpl88rj2c1h84s34h9g60s30c1g",
+   "status": "confirmed",
+   "htmlLink": "https://www.google.com/calendar/event?eid=example",
+   "created": "2026-06-01T10:00:00.000Z",
+   "updated": "2026-08-20T10:00:00.000Z",
+   "summary": "Acme production meeting",
+   "location": "Acme Studios",
+   "creator": {
+    "email": "producer@acme-events.example.test",
+    "displayName": "Acme Producer"
+   },
+   "organizer": {
+    "email": "producer@acme-events.example.test",
+    "displayName": "Acme Producer"
+   },
+   "start": {
+    "dateTime": "2026-09-15T14:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "end": {
+    "dateTime": "2026-09-15T15:00:00+01:00",
+    "timeZone": "Europe/London"
+   },
+   "iCalUID": "040000008200E00074C5B7101A82E00800000000D0F1E2C3B4A5DC01000000000000000010000000A1B2C3D4E5F60718293A4B5C6D7E8F90",
+   "sequence": 0,
+   "attendees": [
+    {
+     "email": "alex@example.test",
+     "self": true,
+     "responseStatus": "accepted"
+    },
+    {
+     "email": "producer@acme-events.example.test",
+     "organizer": true,
+     "responseStatus": "accepted"
+    },
+    {
+     "email": "crew@acme-events.example.test",
+     "responseStatus": "needsAction"
+    }
+   ],
+   "reminders": {
+    "useDefault": true
+   },
+   "eventType": "default"
+  }
+ ]
+}

@@ -37,6 +37,27 @@ const quiet: { done: () => void }[] = [];
 
 let serial = 0;
 
+/** Inertia has put its first page on the history (its navigate): until then it may still write over what's there. */
+let shown = false;
+const waiting: (() => void)[] = [];
+
+/**
+ * Runs once Inertia has put its first page on the history, at once if it has: a sheet that opens as the page arrives
+ * waits for this, or Inertia's own first entry (written after the page's first effects) would land on top of the
+ * sheet's, so Back wouldn't close it. Returns a way to stop waiting.
+ */
+export function afterFirstPage(run: () => void): () => void {
+    if (shown) {
+        run();
+        return () => {};
+    }
+    waiting.push(run);
+    return () => {
+        const i = waiting.indexOf(run);
+        if (i >= 0) waiting.splice(i, 1);
+    };
+}
+
 /** The address showing, as last seen: a copy of it reached from the same address was reached by Forward. */
 let here = typeof window !== 'undefined' ? window.location.href : '';
 
@@ -133,6 +154,11 @@ if (typeof window !== 'undefined') {
     router.on('navigate', (e) => {
         here = window.location.href || e.detail.page.url;
         entries.forEach((x) => (x.on = false));
+    });
+    // Inertia's first page is on the history: a sheet waiting to open as the page arrived opens now (afterFirstPage).
+    router.on('navigate', () => {
+        shown = true;
+        waiting.splice(0).forEach((run) => run());
     });
     // An answer that took an entry's place (another page, without a navigate) moves the address too.
     router.on('success', () => {

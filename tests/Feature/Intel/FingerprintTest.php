@@ -159,6 +159,8 @@ class FingerprintTest extends TestCase
             'cost_charge' => 'exp:'.$big.':j'.$big, 'cost_no_charge' => 'exp:'.$big.':j'.$big, 'cost_elsewhere' => 'exp:'.$big.':j'.$big, 'cost_claimed' => 'exp:'.$big.':j'.$big,
             'cost_invoiced' => 'exp:'.$big.':j'.$big.':'.$big, 'cost_paid_back' => 'exp:'.$big.':j'.$big, 'cost_not_paid' => 'exp:'.$big.':j'.$big, 'cost_clear' => 'exp:'.$big.':j'.$big,
             'cost_invoice_now' => 'exp:'.$big.':j'.$big,
+            // Stage C: the calendar's to-do buttons (to-do only, but held to the same limit).
+            'cal' => $big.':unconfirm', 'calpo' => $big.':'.$big.':unlink', 'calfile' => $big.':unskip',
         ];
         $this->assertSame([], array_values(array_diff(TodoActions::CODES, array_keys($ids))), 'Every action is tried');
         foreach ($ids as $code => $id) {

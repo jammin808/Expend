@@ -2,6 +2,7 @@
 
 namespace App\Domain\Invoices;
 
+use App\Domain\Google\GoogleAuth;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Income\IncomeText;
 use App\Domain\Jobs\JobCreator;
@@ -94,7 +95,7 @@ final class ChaseLadder
     {
         $invoice = $invoice->fresh() ?? $invoice;
         if (! InvoiceEmails::canUse()) {
-            throw new InvalidArgumentException('Connect Gmail (with permission to write drafts) to make a reminder there, or send one from Expend.');
+            throw new InvalidArgumentException('Press '.GoogleAuth::BUTTON.' and allow Expend to write drafts to make a reminder there, or send one from Expend.');
         }
         if ($held = $this->hold($invoice, $once, $today)) {
             if ($once) {

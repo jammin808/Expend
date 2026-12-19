@@ -79,7 +79,7 @@ class PossibleJobTodoTest extends TestCase
         $item = $this->item('candidate:'.$c->id);
         $this->assertSame('Possible job: Acme rig day', $item['title']);
         $this->assertSame('From your calendar: Thu 3 Dec, 08:00–18:00, Acme Arena, Leeds LS1 1AA', $item['detail']);
-        $this->assertSame('/jobs/calendar?m=2026-12&entry='.$e->key(), $item['href']);
+        $this->assertSame('/jobs/calendar?entry='.$e->key().'&m=2026-12', $item['href']);
         $this->assertSame([['cand_add', (string) $c->id, 'Add as a job'], ['cand_merge', $c->id.':'.$awards->id, 'Part of Acme Awards'], ['cand_dismiss', (string) $c->id, 'Not a job']],
             array_map(fn ($a) => [$a['code'], $a['id'], $a['label']], $item['actions']));
 

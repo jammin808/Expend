@@ -6,16 +6,15 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
 import SettingsLayout from '@/layouts/settings/layout';
-import { Head, Link, router, useForm } from '@inertiajs/react';
+import { Head, Link, useForm } from '@inertiajs/react';
 
 interface Props {
     settings: Record<string, unknown>;
-    calendar: { events: number; synced: string | null };
     own: { names: string[]; saved_names: string[]; other_accounts: string[] };
     class2_years: string[];
 }
 
-export default function LedgerSettings({ settings, calendar, own, class2_years }: Props) {
+export default function LedgerSettings({ settings, own, class2_years }: Props) {
     // Weeks of Class 2 for each year it was compulsory; empty means a full year.
     const savedWeeks = (settings.class2_weeks ?? {}) as Record<string, number>;
     const weeks: Record<string, string> = Object.fromEntries(class2_years.map((y) => [y, savedWeeks[y] === undefined ? '' : String(savedWeeks[y])]));
@@ -32,8 +31,6 @@ export default function LedgerSettings({ settings, calendar, own, class2_years }
         mtd_exempt_from: (settings.mtd_exempt_from as string) ?? (settings.mtd_exempt ? '2026-27' : ''),
         mtd_exempt_never_required: !!settings.mtd_exempt_never_required,
         class2_weeks: weeks,
-        calendar_ics_url: '',
-        clear_calendar: false as boolean,
         own_names: (own.saved_names.length ? own.saved_names : own.names).join('\n'),
         own_other_accounts: own.other_accounts.join('\n'),
     });
@@ -46,7 +43,7 @@ export default function LedgerSettings({ settings, calendar, own, class2_years }
                     className="space-y-8"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        form.put('/settings/ledger', { preserveScroll: true, onSuccess: () => form.setData('calendar_ics_url', '') });
+                        form.put('/settings/ledger', { preserveScroll: true });
                     }}
                 >
                     <section className="space-y-4">
@@ -222,40 +219,14 @@ export default function LedgerSettings({ settings, calendar, own, class2_years }
                         </div>
                     </section>
 
-                    <section className="space-y-4">
-                        <HeadingSmall
-                            title="Calendar"
-                            description="Paste your Google Calendar's “Secret address in iCal format” (Settings › your calendar › Integrate calendar). It's stored encrypted and only read."
-                        />
-                        <Input
-                            type="url"
-                            placeholder={
-                                settings.calendar_ics_url
-                                    ? 'A feed is saved. Paste a new one to replace it.'
-                                    : 'https://calendar.google.com/calendar/ical/…/basic.ics'
-                            }
-                            value={form.data.calendar_ics_url}
-                            onChange={(e) => form.setData('calendar_ics_url', e.target.value)}
-                        />
-                        <div className="flex flex-wrap items-center gap-3 text-sm">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                disabled={!settings.calendar_ics_url}
-                                onClick={() => router.post('/settings/calendar/sync', {}, { preserveScroll: true })}
-                            >
-                                Sync now
-                            </Button>
-                            <span className="text-muted-foreground">
-                                {calendar.events.toLocaleString()} events{calendar.synced ? ` · last synced ${calendar.synced}` : ''}
-                            </span>
-                            {!!settings.calendar_ics_url && (
-                                <label className="flex min-h-10 items-center gap-2 md:min-h-0">
-                                    <Checkbox checked={form.data.clear_calendar} onCheckedChange={(v) => form.setData('clear_calendar', !!v)} />{' '}
-                                    Remove the saved feed
-                                </label>
-                            )}
-                        </div>
+                    <section className="space-y-2">
+                        <HeadingSmall title="Calendar" />
+                        <Link
+                            href="/settings/integrations#calendar"
+                            className="inline-flex min-h-10 items-center text-sm font-medium underline underline-offset-4"
+                        >
+                            Calendar settings are in Settings › Integrations › Calendar.
+                        </Link>
                     </section>
 
                     <section className="space-y-2">

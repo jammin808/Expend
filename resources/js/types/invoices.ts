@@ -134,10 +134,12 @@ export interface ToConfirm {
 /** A conversation the invoice can go in (BookingThread::candidates), or "A new email". */
 export interface MailThread {
     thread_id: string;
-    how: 'po' | 'enquiry' | 'job' | 'new';
+    how: 'po' | 'enquiry' | 'invite' | 'job' | 'new';
     subject: string | null;
     from: string | null;
     at: string | null;
+    /** An invitation's calendar entry (how 'invite'). */
+    summary?: string;
 }
 
 /** A job's one stage and its chip (JobStage::of). */

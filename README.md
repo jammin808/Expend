@@ -100,6 +100,17 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   them (switch it off in Settings, or just delete the label in Gmail). If Gmail stops working (Google ended the
   connection, it can only read, or no check has finished for 3 hours), the to-do list says so; when Gmail turns Expend
   away, Telegram says so once.
+- **Your Google calendar, every 15 minutes** (`docs/mail-and-calendar.md`, "The calendar (stage C)"): one Google
+  sign-in asks for five permissions, each listed in Settings › Integrations › Google with "Allowed" or "Not allowed
+  yet": read your email and add its own labels and drafts; read your calendars; see which calendars you have; keep its
+  own "Expend" calendar; open files attached to calendar entries, such as call sheets. Once allowed, Expend reads the
+  calendars you tick (your main one at first) every 15 minutes, changes only, and puts what matters on the to-do list
+  under **From your calendar** (a job's entry moved or cancelled, a hold you said yes to, a PO on a job's calendar day,
+  a call sheet you can't open); none of it goes to Telegram. Call sheets on work entries are fetched from Drive as
+  documents. Expend never changes, moves or answers your own entries. It keeps its own **Expend** calendar in Google:
+  your jobs, "Bill: …" until invoiced, invoice due dates, tax dates and pencilled holds, **with no amounts** and no
+  pop-up reminders; switch it off or remove it in Settings › Integrations › Calendar. Without the calendar allowed,
+  the secret address is read every hour, as before.
 - **To do** (top of the menu): one list of everything that needs you, most urgent first, with one-tap actions:
   unpaid invoices (make a reminder), statements held, failed checks, a filing deadline, invoices to draft or send,
   possible jobs (add, or not a job), payments to decide (accept the suggestion, or personal), merchants ready for a
@@ -197,7 +208,7 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   calendar feed address, encrypted backups the server itself can't read.
 
 Gmail is searched for a job's emails and POs when the job is added, and again when its PO number, dates, client or
-venue change (your Sent mail is left out), and checked for new work mail every hour. Not built yet (see the plan): the Calendar API (the iCal feed is used),
+venue change (your Sent mail is left out), and checked for new work mail every hour. Not built yet (see the plan):
 credit notes, Making Tax Digital quarterly export, passkeys.
 
 ## Structures and planning
@@ -319,10 +330,13 @@ One-time setup:
    everything in `routes/console.php`, London times, among it: the nightly cycle's tick (every minute, unless it's off),
    `ledger:sync-drafts` (03:37, every draft invoice brought up to date with its job), the hourly Gmail check
    (`gmail-check`, hourly at :11: new work mail, PO searches, Expend/Needs you, PO requests sent or deleted, "PO
-   found"), the Gmail draft check (`invoice-emails-check`, hourly at :23), `ledger:job-finished` (08:37, "All
-   done?"), `ledger:invoice-nudges` (09:13 daily) and the Monday digest (08:47). None of them sends anything to a
+   found"), the Gmail draft check (`invoice-emails-check`, hourly at :23), the calendar read
+   (`ledger:sync-calendar`, every 15 minutes from Google, the secret address hourly; a full read every Sunday at
+   05:31), the check of Expend's own calendar (`ledger:own-calendar --check`, 05:51), `ledger:job-finished` (08:37,
+   "All done?"), `ledger:invoice-nudges` (09:13 daily) and the Monday digest (08:47). None of them sends anything to a
    client or writes a reminder. There is one queue worker, started every minute: it takes `default` (the Gmail check,
-   Telegram presses) before `reads` (AI reads and PO searches), so a Telegram press goes ahead of any AI read or PO
+   the calendar read, Telegram presses) before `reads` (AI reads, PO searches, call sheets from Drive and writing
+   Expend's own calendar), so a Telegram press goes ahead of any AI read or PO
    search still waiting. It can still wait for the job that is running: a Gmail check or a PO search (each keeps its
    Gmail and Telegram calls within 50 and 45 seconds, so about a minute at most) or an AI read (up to a few minutes).
    The check queues its PO searches a minute apart, each within its share of Gmail's quota (see
@@ -339,20 +353,38 @@ One-time setup:
    off), or leave it and the next release takes it off those that no longer need it (renamed too, in the same Google
    account). Replies and remittances that arrived meanwhile become to-do items after the next 14-day look-back (over a
    few hourly checks when there are many).
+
+   **Going back from stage C** (to a release from before the calendar is read from Google, 37e9301 or older):
+   1. Deal with the "From your calendar" items on the to-do list first, or note them: the rollback forgets them (a move,
+      a cancelled day, a hold you accepted, a file that isn't shared), and they don't come back by themselves.
+   2. Run `php artisan migrate:rollback --step=6 --force` on the server before switching the code. It takes calendar
+      work waiting in the queue out (the release before would list it as failed) and the "Keep" and "Not relevant"
+      presses on calendar items with it. Your calendar entries and their links to jobs are kept; the release before
+      reads the secret address every hour, as it did.
+   3. The "Expend" calendar stays in your Google account as it is and isn't updated any more (bills, due dates and "✓
+      Paid" stop moving). If you don't want it, press "Remove the Expend calendar from Google" in Settings ›
+      Integrations › Calendar before rolling back, or delete it in Google Calendar.
+   4. Coming forward again: the Google sign-in, the secret address and the Expend calendar's id are kept, so the first
+      read is a full one and the Expend calendar is taken back (its events by their mark, none made twice). Switching
+      only the code back (no rollback) and then forward again works too: the first read sees the older release's rows
+      and reads every calendar in full (audit `calendar.sync_reset`, reason `earlier_release`).
 9. **AI, email and Telegram** (Settings › Integrations): paste a Claude API key (or set `ANTHROPIC_API_KEY` in
    `.env`), choose the model (Claude Opus 5.5 by default) and a monthly spending cap. For email, create a
    mailbox in hPanel (for example `ledger@rohleder.tech`), enter its IMAP details and your own sending
    addresses, and optionally add a Gmail filter that forwards POs, call sheets and production packs to it.
    For Telegram, create a bot with @BotFather, paste its token, then send the bot the pairing code shown.
-   For Gmail, follow the steps shown in that section: create your own Google Cloud project with the Gmail API, an
-   OAuth client of type Web application with the redirect URI shown. Keep the consent screen in Testing and add
+   For Gmail, follow the steps shown in that section: create your own Google Cloud project with the Gmail API (and, for the
+   calendar, the Google Calendar API and Google Drive API), an OAuth client of type Web application with the redirect URI shown. Keep the consent screen in Testing and add
    the Gmail address you'll connect as a test user (Google blocks Gmail access for published apps that haven't had its
    paid security review). In Testing, Google ends the access after 7 days: the app says so on Telegram and you press
-   Connect Gmail again. Then Connect Gmail. The gmail.modify scope is requested so the app can read your email and add
+   Reconnect Google. Then Connect Google (the button reads Reconnect Google once you've connected). The gmail.modify scope is requested so the app can read your email and add
    its own labels (✓ Invoiced and Expend/Needs you); it adds or removes only its own labels, and never sends, moves or
    deletes anything. *Since 25 Nov 2026 it also writes Expend's own invoice and reminder drafts, sends one only when you press
    Send, and deletes only its own drafts you haven't edited. Since 17 Dec 2026 it also writes PO requests as drafts
-   for you to send.* Then use
+   for you to send.* **For the calendar (since 17 Dec 2026):** in the same Google Cloud project, under APIs & Services
+   › Library, switch on "Google Calendar API" and "Google Drive API", then press **Reconnect Google** once and tick
+   every box on Google's screen (five permissions, listed in Settings › Integrations › Google). Until you do,
+   everything works as before, from the calendar's secret address, hourly. Then use
    **Stays & travel › Search Gmail** for each tax year. Add your home postcode (Settings › Ledger) and postcodes on
    your jobs so distances can be used.
 10. **First visit.** Open `https://expenses.rohleder.tech/register?code=<SETUP_CODE>`, create your account
@@ -414,7 +446,7 @@ runs `backup.sh` and this check end to end on MariaDB (`DB_CONNECTION=mysql php 
 | A job's stage, Done and Cancelled | `app/Domain/Jobs/JobStage.php`, `app/Domain/Jobs/JobStatus.php` |
 | Email and Telegram intake | `app/Domain/Mail/`, `app/Domain/Telegram/` |
 | Gmail: the hourly check and its keep rules, searches, automatic reads, read log, ✓ Invoiced and Expend/Needs you labels, Gmail's health | `app/Domain/Gmail/`, `app/Jobs/CheckGmail.php` |
-| The Google connection (token, permissions, Connect Gmail) | `app/Domain/Google/` |
+| The Google connection (token, permissions, Reconnect Google) | `app/Domain/Google/` |
 | PO searches in passes, "PO found", PO requests as Gmail drafts | `app/Domain/Jobs/PoSearch.php`, `PoFound.php`, `PoRequests.php` |
 | Replies to unpaid invoices and remittance emails | `app/Domain/Invoices/MailEvents.php` |
 | PO and invoiced status | `app/Domain/Jobs/PoStatus.php` |

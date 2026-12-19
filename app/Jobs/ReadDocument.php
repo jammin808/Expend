@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Domain\Ai\AiUsage;
 use App\Domain\Ai\DocumentReader;
+use App\Domain\Calendar\InviteReader;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Quick\QuickReadCheck;
 use App\Domain\Telegram\Telegram;
@@ -47,6 +48,14 @@ class ReadDocument implements ShouldQueue
     {
         $document = Document::query()->find($this->documentId);
         if (! $document || $document->status === 'held') {
+            return;
+        }
+        // An invitation file lists every guest: it's read exactly (Calendar\InviteReader), never with AI.
+        if (InviteReader::isInviteDocument($document)) {
+            if ($document->status === 'queued') {
+                $document->update(['status' => 'new']);
+            }
+
             return;
         }
 

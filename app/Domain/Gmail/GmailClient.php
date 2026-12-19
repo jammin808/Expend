@@ -55,6 +55,15 @@ final class GmailClient
         return Setting::get('gmail_refresh_token') !== null;
     }
 
+    /**
+     * Whether Google let Expend read your Gmail at all. Since Stage C a sign-in can allow only the calendar (Gmail's box
+     * left unticked): connected, but no Gmail permission.
+     */
+    public static function canRead(): bool
+    {
+        return self::connected() && array_intersect([self::SCOPE, self::READONLY], (array) Setting::get('gmail_scopes')) !== [];
+    }
+
     /** Whether the connection allows adding labels (connections made before labels were added are read-only). */
     public static function canModify(): bool
     {

@@ -17,7 +17,8 @@ use Throwable;
  * your Gmail", sent outside quiet hours by the hourly check and the morning invoice nudges, once per episode (until a
  * check works and clears it: InvoiceEmails::clearBlind).
  *
- * In order: ended (Google ended the connection: it was connected, and its refresh token is gone), blind (Gmail turned
+ * In order: ended (Google ended the connection: it was connected, and its refresh token is gone), no_gmail (connected
+ * for the calendar only, since Stage C: Google's Gmail box left unticked, so no Gmail permission at all), blind (Gmail turned
  * Expend away: InvoiceEmails::cantSee), scope (read only: no labels or drafts; with drafts set when an invoice waits in
  * drafts Expend can't check, which holds back "not sent" though reading Gmail works), stale (no check has finished
  * for 3 hours, counted from when Gmail was last connected if that's later), behind (kept work mail waiting for the hourly reading allowance for over 24 hours).
@@ -35,7 +36,7 @@ final class GmailHealth
     /**
      * What's wrong with Expend's view of your Gmail, or null when nothing is.
      *
-     * @return array{kind:'ended'|'scope'|'blind'|'stale'|'behind', since:?string, why:?string, count?:int, drafts?:bool}|null
+     * @return array{kind:'ended'|'no_gmail'|'scope'|'blind'|'stale'|'behind', since:?string, why:?string, count?:int, drafts?:bool}|null
      */
     public static function state(): ?array
     {
@@ -51,6 +52,10 @@ final class GmailHealth
             }
 
             return ['kind' => 'ended', 'since' => $blind['since'] ?? (is_array($last) ? ($last['at'] ?? null) : null), 'why' => $blind['why'] ?? null];
+        }
+        // Connected for the calendar only (Gmail's box left unticked at the sign-in): Expend can't read Gmail at all.
+        if (! GmailClient::canRead()) {
+            return ['kind' => 'no_gmail', 'since' => $blind['since'] ?? null, 'why' => null];
         }
         // Read only, with an invoice waiting in drafts it can't check: reading Gmail works (POs are still looked for), only
         // the drafts can't be seen.
@@ -101,6 +106,11 @@ final class GmailHealth
                 'detail' => 'Google ended Expend’s Gmail access (it was taken back, or your Google app is in Testing, which ends it after 7 days). '
                     .'Until you connect it again, Expend can’t look for POs, see replies to invoices or put drafts in Gmail. Press '.$button.' in Settings › Integrations.',
             ],
+            'no_gmail' => [
+                'title' => 'Gmail not allowed'.($since ? ' since '.$since->format('j M') : ''),
+                'detail' => 'Google didn’t allow Expend to read your email, so it can’t look for POs, see replies to invoices or put drafts in Gmail. '
+                    .'Press '.$button.' in Settings › Integrations and tick “'.GoogleAuth::WORDS[GmailClient::SCOPE].'”.',
+            ],
             'blind' => [
                 'title' => 'Expend can’t see your Gmail'.($since ? ' since '.$since->format('j M') : ''),
                 'detail' => 'Gmail turned Expend away ('.InvoiceEmails::reason((string) ($state['why'] ?? 'it didn’t let it in')).'). '
@@ -137,6 +147,10 @@ final class GmailHealth
             return null;
         }
         $since = isset($blind['since']) ? ' since '.CarbonImmutable::parse($blind['since'])->setTimezone(self::TZ)->format('j M') : '';
+        if (GmailClient::connected() && ! GmailClient::canRead()) {
+            return 'Google didn’t allow Expend to read your email'.$since.', so it can’t look for POs or tell whether invoices went. '
+                .'Until it can, it won’t say they weren’t sent.';
+        }
         if (self::draftsOnly($blind)) {
             return 'Expend can read your Gmail but can’t check its drafts'.$since.', so it can’t tell whether the invoice waiting there went. '
                 .'It still looks for POs. Until it can see the drafts, it won’t say the invoice wasn’t sent.';

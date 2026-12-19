@@ -148,7 +148,7 @@ class GmailSettingsSaveTest extends TestCase
         $this->connectedWith('999-old.apps.googleusercontent.com');
 
         $this->save($this->searchesOnThePage())->assertSessionHasNoErrors()
-            ->assertSessionHas('success', fn ($m) => str_contains($m, 'press Connect Gmail'));
+            ->assertSessionHas('success', fn ($m) => str_contains($m, 'press Reconnect Google'));
 
         Http::assertSent(fn (Request $r) => str_contains($r->url(), 'oauth2.googleapis.com/revoke') && $r['token'] === 'old-refresh-token');
         $this->assertSame('123-abc.apps.googleusercontent.com', Setting::get('google_client_id'));
@@ -158,7 +158,7 @@ class GmailSettingsSaveTest extends TestCase
         }
         $this->assertTrue(AuditEvent::query()->where('action', 'settings.gmail_disconnected')->exists());
 
-        // What the page needs to show Connect Gmail: set up, and not connected.
+        // What the page needs to show the connect button: set up, and not connected.
         $gmail = $this->get('/settings/integrations')->viewData('page')['props']['gmail'];
         $this->assertTrue($gmail['configured']);
         $this->assertFalse($gmail['connected']);
