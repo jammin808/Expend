@@ -374,10 +374,16 @@ One-time setup:
    addresses, and optionally add a Gmail filter that forwards POs, call sheets and production packs to it.
    For Telegram, create a bot with @BotFather, paste its token, then send the bot the pairing code shown.
    For Gmail, follow the steps shown in that section: create your own Google Cloud project with the Gmail API (and, for the
-   calendar, the Google Calendar API and Google Drive API), an OAuth client of type Web application with the redirect URI shown. Keep the consent screen in Testing and add
-   the Gmail address you'll connect as a test user (Google blocks Gmail access for published apps that haven't had its
-   paid security review). In Testing, Google ends the access after 7 days: the app says so on Telegram and you press
-   Reconnect Google. Then Connect Google (the button reads Reconnect Google once you've connected). The gmail.modify scope is requested so the app can read your email and add
+   calendar, the Google Calendar API and Google Drive API), an OAuth client of type Web application with the redirect URI shown.
+   Under Google Auth Platform › Audience, press **Publish app** so the status reads **In production**; don't leave it in
+   Testing, where Google ends the access every 7 days (the app then says so on Telegram and you press Reconnect Google).
+   No Google review is needed: when you sign in, Google says it hasn't verified the app; it's your own private app, so
+   choose Advanced and go on to it (Google lets fewer than 100 people use an unverified app this way). After moving an
+   app from Testing to In production, press Reconnect Google once, so the sign-in Expend keeps isn't one Google gave
+   while the app was in Testing. *Setting up from scratch instead?* A new project made in Personal mode
+   (console.cloud.google.com/auth/overview/personal) needs no publishing, shows no warning and has no 7-day cut-off;
+   an existing project can't be switched to it, and a new project means a new client ID and secret here.
+   Then Connect Google (the button reads Reconnect Google once you've connected). The gmail.modify scope is requested so the app can read your email and add
    its own labels (✓ Invoiced and Expend/Needs you); it adds or removes only its own labels, and never sends, moves or
    deletes anything. *Since 25 Nov 2026 it also writes Expend's own invoice and reminder drafts, sends one only when you press
    Send, and deletes only its own drafts you haven't edited. Since 17 Dec 2026 it also writes PO requests as drafts
