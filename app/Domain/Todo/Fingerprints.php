@@ -9,6 +9,7 @@ use App\Domain\Intel\Detectors\TravelUnclaimed;
 use App\Domain\Invoices\InvoiceDraftSync;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoicePayments;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Jobs\CandidateText;
 use App\Domain\Jobs\PoRequests;
 use App\Domain\Jobs\PoStatus;
@@ -216,7 +217,12 @@ final class Fingerprints
             'doc_approve' => Document::query()->find($int)?->only(['status']),
             'inv_chase', 'inv_send' => ($i = Invoice::query()->find($int)) ? $i->only(['status', 'number', 'total_minor', 'currency', 'due_date', 'work_job_id'])
                 + ['sent' => $i->sent_at?->getTimestamp(), 'reminded' => $i->reminded_at?->getTimestamp()] + self::closing($i) + self::openEmails($i)
-                + ($code === 'inv_chase' && InvoiceEmails::canUse() ? ['route' => 'gmail'] : []) : null,
+                + ($code === 'inv_chase' && InvoiceEmails::canUse() ? ['route' => 'gmail'] : [])
+                // The late-payment charges the reminder would carry, only while ticked (so an invoice without keeps its hash).
+                + ($code === 'inv_chase' && ($late = LateCharges::stamp($i)) !== null ? ['late' => $late] : []) : null,
+            // The late-payment charges card as shown: its state, rate, start, fixed sum, interest so far and the tick (web
+            // only). A day later the interest has grown, so a page left open since is refused as changed.
+            'inv_late_claim' => ($i = Invoice::query()->find($int)) ? ['claim' => LateCharges::state($i)] : null,
             // Your press on a job: its status, its dates and days, and its invoices; Back to booked also on the draft
             // Done made and whether you've touched it; Undo of Cancelled on what it was cancelled from.
             'job_done', 'job_not_yet', 'job_cancel' => self::job(self::lead($id)),
@@ -353,10 +359,13 @@ final class Fingerprints
         if ($invoice === null) {
             return null;
         }
-        $row = InvoiceEmails::lastSpeaks(InvoiceEmail::query()->where('invoice_id', $invoiceId)->where('kind', $kind))->get(['id', 'status', 'draft_message_id', 'current_message_id', 'to_address'])->last();
+        $row = InvoiceEmails::lastSpeaks(InvoiceEmail::query()->where('invoice_id', $invoiceId)->where('kind', $kind))
+            ->get(['id', 'status', 'draft_message_id', 'current_message_id', 'to_address', 'late_rate', 'late_fixed_minor'])->last();
+        // A reminder carrying late-payment charges adds them (a row without keeps its hash).
+        $late = $row !== null && $row->late_rate !== null ? [(string) $row->late_rate, (int) $row->late_fixed_minor] : [];
 
         return ['invoice' => self::invoiceState($invoice) + ['sent' => $invoice->sent_at?->getTimestamp(), 'reminded' => $invoice->reminded_at?->getTimestamp()],
-            'row' => $row ? [$row->id, $row->status, $row->draft_message_id, $row->current_message_id, $row->to_address] : null];
+            'row' => $row ? [$row->id, $row->status, $row->draft_message_id, $row->current_message_id, $row->to_address, ...$late] : null];
     }
 
     /** A cost as its buttons act on it: your decision about it, and the record behind it as it stands. */

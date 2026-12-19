@@ -1256,10 +1256,18 @@ with a fee or costs still owes: the nightly sweep keeps its suggestions, and the
   at this year's HMRC rate (55p) + fares at cost, It's in my rate, Fixed travel fee, then one row per kind of cost; "Per-mile covers fuel";
   `PUT clients/{id}/terms`, tied to the rows as loaded; `/clients/{id}#terms` opens it) and **Details** (name on
   invoices, billing email, address, payment terms 14, 30 or 60 days or your usual, how invoices go: in the booking
-  conversation, as a new email to their accounts address, or they pay without an invoice from me; notes; merged
-  clients). "Draft an invoice for them" (`POST clients/{id}/invoice`) makes a draft with no job for costs still to
+  conversation, as a new email to their accounts address, or they pay without an invoice from me; who they are: a
+  business, a person or not said (sole traders and public bodies count as businesses; it decides whether late-payment
+  charges show on overdue invoices); "Our agreement sets its own interest for late payment" (then they aren't shown);
+  notes; merged clients). "Draft an invoice for them" (`POST clients/{id}/invoice`) makes a draft with no job for costs still to
   charge. A job's page has its own arrangement (`PUT jobs/{id}/terms`), "Costs and what's charged", and its Invoice
-  card.
+  card. The job page has two tabs: **Details** (all of that, and what opens with no `#timeline`) and **Timeline**
+  (`/jobs/{id}#timeline`, kept by Back and reload, loaded only when opened): every dated thing linked to the job in one
+  list by day, each payment once, with "Expected but missing" at the top (no PO, the job's own item: "Is it done?" or
+  not invoiced, overdue, short of the PO, a paid stay with no bank line), shown exactly when the to-do list shows it and
+  in its words; a view only (built 19 Dec 2026, stage T; docs/mail-and-calendar.md §2G). Each Link or Unlink of a
+  calendar entry or a stay says which job it saw the item on, and a Link of one put on another job since is refused
+  ("This changed since the page was shown…"), not moved.
 - A job has the client who pays (an agency, say) and, optionally, the end client it was for; pages and totals can show
   either, and the end client is shown on the draft, not printed. A job's paying client can't change while it has
   income in a locked year that takes its client from the job ("unlock it (with a reason) first").
@@ -1296,7 +1304,17 @@ match"; "1 waiting payment looks like it's for it").
 (drafted, sent, deleted unsent, failed, with the buttons for each), [Make a reminder] once it's sent and overdue,
 [They've paid], its payments with **Link a payment** (`/invoices/{id}#payments`, the payment's drawer with this
 invoice ticked), what was left off, costs linked to the job after it was sent ([Invoice it now] [Not charged]) and what
-happened. An invoice issued 7 days ago or more and still not sent says "Dated 25 Nov and still not sent: send it today,
+happened. Under the reminder buttons of a sent, overdue invoice to a business: **Late-payment charges you could claim**
+(stage T): interest so far, the fixed sum and the total on top, the rate and how it's made up, "Show the sums", and
+**Add these to my next reminder** (`POST invoices/{id}/late-claim`, tied to the card as shown; nothing is sent, the
+invoice never changes; Undo on the toast). Ticked, the next reminder carries one paragraph with the figures; a draft
+already in Gmail that doesn't ask for them as they are now (made before the tick, a part payment since, or charges that
+won't go now) shows "Write the reminder again", whatever the card's state. [Their terms set their own] saves that on
+the client (its Undo says late-payment charges are shown for them again); with the client not said yet, the card asks
+"Is Acme Events a business?" [A business] [A person]. While the Bank of England rate isn't confirmed the figures read
+"about" and can't be ticked; with money paid back against it, or a payment that may be for it waiting in the Inbox,
+there are no figures and no tick. The rules and words are in
+docs/mail-and-calendar.md ("Late-payment charges"). An invoice issued 7 days ago or more and still not sent says "Dated 25 Nov and still not sent: send it today,
 or void it and issue a new one dated today if the date matters." It can be closed with a reason (§5.4,
 `POST invoices/{id}/close`, `reopen`), voided with a reason, and a void one can name its replacement
 (`POST invoices/{id}/replaced-by`). **I sent it myself** asks "When did it go?" (`/invoices/{id}#sent` opens it). The

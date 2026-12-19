@@ -333,7 +333,9 @@ One-time setup:
    found"), the Gmail draft check (`invoice-emails-check`, hourly at :23), the calendar read
    (`ledger:sync-calendar`, every 15 minutes from Google, the secret address hourly; a full read every Sunday at
    05:31), the check of Expend's own calendar (`ledger:own-calendar --check`, 05:51), `ledger:job-finished` (08:37,
-   "All done?"), `ledger:invoice-nudges` (09:13 daily) and the Monday digest (08:47). None of them sends anything to a
+   "All done?"), `ledger:invoice-nudges` (09:13 daily), `ledger:bank-rate` (10:17 daily: Bank Rate for late-payment
+   charges; it asks the Bank of England only after 30 June and 31 December, until it has confirmed that day's rate, and
+   then only queues the check on `reads`) and the Monday digest (08:47). None of them sends anything to a
    client or writes a reminder. There is one queue worker, started every minute: it takes `default` (the Gmail check,
    the calendar read, Telegram presses) before `reads` (AI reads, PO searches, call sheets from Drive and writing
    Expend's own calendar), so a Telegram press goes ahead of any AI read or PO
@@ -368,6 +370,14 @@ One-time setup:
       read is a full one and the Expend calendar is taken back (its events by their mark, none made twice). Switching
       only the code back (no rollback) and then forward again works too: the first read sees the older release's rows
       and reads every calendar in full (audit `calendar.sync_reset`, reason `earlier_release`).
+
+   **Going back from stage T** (late-payment charges): run `php artisan migrate:rollback --step=1 --force` on the
+   server, then switch the code. Going back must run the rollback: don't switch only the code. The older release can't
+   tell that a reminder draft asks for late-payment charges, so without the rollback its to-do list and Telegram would
+   offer to send one with one tap. The rollback marks every reminder draft still in your Gmail drafts that asks for
+   them as edited by you, for good (the older release's hourly check doesn't undo it): it never sends one in one tap or
+   deletes it, so read it in Gmail, then send or delete it there. The rollback also forgets the ticks and who each
+   client is, and takes a waiting Bank Rate check out of the queue. Coming forward again, those drafts stay as edited.
 9. **AI, email and Telegram** (Settings › Integrations): paste a Claude API key (or set `ANTHROPIC_API_KEY` in
    `.env`), choose the model (Claude Opus 5.5 by default) and a monthly spending cap. For email, create a
    mailbox in hPanel (for example `ledger@rohleder.tech`), enter its IMAP details and your own sending

@@ -23,6 +23,10 @@ use Carbon\CarbonImmutable;
  * No law fixes the year length or the rounding. HMRC's debt manual (DMBM404010) describes a flat ÷366, which doesn't
  * give their published £96.89, so this follows the published example. The result is an estimate either way (about a
  * penny a segment): HMRC's statement is the final word.
+ *
+ * With $yearDays (statutory interest on a late commercial payment, Invoices\LateCharges: GOV.UK's example divides by
+ * 365 whatever the year), every day is 1/$yearDays of a year and no run is split at a year end. Without it, nothing
+ * changes: HMRC interest keeps its tested behaviour.
  */
 final class LatePaymentInterest
 {
@@ -30,9 +34,10 @@ final class LatePaymentInterest
      * @param  int  $amount  pence due on $due
      * @param  list<array{date:\DateTimeInterface, amount:int}>  $paid  payments towards it, in any order (one on or before the due date lowers it from the start)
      * @param  list<array{from:string|\DateTimeInterface, pct:string}>  $rates  the rate table, in any order: each rate applies from its date until the next
+     * @param  int|null  $yearDays  every day is 1/$yearDays of a year (no split at a year end); null: 365 or 366 by the year, as HMRC's example
      * @return array{pence:int, days:int, segments:list<array{from:string, to:string, days:int, balance_pence:int, pct:string, divisor:int, pence:int}>}
      */
-    public static function calculate(int $amount, CarbonImmutable $due, CarbonImmutable $to, array $paid, array $rates): array
+    public static function calculate(int $amount, CarbonImmutable $due, CarbonImmutable $to, array $paid, array $rates, ?int $yearDays = null): array
     {
         $due = $due->startOfDay();
         $to = $to->startOfDay();
@@ -58,7 +63,7 @@ final class LatePaymentInterest
                 $ends[$on->format('Y-m-d')] = $on;
             }
         }
-        for ($year = (int) $due->format('Y') + 1; $year <= (int) $to->format('Y'); $year++) {
+        for ($year = (int) $due->format('Y') + 1; $yearDays === null && $year <= (int) $to->format('Y'); $year++) {
             $eve = CarbonImmutable::create($year - 1, 12, 31);
             if (self::divisor($eve) !== self::divisor($eve->addDay()) && $inside($eve)) {
                 $ends[$eve->format('Y-m-d')] = $eve;
@@ -73,7 +78,7 @@ final class LatePaymentInterest
             $first = $start->addDay();
             $balance = max(0, $amount - array_sum(array_map(fn ($p) => $p[0]->lte($start) ? $p[1] : 0, $paid)));
             $pct = self::rateOn($rates, $first);
-            $run = ['from' => $first, 'to' => $end, 'days' => self::days($start, $end), 'balance_pence' => $balance, 'pct' => $pct, 'divisor' => self::divisor($first)];
+            $run = ['from' => $first, 'to' => $end, 'days' => self::days($start, $end), 'balance_pence' => $balance, 'pct' => $pct, 'divisor' => $yearDays ?? self::divisor($first)];
             $last = $runs ? $runs[count($runs) - 1] : null;
             if ($last && $last['balance_pence'] === $balance && $last['divisor'] === $run['divisor'] && BigDecimal::of($last['pct'])->isEqualTo($pct)) {
                 $runs[count($runs) - 1]['to'] = $end;

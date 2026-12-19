@@ -31,6 +31,7 @@ use App\Domain\Invoices\InvoiceDraftSync;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoicePayments;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Invoices\MailEvents;
 use App\Domain\Jobs\CandidateText;
 use App\Domain\Jobs\JobBilling;
@@ -165,6 +166,8 @@ final class TodoList
         // Stage C: the calendars read, each entry's history, files on entries and invitations, and the entries themselves
         // (a calendar run touches them only when something changed or a change waits for its second check).
         'calendar_sources', 'calendar_event_versions', 'calendar_attachments', 'calendar_invites', 'calendar_events',
+        // Stage T: your ticks to add late-payment charges to an invoice's next reminder.
+        'invoice_late_claims',
     ];
 
     /** Watched tables without the usual columns: what stands in for the newest row and for the latest change. */
@@ -196,7 +199,10 @@ final class TodoList
         Health::MAILBOX_RESULT, 'imap_host', DetectorLevels::SETTING, 'intel_receipt_threshold_pence', 'intel_cycle', InvoiceEmails::BLIND_SETTING, 'gmail_scopes', 'mail_method',
         'gmail_label_needs_you', 'gmail_history_id', 'gmail_account', 'google_scopes',
         // Stage C: how the calendar and Expend's own calendar last went, and its switch.
-        'calendar_last_result', 'own_calendar_on', 'own_calendar_result'];
+        'calendar_last_result', 'own_calendar_on', 'own_calendar_result',
+        // Stage T: the Bank Rate the daily check confirmed (late-payment charges it lets go in a reminder), and how that
+        // check last went (the health item about it).
+        'bank_rate_checked', 'bank_rate_last_check'];
 
     /** This process has written to what the list is made from since it last built it (see watch()). */
     private static bool $changed = false;
@@ -541,6 +547,8 @@ final class TodoList
         // Issued invoices past their due date or never emailed, with what has come in for each (see received()).
         $open = Invoice::query()->where('status', 'issued')
             ->where(fn ($q) => $q->whereNull('sent_at')->orWhere(fn ($q) => $q->whereNotNull('due_date')->whereDate('due_date', '<', today())))
+            // Whether late-payment charges are ticked for it (LateCharges), read with it rather than in a query of its own.
+            ->withExists(['lateClaim as late_claim_on' => fn ($q) => $q->on()])
             ->orderBy('due_date')->orderBy('id')->get();
         // Issued invoices payments name (they may be overpaid), and void ones (they may have been paid): counted with
         // these, in one go.
@@ -564,6 +572,9 @@ final class TodoList
         // Overdue as the reminder and Telegram count it (ChaseLadder::overdue): from the later of the due date and the day
         // it was sent plus its terms, so one sent late isn't overdue (nor offered a reminder) before the client's time is up.
         $late = $open->mapWithKeys(fn (Invoice $i) => [$i->id => $i->sent_at !== null ? ChaseLadder::overdue($i, today()) : null])->filter();
+        // Late-payment charges ticked for an invoice (LateCharges): its next reminder asks for them, so it's never sent
+        // with one tap; the item says so and, with no Gmail, opens the invoice where the reminder's words are shown.
+        $ticked = $open->filter(fn (Invoice $i) => isset($late[$i->id]) && $i->late_claim_on)->keyBy('id')->map(fn () => true)->all();
         foreach ($open->filter(fn (Invoice $i) => isset($late[$i->id])) as $i) {
             $r = $received[$i->id] ?? InvoicePayments::EMPTY;
             ['paid' => $paid, 'elsewhere' => $elsewhere, 'waiting' => $waiting] = $r;
@@ -584,6 +595,13 @@ final class TodoList
             $inbox = $waiting > 0 ? ' '.Money::format($waiting).' that may be for it is waiting in the Inbox: decide it first.' : '';
             $extra = ['amount' => $r['outstanding'], 'currency' => $currency, 'due_on' => $dueOn->format('Y-m-d')];
             $short = $money($r['outstanding']);
+            $claim = isset($ticked[$i->id]) ? LateCharges::forReminder($i) : null;
+            $claimWords = $claim !== null
+                ? ' Your next reminder will also ask for late-payment charges ('.Money::format($claim['interest_minor'] + $claim['fixed_minor']).' today).' : '';
+            // A reminder in your Gmail drafts that doesn't carry them (made before the tick), or carries other figures (a
+            // part payment since) or ones that won't go now: the item says so, instead of promising them.
+            $draftWords = self::draftWords($i, $rows, $gmail, $claim);
+            $gmailWords = $draftWords ?? self::reminderWords($i, $rows, $gmail).$claimWords;
             if ($r['refunded'] > 0) {
                 // You paid money back against it: chasing it would ask for money that isn't owed.
                 $add('income', 1, 'invoice_overdue:'.$i->id, "Invoice {$i->number}: you paid money back",
@@ -596,9 +614,9 @@ final class TodoList
             } elseif ($paid > 0) {
                 $fee = $waiting > 0 ? null : TodoActions::feeShortfall($i, $r);
                 $add('income', 1, 'invoice_overdue:'.$i->id, "Invoice {$i->number} part-paid",
-                    $money($paid).' of '.$money($i->total_minor).' received from '.$client.', '.$due.'; '.$short.' still to come.'.$inbox.self::reminderWords($i, $rows, $gmail),
+                    $money($paid).' of '.$money($i->total_minor).' received from '.$client.', '.$due.'; '.$short.' still to come.'.$inbox.$gmailWords,
                     '/invoices/'.$i->id, $waiting > 0 ? [] : array_values(array_filter([
-                        $gmail ? self::reminderAction($i, $rows) : null,
+                        $gmail ? self::reminderAction($i, $rows, (bool) $i->late_claim_on) : null,
                         $fee ? self::action('tx_fee', $fee['tx'].':'.$i->id, IncomeText::money($fee['fee']).' was a fee or commission', 'ghost') : null,
                         self::action('inv_close', $i->id.':sp', 'Close it: '.IncomeText::money($r['outstanding'], $currency).' isn’t coming', 'ghost'),
                     ])), $extra);
@@ -608,13 +626,15 @@ final class TodoList
                 $mailed = $i->bill_to_email && ! $reminded && ($rows[$i->id.':reminder'] ?? null)?->status !== 'drafted';
                 $chase = match (true) {
                     $waiting > 0 => null,
-                    $gmail => self::reminderAction($i, $rows),
+                    $gmail => self::reminderAction($i, $rows, (bool) $i->late_claim_on),
                     // With no Gmail, Expend emails the reminder itself: not while sending is switched off.
                     $mailed && $emailOff => $turnOn('default'),
+                    // One asking for late-payment charges is sent from the invoice's page, where its words are shown.
+                    $mailed && $claim !== null => self::link('Open the invoice', '/invoices/'.$i->id.'#remind', 'default'),
                     default => $mailed ? self::action('inv_chase', $i->id, 'Send a reminder') : null,
                 };
                 $add('income', 1, 'invoice_overdue:'.$i->id, "Invoice {$i->number} unpaid", $money($i->total_minor).' from '.$client.', '.$due.'.'
-                    .($reminded ? ' Reminder sent '.$i->reminded_at->format('j M Y, H:i').'.' : '').$inbox.self::reminderWords($i, $rows, $gmail)
+                    .($reminded ? ' Reminder sent '.$i->reminded_at->format('j M Y, H:i').'.' : '').$inbox.$gmailWords
                     .($waiting <= 0 && ! $gmail && $mailed && $emailOff ? ' Sending email from Expend is switched off, so a reminder can’t go from here.' : ''),
                     $waiting > 0 ? '/inbox' : '/invoices/'.$i->id, array_values(array_filter([$chase])), $extra);
             }
@@ -1206,19 +1226,40 @@ final class TodoList
     /**
      * The reminder button for an overdue invoice when Gmail can be used: "Send the reminder" when Expend's own reminder
      * draft is in your Gmail drafts, unchanged, and can be sent with one tap (InvoiceEmails::oneTapProblem); nothing
-     * while one you edited is there; otherwise "Make a reminder" (made only when you press it).
+     * while one you edited is there; otherwise "Make a reminder" (made only when you press it). With late-payment
+     * charges ticked ($claimOn), or a draft that asks for them, never one tap: "Open the invoice" (#remind), where the
+     * reminder is read (and written again when it doesn't match) before it goes.
      *
      * @param  Collection<string, InvoiceEmail>  $rows  the latest email row of each invoice and kind ("{id}:{kind}")
      */
-    private static function reminderAction(Invoice $invoice, Collection $rows): ?array
+    private static function reminderAction(Invoice $invoice, Collection $rows, bool $claimOn = false): ?array
     {
         $row = $rows[$invoice->id.':reminder'] ?? null;
         if ($row?->status !== 'drafted') {
             return self::action('inv_chase', $invoice->id, 'Make a reminder');
         }
+        if ($claimOn || $row->late_rate !== null) {
+            return self::link('Open the invoice', '/invoices/'.$invoice->id.'#remind', 'default');
+        }
         $edited = $row->current_message_id !== null && $row->current_message_id !== $row->draft_message_id;
 
-        return ! $edited && app(InvoiceEmails::class)->oneTapProblem($invoice, 'reminder', live: false) === null ? self::action('inv_chase_send', $invoice->id, 'Send the reminder') : null;
+        return ! $edited && app(InvoiceEmails::class)->oneTapProblem($invoice, 'reminder', live: false, claimOn: false, row: $row) === null
+            ? self::action('inv_chase_send', $invoice->id, 'Send the reminder') : null;
+    }
+
+    /**
+     * What an overdue invoice's item says, with Gmail, about a reminder in your drafts whose late-payment charges (as
+     * Expend wrote it) aren't the ones a reminder would carry now ($claim: LateCharges::forReminder, while ticked), or
+     * null when there's none or they match.
+     */
+    private static function draftWords(Invoice $invoice, Collection $rows, bool $gmail, ?array $claim): ?string
+    {
+        $row = $rows[$invoice->id.':reminder'] ?? null;
+        if (! $gmail || $row?->status !== 'drafted') {
+            return null;
+        }
+
+        return LateCharges::draftWords($row, $claim, $row->current_message_id !== null && $row->current_message_id !== $row->draft_message_id);
     }
 
     /** What an overdue invoice's item says about its reminder in Gmail: there and ready, or edited by you and waiting. */

@@ -13,6 +13,8 @@ use App\Domain\Intel\Contracts\Detector;
 use App\Domain\Intel\Coverage;
 use App\Domain\Intel\Cycle\CycleContext;
 use App\Domain\Intel\FindingDraft;
+use App\Domain\Invoices\BankRate;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Mail\MailboxFetcher;
 use App\Domain\Todo\TodoList;
 use App\Models\AuditEvent;
@@ -48,7 +50,10 @@ final class Health implements CoversCodes, Detector
     public const VERSION = 3;
 
     public const CODES = ['health.audit_chain', 'health.starling', 'health.calendar', 'health.mailbox', 'health.failed_jobs', 'health.ai_cap', 'health.gmail',
-        'health.own_calendar', 'health.calendar_access'];
+        'health.own_calendar', 'health.calendar_access', 'health.bank_rate'];
+
+    /** A reference date's Bank Rate still not confirmed this many days after it is listed (Invoices\BankRate). */
+    public const BANK_RATE_DAYS = 7;
 
     /** Expend's own calendar in Google failing for longer than this many hours is listed. */
     public const OWN_CALENDAR_HOURS = 2;
@@ -103,7 +108,7 @@ final class Health implements CoversCodes, Detector
         $drafts = [];
         foreach (['health.audit_chain' => 'audit', 'health.starling' => 'starling', 'health.calendar' => 'calendar', 'health.mailbox' => 'mailbox',
             'health.failed_jobs' => 'failedJobs', 'health.ai_cap' => 'aiCap', 'health.gmail' => 'gmail', 'health.own_calendar' => 'ownCalendar',
-            'health.calendar_access' => 'calendarAccess'] as $code => $check) {
+            'health.calendar_access' => 'calendarAccess', 'health.bank_rate' => 'bankRate'] as $code => $check) {
             try {
                 $found = $this->{$check}();
                 if ($found !== null) {
@@ -308,6 +313,41 @@ final class Health implements CoversCodes, Detector
         return $this->draft('health:own_calendar', 'health.own_calendar', 'Expend’s calendar in Google isn’t updating',
             $message !== '' ? $message : 'Expend couldn’t write its own calendar in Google. Check Settings › Integrations › Calendar.',
             '/settings/integrations#calendar', 'set:own_calendar_result');
+    }
+
+    /**
+     * The Bank Rate behind late-payment charges (Invoices\BankRate): the daily check found Expend's file disagrees with
+     * the Bank of England (charges at that rate are held until the file is put right), or a reference date is still not
+     * confirmed BANK_RATE_DAYS days after it (charges for interest starting after it can't go in a reminder). To-do only.
+     */
+    private function bankRate(): ?FindingDraft
+    {
+        $last = Setting::get(BankRate::LAST_CHECK);
+        $mismatch = is_array($last) ? array_values(array_filter((array) ($last['mismatch'] ?? []), 'is_array')) : [];
+        if ($mismatch !== []) {
+            $m = $mismatch[0];
+
+            return $this->draft('health:bank_rate', 'health.bank_rate', 'Bank Rate in Expend doesn’t match the Bank of England',
+                'For '.CarbonImmutable::parse((string) $m['date'])->format('j M Y').', Expend’s file says '.LateCharges::pctWords((string) $m['file']).'% and the Bank of England says '
+                .LateCharges::pctWords((string) $m['boe']).'%. Late-payment charges using that rate are held until it’s fixed.', null, 'set:'.BankRate::LAST_CHECK);
+        }
+        $today = CarbonImmutable::now(LateCharges::TZ)->startOfDay();
+        $late = collect(BankRate::needed($today))->first(fn (string $d) => CarbonImmutable::parse($d)->addDays(self::BANK_RATE_DAYS)->lt($today));
+        if ($late === null) {
+            return null;
+        }
+        $date = CarbonImmutable::parse($late);
+        $error = is_array($last) ? trim((string) ($last['error'] ?? '')) : '';
+        $at = is_array($last) && is_string($last['at'] ?? null) ? self::london((string) $last['at'])->format('j M Y, H:i') : null;
+        $tried = match (true) {
+            $at === null => ' It hasn’t been able to check yet.',
+            $error !== '' => " Last try {$at}: {$error}.",
+            default => " Last try {$at}: the Bank of England hadn’t published that day yet.",
+        };
+
+        return $this->draft('health:bank_rate', 'health.bank_rate', 'Bank Rate for '.$date->format('j M Y').' not confirmed yet',
+            'Late-payment charges for interest starting from '.$date->addDay()->format('j F Y').' can’t go in a reminder until Expend has checked the Bank of England rate.'.$tried,
+            null, 'set:'.BankRate::LAST_CHECK);
     }
 
     /**

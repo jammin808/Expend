@@ -268,6 +268,22 @@ prefix) for rows written before the method column existed.
   finds such rows made after the last full read, while ticked API calendars hold sync tokens, clears those tokens and
   reads in full (`CalendarReader::afterOldCode`,
   `calendar.sync_reset`, `reason: earlier_release`), so `sweepLeftovers` never empties the calendar.
+- **Stage T (late-payment charges, 19 Dec 2026)** follows these rules in `2026_12_24_000001_late_payment_claims.php`:
+  `clients.client_type` and `clients.own_interest_terms`, and seven `invoice_emails.late_*` columns (the charges as
+  written into a reminder), all appended, nullable and with no default; and a new table `invoice_late_claims` (one row
+  per invoice, `invoice_id` unique, no foreign key, timestamps nullable), since an issued invoice never changes. The
+  release before never names them, and null reads as before (client not said, a reminder with no charges). New audit
+  events: `invoice.late_claim_added`, `invoice.late_claim_removed` (the tick and its Undo; subject the invoice, after
+  `{interest_minor, fixed_minor, rate, from}`), `bank_rate.confirmed` (`{date, pct, row_date}`) and
+  `bank_rate.mismatch` (`{date, file, boe}`), both actor `system`; the two client fields go in the existing
+  `client.updated`. **Going back** (`migrate:rollback --step=1`; switching only the code is not enough): the release
+  before decides whether a reminder draft is as Expend made it only by its Gmail message ids, never by its words, so
+  `down` first sets `draft_message_id` to a mark no Gmail message has (and fills an empty `current_message_id`) on
+  every reminder row still `drafted` or `elsewhere` with `late_rate` set. The release before then reads it as edited
+  for good (its hourly check rewrites only `current_message_id`; `draft_message_id` is written only when a pending try
+  is recorded), so it never sends it in one tap or deletes it. `down` then takes a waiting `App\Jobs\ConfirmBankRate`
+  out of the database queue and drops the columns and table; the settings `bank_rate_checked` and
+  `bank_rate_last_check` stay (the release before never reads them).
 
 ### 3.2 New tables
 
@@ -792,6 +808,7 @@ Code that changes:
 | To-do key today | code | subject | scope | direction |
 |---|---|---|---|---|
 | `gmail` → **`health:gmail`** (stage M) | health.gmail | `set:gmail_last_result` | none | none |
+| **`health:bank_rate`** (stage T) | health.bank_rate | `set:bank_rate_last_check` | none | none |
 | `import:{b}` | import.held | `batch:b` | acct | unrecorded |
 | `invoice_overdue:{i}` | invoice.overdue | `inv:i` | job | owed_to_you |
 | `underbilled:{i}`, `recharge:{t}` | invoice.underbilled, travel.recharge | `inv:i`, `travel:t` | job | owed_to_you |
@@ -872,7 +889,7 @@ same finding instead of a new finding.
 | `rule.drift` | M4 | Rules the owner overrode at least twice in 90 days (from honest audit events since M2) | none | certain |
 | `tax.saving` | M4 | `TaxSavings::review` items with status action or check and a `saving_pence` | claimable | as reported |
 | `acct.unchecked`, `check.unverifiable` | M4 | Reconciler method `none`; verification `unverifiable` on money | none | n/a (info) |
-| `health.*` | M2, M4, M5 | Audit chain; `starling_last_result` failing; `calendar_synced_at` over 2 hours; mailbox blocked (`mailbox_last_result`); reads `waiting_budget` or failed on the cap; `failed_jobs` (`Detectors\Health`, M4, one detector covering six codes, and since stage M `health.gmail` as well: `Gmail\GmailHealth`, key `health:gmail`, for an ended connection, Gmail turning Expend away, a read-only connection, no check finished for 3 hours, or kept mail waiting over 24 hours to be read). **Since stage C (17 Dec 2026)** `Detectors\Health` also covers `health.own_calendar` (Expend's own calendar in Google not written for over the set hours while it's on, key `health:own_calendar`) and `health.calendar_access` (a calendar or Drive permission the last sign-in didn't give, once it matters: you had it and lost it, or 14 days after the first calendar read since the update; key `health:calendar_access`, link `#google`); both are to-do only (`Intel\ToDoOnly::CODES`). `health.calendar` (the calendar not read for two hours) still reaches Telegram as before. A cycle step failing (`health.cycle_step`, `Detectors\CycleStepFailing`, M5) | none | n/a |
+| `health.*` | M2, M4, M5 | Audit chain; `starling_last_result` failing; `calendar_synced_at` over 2 hours; mailbox blocked (`mailbox_last_result`); reads `waiting_budget` or failed on the cap; `failed_jobs` (`Detectors\Health`, M4, one detector covering six codes, and since stage M `health.gmail` as well: `Gmail\GmailHealth`, key `health:gmail`, for an ended connection, Gmail turning Expend away, a read-only connection, no check finished for 3 hours, or kept mail waiting over 24 hours to be read). **Since stage C (17 Dec 2026)** `Detectors\Health` also covers `health.own_calendar` (Expend's own calendar in Google not written for over the set hours while it's on, key `health:own_calendar`) and `health.calendar_access` (a calendar or Drive permission the last sign-in didn't give, once it matters: you had it and lost it, or 14 days after the first calendar read since the update; key `health:calendar_access`, link `#google`); both are to-do only (`Intel\ToDoOnly::CODES`). `health.calendar` (the calendar not read for two hours) still reaches Telegram as before. **Since stage T (19 Dec 2026)** it also covers `health.bank_rate` (key `health:bank_rate`, to-do only): Bank Rate for a 30 June or 31 December still not confirmed by `ledger:bank-rate` 7 days after it ("Bank Rate for 31 Dec 2026 not confirmed yet", with the last try's error), or Expend's rates file differing from the Bank of England's series ("Bank Rate in Expend doesn’t match the Bank of England"; charges at that rate are held). A cycle step failing (`health.cycle_step`, `Detectors\CycleStepFailing`, M5) | none | n/a |
 | `year.locked_drift` | M4 | The lock snapshot's figures against `ReturnSummary::for` now | none | certain |
 | `calendar.job_changed` | M8 | A calendar version moved or set `STATUS:CANCELLED` while the job still has a booked stay, costs or no cancellation invoice. **As built (stage C, `Detectors\CalendarChanges`, group `calendar` "From your calendar", to-do only):** a job's entry moved to other dates (`cal_moved:{version}`, [Move the job] [Keep]), cancelled or gone while the job is booked (`cal_gone:{version}`, [Mark cancelled] [Keep the job]), one cancelled or gone entry of a job whose other days are still in your calendar (`cal_gone:{version}`, [Take that day off the job] with Undo, [Keep]; the job stays booked), or you said yes to a hold still pencilled (`cal_accepted:{version}`, [Mark confirmed]); settled versions only. When the press can't be one tap (a locked tax year, an invoiced job, days on more than one entry) the item says why and links to the job's days instead. As built its direction is none and its grade certain | owed_to_you or at_risk (as built: none) | strong (as built: certain) |
 | `calendar.po_entry` | stage C | A PO with no job whose start date is a day your calendar has on one booked job (`po_job:{document}:{job}`, [Link them] [Not this]); to-do only | none | possible |
@@ -1514,6 +1531,21 @@ for an invoice-to-job link (an issued invoice is never changed).
   the morning report's message, `/todo` and the Monday digest) while it stays on the to-do list and the report page.
   **Since stage C (17 Dec 2026)** they hold `calendar.job_changed`, `calendar.po_entry`, `calendar.file_unshared`,
   `health.own_calendar`, `health.calendar_access` and the group `calendar` ("From your calendar"): nothing about the calendar is ever on Telegram.
+  **Since stage T (19 Dec 2026)** `health.bank_rate` is to-do only too. Stage T adds no Telegram message, command or
+  button: the late-payment tick is a web-only code, `inv_late_claim` (fingerprinted by `Fingerprints` on the card's
+  state and figures and whether it's ticked; posted to `invoices/{id}/late-claim`, never to `/todo`). The
+  `invoice_overdue` item's detail gains "Your next reminder will also ask for late-payment charges (£87.38 today)." while
+  they're ticked, and then nothing sends that reminder in one tap: the `inv_chase` fingerprint includes the charges,
+  `InvoiceEmails::oneTapProblem` refuses a reminder while they're ticked or when its Gmail draft asks for them (whether
+  or not the draft carries them), `InvoiceMailer` refuses a one-tap emailed one, and the item's button (and the overdue
+  nudge's), with Gmail or without, is the link "Open the invoice" (`/invoices/{id}#remind`) instead of [Send the
+  reminder] or [Send it]. When the reminder in Gmail drafts doesn't ask for them as they are now (made before the
+  tick, a part payment since, or no longer ready), the item and the nudge say so instead ("A reminder is in your Gmail
+  drafts, but it doesn’t ask for the late-payment charges you ticked (£48.36 today) yet: write it again on the
+  invoice’s page."). A one-tap Send sends only the row it checked (`ChangedSince` when another took its place), and
+  Expend's own emailed reminder goes only with the charges its send sheet showed (`late_fp`, the paragraph's
+  `LateCharges::fingerprint`; otherwise "The late-payment charges changed since you opened this. Look again before
+  sending.").
 - **Buttons:** Snooze a week and Not relevant with preset reasons ("Both charges were real", "Refunded", "Not
   mine", "Other") from M3; Undo an act or the run from M9; Allow / Not yet on promotion offers (the first promotion
   of a kind needs the web); `/pause` and `/resume`.

@@ -17,6 +17,7 @@ use App\Domain\Jobs\JobDays;
 use App\Domain\Jobs\JobGatherer;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Jobs\JobStatus;
+use App\Domain\Jobs\JobTimeline;
 use App\Domain\Jobs\PoRequests;
 use App\Domain\Jobs\PoStatus;
 use App\Domain\Matching\OwnAccounts;
@@ -40,6 +41,7 @@ use App\Models\WorkJob;
 use App\Support\Money;
 use App\Support\UkTaxYear;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -139,12 +141,7 @@ class JobController extends Controller
         $invoicedDocs = PoStatus::invoicedDocuments($documents);
         $docChecks = Verification::forMany('document', $documents->pluck('id'));
 
-        // Stays and journeys linked to this job, and unlinked ones around its dates that you can link.
-        $travel = TravelItem::query()->where('status', '!=', 'cancelled')
-            ->where(fn ($q) => $q->where('work_job_id', $job->id)->orWhere(fn ($q) => $q->whereNull('work_job_id')
-                ->whereDate('starts_on', '<=', $job->ends_on->copy()->addDay())
-                ->whereDate('starts_on', '>=', $job->starts_on->copy()->subDays(3))))
-            ->orderBy('starts_on')->limit(30)->get();
+        $travel = self::travelNear($job);
         $travelChecks = Verification::forMany('travel_item', $travel->pluck('id'));
 
         $draft = Invoice::query()->where('work_job_id', $job->id)->where('status', 'draft')->orderByDesc('id')->first(['id']);
@@ -196,6 +193,9 @@ class JobController extends Controller
                 'check' => $travelChecks[$t->id] ?? null,
             ])->values(),
             'invoices' => InvoiceController::rows(Invoice::query()->where('work_job_id', $job->id)->get()),
+            // The Timeline tab (Jobs\JobTimeline): never sent with the page, only when the tab asks for it (a partial
+            // reload of 'timeline'), on the same route and with the same access.
+            'timeline' => Inertia::optional(fn () => JobTimeline::for($job)),
             'kinds' => Document::KINDS,
             'lookups' => Present::lookups(),
             'clients' => Client::query()->unmerged()->orderBy('name')->get(['id', 'name']),
@@ -223,10 +223,26 @@ class JobController extends Controller
     }
 
     /**
-     * One of the job's ledger lines: the part of the payment that's the job's, with the payment's own details (when,
-     * where, which account and card, the currency it was paid in and the rate), as the rest of the ledger shows them.
+     * Stays and journeys linked to this job, and unlinked ones around its dates that you can link (the job page's
+     * Details and Timeline tabs).
+     *
+     * @return Collection<int, TravelItem>
      */
-    private static function line(Allocation $a): array
+    public static function travelNear(WorkJob $job): Collection
+    {
+        return TravelItem::query()->where('status', '!=', 'cancelled')
+            ->where(fn ($q) => $q->where('work_job_id', $job->id)->orWhere(fn ($q) => $q->whereNull('work_job_id')
+                ->whereDate('starts_on', '<=', $job->ends_on->copy()->addDay())
+                ->whereDate('starts_on', '>=', $job->starts_on->copy()->subDays(3))))
+            ->orderBy('starts_on')->limit(30)->get();
+    }
+
+    /**
+     * One of the job's ledger lines: the part of the payment that's the job's, with the payment's own details (when,
+     * where, which account and card, the currency it was paid in and the rate), as the rest of the ledger shows them,
+     * and who put it on the job ('by': "linked by your rule", or "suggested, not confirmed" until it's confirmed).
+     */
+    public static function line(Allocation $a): array
     {
         $item = $a->transaction ? Present::tx($a->transaction) : Present::manual($a->manualExpense);
 
@@ -239,6 +255,12 @@ class JobController extends Controller
             'payment_pence' => $item['amount_pence'],
             'kind' => $a->kind, 'category' => $a->category?->name, 'amount_pence' => $a->amount_pence, 'confirmed' => $a->confirmed_at !== null,
             'source' => $a->transaction ? 'bank' : 'manual', 'source_id' => $a->bank_transaction_id ?? $a->manual_expense_id,
+            'by' => $a->confirmed_at === null ? 'suggested, not confirmed' : match ($a->decided_by) {
+                'you' => 'linked by you',
+                'rule' => 'linked by your rule',
+                'ai' => 'linked by AI (checked)',
+                default => 'linked automatically',
+            },
         ];
     }
 
@@ -249,7 +271,7 @@ class JobController extends Controller
      * A payment that still has no decision offers "Decide", and so does one found undecided that has only a suggestion
      * of a business cost since.
      */
-    private static function finds(WorkJob $job): array
+    public static function finds(WorkJob $job): array
     {
         $finds = JobCalendarController::finds($job);
         $ids = collect($finds)->whereIn('type', ['payment', 'income'])->map(fn ($f) => (int) $f['ref'])->unique()->values();

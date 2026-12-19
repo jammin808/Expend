@@ -8,6 +8,7 @@ use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoicePayments;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Telegram\QuietHours;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Todo\Dismissals;
@@ -277,7 +278,8 @@ class InvoiceNudges extends Command
      * The reminder button for an overdue invoice, and words about its reminder: [Send it] when your reminder is in your
      * Gmail drafts as Expend made it (and can be sent with one tap), [Make a reminder] when there's none (Gmail), or
      * [Send a reminder] with no Gmail, as before (only when nothing has come in: that email says so). None while a
-     * payment that may be for it waits, or the invoice's own Gmail draft is open.
+     * payment that may be for it waits, or the invoice's own Gmail draft is open. With late-payment charges ticked (or
+     * a draft asking for them), the link "Open the invoice" instead of any one-tap send.
      *
      * @return array{0:?array, 1:string}
      */
@@ -291,7 +293,13 @@ class InvoiceNudges extends Command
                 return [null, ''];
             }
 
-            // Emailed by Expend itself: not while sending is switched off.
+            // Emailed by Expend itself: not while sending is switched off, and not in one tap once it asks for
+            // late-payment charges (InvoiceMailer refuses it: those words are read on the invoice's page first).
+            if (InvoiceMailer::cantSend() === null && LateCharges::forReminder($invoice) !== null) {
+                return [['url' => url('/invoices/'.$invoice->id.'#remind'), 'text' => 'Open the invoice'],
+                    ' Your next reminder asks for late-payment charges: send it from the invoice’s page, where you can read it first.'];
+            }
+
             return InvoiceMailer::cantSend() !== null
                 ? [self::turnOnEmail(), ' Sending email from Expend is switched off: turn it on to send a reminder from here.']
                 : [['Send a reminder', 'inv_chase', (string) $invoice->id], ''];
@@ -301,11 +309,20 @@ class InvoiceNudges extends Command
             return [['Make a reminder', 'inv_chase', (string) $invoice->id], ''];
         }
         $edited = $open->current_message_id !== null && $open->current_message_id !== $open->draft_message_id;
+        // Late-payment charges ticked, or a draft that asks for them: never [Send it]. The invoice's page shows the
+        // reminder (and writes it again when it doesn't carry them as they are now) before it goes.
+        $claimOn = LateCharges::ticked($invoice);
+        if ($claimOn || $open->late_rate !== null) {
+            $words = LateCharges::draftWords($open, $claimOn ? LateCharges::forReminder($invoice) : null, $edited)
+                ?? ($edited ? ' Your edited reminder is in your Gmail drafts: send it there.' : ' A reminder is in your Gmail drafts. It asks for late-payment charges: read it on the invoice’s page before it goes.');
+
+            return [['url' => url('/invoices/'.$invoice->id.'#remind'), 'text' => 'Open the invoice'], $words];
+        }
         if ($edited) {
             return [null, ' Your edited reminder is in your Gmail drafts: send it there.'];
         }
 
-        return [$emails->oneTapProblem($invoice, 'reminder', live: false) === null ? ['Send it', 'inv_chase_send', (string) $invoice->id] : null, ' A reminder is in your Gmail drafts.'];
+        return [$emails->oneTapProblem($invoice, 'reminder', live: false, claimOn: false, row: $open) === null ? ['Send it', 'inv_chase_send', (string) $invoice->id] : null, ' A reminder is in your Gmail drafts.'];
     }
 
     /**

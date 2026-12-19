@@ -19,11 +19,19 @@ class Client extends Model
     /** How an invoice goes to them: in the booking conversation (the default), as a new email, or not at all. */
     public const INVOICE_ROUTES = ['thread', 'new', 'none'];
 
+    /**
+     * Who they are, for late-payment charges (Invoices\LateCharges): the law lets a business add interest and a fixed
+     * sum to an overdue invoice to another business, never to a person paying for themselves. Null: not said yet.
+     */
+    public const TYPES = ['business' => 'A business', 'individual' => 'A person'];
+
     protected $fillable = [
         'name', 'notes', 'invoice_name', 'billing_email', 'billing_address', 'payment_terms_days', 'invoice_route', 'merged_into_id',
+        'client_type', 'own_interest_terms',
     ];
 
-    protected $casts = ['payment_terms_days' => 'integer', 'merged_into_id' => 'integer'];
+    /** own_interest_terms: true when your agreement with them sets its own interest for late payment (null or false: it doesn't). */
+    protected $casts = ['payment_terms_days' => 'integer', 'merged_into_id' => 'integer', 'own_interest_terms' => 'boolean'];
 
     /** Jobs they pay for. */
     public function jobs(): HasMany

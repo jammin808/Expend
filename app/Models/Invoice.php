@@ -6,6 +6,7 @@ use App\Domain\Invoices\InvoicePayments;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use LogicException;
 
 /** Issued invoices are immutable: void and re-issue instead of editing. */
@@ -113,6 +114,12 @@ class Invoice extends Model
     public function emails(): HasMany
     {
         return $this->hasMany(InvoiceEmail::class);
+    }
+
+    /** Your tick to add the late-payment charges to its next reminder (Invoices\LateCharges): kept apart, as it never changes. */
+    public function lateClaim(): HasOne
+    {
+        return $this->hasOne(InvoiceLateClaim::class);
     }
 
     /**

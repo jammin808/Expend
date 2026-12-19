@@ -393,6 +393,9 @@ Schedule::command('ledger:sync-drafts')->dailyAt('03:37')->timezone('Europe/Lond
 // and Expend's own unedited reminder drafts taken out once a payment may be for them (CheckInvoiceEmails). It never
 // writes a draft: ChaseLadder::make runs only on your press.
 Schedule::job(new CheckInvoiceEmails)->hourlyAt(23)->name('invoice-emails-check')->withoutOverlapping();
+// Bank Rate on 30 June and 31 December, for late-payment charges: on most days nothing needs confirming and nothing is
+// asked; when a date does, it queues the Bank of England check on "reads" and returns (app/Console/Commands/CheckBankRate.php).
+Schedule::command('ledger:bank-rate')->dailyAt('10:17')->timezone('Europe/London')->withoutOverlapping(30);
 // The morning after a job with no invoice finishes, after the night's work and the morning report: "Acme Awards
 // finished yesterday. Invoice it?", once per job (app/Console/Commands/JobFinishedNudges.php).
 Schedule::command('ledger:job-finished')->dailyAt('08:37')->timezone('Europe/London')->withoutOverlapping();

@@ -7,6 +7,7 @@ use App\Domain\Jobs\JobDays;
 use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\JobGatherer;
 use App\Domain\Jobs\PoStatus;
+use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Verification\Verifier;
 use App\Jobs\FindJobs;
 use App\Models\CalendarEvent;
@@ -215,20 +216,49 @@ class JobFinderController extends Controller
         return back()->with('success', $data['action'] === 'confirm' ? 'Confirmed.' : 'Unlinked. It won’t be linked to that job automatically again.');
     }
 
-    /** Link or unlink a calendar entry or a stay/journey from a job's page. */
+    /**
+     * Link or unlink a calendar entry or a stay/journey from a job's page (the Details and Timeline tabs, the calendar,
+     * Connections, an invoice's "Add a cost"). Each press says which job the item was on when its button was drawn
+     * (seen_job_id: a job's id, or null for none), and one on another job is moved only by a Link that saw it on that
+     * very job (the Details tab's "Link to this job" on an entry "linked to another job"): otherwise it was put there
+     * since, and the press is refused as changed since, with nothing done. A press that doesn't say (an old page) never
+     * moves an item off another job either; one on no job is linked as before. Unlink never takes a stay off another
+     * job; an entry on another job keeps that link (JobFinder::unlinkCalendar).
+     */
     public function link(Request $request, WorkJob $job, JobFinder $finder): RedirectResponse
     {
         $data = $request->validate([
             'type' => 'required|in:calendar,travel', 'action' => 'required|in:link,unlink',
             'key' => 'required_if:type,calendar|nullable|string|size:40', 'date' => 'required_if:type,calendar|nullable|date_format:Y-m-d',
             'id' => 'required_if:type,travel|nullable|integer',
+            'seen_job_id' => 'nullable|integer|min:0',
         ]);
+        $said = $request->exists('seen_job_id');
+        $seen = (int) ($data['seen_job_id'] ?? 0) ?: null;
+        $moved = function (?int $now) use ($job, $data, $said, $seen): bool {
+            if ($now === null || $now === (int) $job->id) {
+                return false;
+            }
+
+            return $data['action'] === 'unlink' || ! $said || $now !== $seen;
+        };
         if ($data['type'] === 'calendar') {
             $event = JobFinder::event($data['key'], $data['date']);
             abort_unless($event, 404);
-            $data['action'] === 'link' ? $finder->linkCalendar($event, $job, 'you', 'Linked by you') : $finder->unlinkCalendar($event, $job->id);
+            if ($data['action'] === 'link') {
+                $on = CalendarJobLink::query()->where('event_key', $event->key())->value('work_job_id');
+                if ($moved($on === null ? null : (int) $on)) {
+                    return back()->with('error', AllocationWriter::CHANGED_SINCE_SHOWN);
+                }
+                $finder->linkCalendar($event, $job, 'you', 'Linked by you');
+            } else {
+                $finder->unlinkCalendar($event, $job->id);
+            }
         } else {
             $item = TravelItem::query()->findOrFail($data['id']);
+            if ($moved($item->work_job_id === null ? null : (int) $item->work_job_id)) {
+                return back()->with('error', AllocationWriter::CHANGED_SINCE_SHOWN);
+            }
             $finder->linkTravel($item, $data['action'] === 'link' ? $job : null, 'you');
         }
 
@@ -376,7 +406,12 @@ class JobFinderController extends Controller
         return back()->with('success', ($data['undo'] ?? false) ? 'Undone.' : 'Marked as not a job.');
     }
 
-    /** Calendar entries on and around a job's days, with whether each is linked, for the job's page. */
+    /**
+     * Calendar entries on and around a job's days, with whether each is linked, for the job's page (its Details and
+     * Timeline tabs). A hotel or flight Google copied into the calendar from Gmail (CalendarEvent::FROM_GMAIL) is never
+     * a job (Stage C), so it isn't offered to link; one on this job already (linked before Google said so) stays listed,
+     * so it can be unlinked.
+     */
     public static function calendarFor(WorkJob $job): array
     {
         $links = CalendarJobLink::query()->get()->keyBy('event_key');
@@ -387,7 +422,8 @@ class JobFinderController extends Controller
             ->where('starts_at', '>=', $job->starts_on->copy()->subDays(8)->format('Y-m-d 00:00:00'))
             ->where('starts_at', '<=', $job->ends_on->copy()->addDays(8)->format('Y-m-d 23:59:59'))
             ->orderBy('starts_at')->limit(120)->get()
-            ->filter(fn (CalendarEvent $e) => $e->day() >= $job->starts_on->copy()->subDays(7)->format('Y-m-d') && $e->day() <= $job->ends_on->copy()->addDays(7)->format('Y-m-d'))->values()
+            ->filter(fn (CalendarEvent $e) => $e->day() >= $job->starts_on->copy()->subDays(7)->format('Y-m-d') && $e->day() <= $job->ends_on->copy()->addDays(7)->format('Y-m-d'))
+            ->reject(fn (CalendarEvent $e) => $e->isFromGmail() && ($links[$e->key()] ?? null)?->work_job_id !== $job->id)->values()
             ->map(function (CalendarEvent $e) use ($links, $job, $checks) {
                 $link = $links[$e->key()] ?? null;
 
@@ -396,6 +432,7 @@ class JobFinderController extends Controller
                     'time' => $e->all_day ? null : $e->localStart()->format('H:i').($e->ends_at ? '–'.$e->localEnd()->format('H:i') : ''),
                     'linked' => $link?->work_job_id === $job->id, 'other_job' => $link?->work_job_id && $link->work_job_id !== $job->id ? $link->work_job_id : null,
                     'by' => $link?->linked_by, 'not_job' => (bool) $link?->not_job, 'check' => $link ? ($checks[$link->id] ?? null) : null,
+                    'from_gmail' => $e->isFromGmail(),
                 ];
             })->all();
     }

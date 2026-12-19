@@ -132,6 +132,11 @@ class Setting extends Model
         // The Expend calendar Expend made in each Google account it was connected to, {account (lower case): calendar id},
         // so going back to an account picks its own calendar up again instead of making a second one.
         'own_calendar_ids' => [],
+        // Late-payment charges (Stage T, Invoices\BankRate): the Bank Rate the daily check (ledger:bank-rate) confirmed
+        // from the Bank of England for each reference date, {Y-m-d: {pct, row_date, checked_at}}, and how its last check
+        // went, {ok, at, error?, mismatch?: [{date, file, boe}]}. Neither is secret; neither is yours to set.
+        'bank_rate_checked' => [],
+        'bank_rate_last_check' => null,
     ];
 
     protected $primaryKey = 'key';

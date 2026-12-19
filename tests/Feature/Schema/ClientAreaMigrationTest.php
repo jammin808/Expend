@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use LogicException;
+use PHPUnit\Framework\Assert;
 use Tests\TestCase;
 
 /**
@@ -50,6 +51,12 @@ class ClientAreaMigrationTest extends TestCase
         'invoice_lines' => ['source', 'source_ref', 'source_job_id', 'included', 'ticked_by', 'own_text', 'own_amount', 'source_amount_minor', 'source_quantity', 'flag'],
     ];
 
+    /** @var array<string, list<string>> columns later stages append after these (stage T's late-payment charges) */
+    private const LATER = [
+        'clients' => ['client_type', 'own_interest_terms'],
+        'invoice_emails' => ['late_owed_minor', 'late_interest_minor', 'late_daily_minor', 'late_fixed_minor', 'late_rate', 'late_from', 'late_to'],
+    ];
+
     private const TABLES = [
         'charge_terms' => ['id', 'owner_key', 'client_id', 'work_job_id', 'class', 'charge', 'rate_minor', 'currency', 'created_at', 'updated_at'],
         'cost_charges' => ['id', 'cost_ref', 'subject_ref', 'charge', 'client_id', 'invoice_id', 'note', 'pair', 'pair_ref', 'outcome', 'outcome_at', 'audit_event_id', 'created_at', 'updated_at'],
@@ -60,11 +67,11 @@ class ClientAreaMigrationTest extends TestCase
     public function test_new_columns_are_appended_and_the_new_tables_have_no_foreign_keys(): void
     {
         foreach (self::APPENDED as $table => $columns) {
-            $all = Schema::getColumnListing($table);
+            $all = self::withoutLater($table);
             $this->assertSame($columns, array_slice($all, -count($columns)), "{$table}: appended at the end, in order");
         }
         foreach (self::TABLES as $table => $columns) {
-            $this->assertSame($columns, Schema::getColumnListing($table), $table);
+            $this->assertSame($columns, self::withoutLater($table), $table);
             $this->assertSame([], Schema::getForeignKeys($table), "{$table}: no foreign keys");
         }
 
@@ -267,5 +274,18 @@ class ClientAreaMigrationTest extends TestCase
             return;
         }
         $this->fail("Not refused: {$case}");
+    }
+
+    /** @return list<string> the table's columns, less those later stages append (which must come last, in order) */
+    private static function withoutLater(string $table): array
+    {
+        $all = Schema::getColumnListing($table);
+        $later = self::LATER[$table] ?? [];
+        if ($later !== []) {
+            Assert::assertSame($later, array_slice($all, -count($later)), "{$table}: later stages' columns come last, in order");
+            $all = array_slice($all, 0, -count($later));
+        }
+
+        return $all;
     }
 }

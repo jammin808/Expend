@@ -36,7 +36,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
      */
     public const TABLE = [
         ['health:audit', 'health.audit_chain'], ['health:starling', 'health.starling'], ['health:calendar_access', 'health.calendar_access'], ['health:calendar', 'health.calendar'], ['health:own_calendar', 'health.own_calendar'], ['health:mailbox', 'health.mailbox'],
-        ['health:failed_jobs:', 'health.failed_jobs'], ['health:ai_cap', 'health.ai_cap'], ['health:gmail', 'health.gmail'],
+        ['health:failed_jobs:', 'health.failed_jobs'], ['health:ai_cap', 'health.ai_cap'], ['health:gmail', 'health.gmail'], ['health:bank_rate', 'health.bank_rate'],
         // M4's detectors, each a detector of its own (ELSEWHERE): here so their keys read the same everywhere.
         ['closeout:', 'job.closeout'], ['double:', 'travel.double_claim'], ['unlinked:', 'income.unlinked'], ['receipt:', 'receipt.unmatched'],
         ['noreceipt:', 'cost.no_receipt'], ['xdupe:', 'dupe.cross_source'], ['rule_drift:', 'rule.drift'], ['saving:', 'tax.saving'],
@@ -200,6 +200,7 @@ final class TodoGroupsDetector implements CoversCodes, Detector
             'health.ai_cap' => $out('set:ai_monthly_cap_usd', 'none', null),
             'health.mailbox' => $out('set:'.Health::MAILBOX_RESULT, 'none', null),
             'health.gmail' => $out('set:gmail_last_result', 'none', null),
+            'health.bank_rate' => $out('set:bank_rate_last_check', 'none', null),
             'job.closeout' => $out(Ref::maybe('job', $id), 'owed_to_you', $id !== null ? ['ref' => 'job:'.$id] : null),
             'travel.double_claim' => $parts[0] === 'trip' ? $out(Ref::maybe('trip', $int($parts[1] ?? '')), 'at_risk', null)
                 : $out(Ref::maybe('year', $year($parts[1] ?? '')), 'at_risk', ($y = $year($parts[1] ?? '')) ? ['ref' => 'year:'.$y] : null),

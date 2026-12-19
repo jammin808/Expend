@@ -35,9 +35,12 @@ class InvoiceEmail extends Model
 
     protected $guarded = ['id'];
 
+    /** late_*: the late-payment charges as written into a reminder (Invoices\LateCharges::fromRow); null: none. */
     protected $casts = [
         'invoice_id' => 'integer', 'stage' => 'integer',
         'drafted_at' => 'datetime', 'sent_at' => 'datetime', 'checked_at' => 'datetime',
+        'late_owed_minor' => 'integer', 'late_interest_minor' => 'integer', 'late_daily_minor' => 'integer', 'late_fixed_minor' => 'integer',
+        'late_rate' => 'string', 'late_from' => 'date:Y-m-d', 'late_to' => 'date:Y-m-d',
     ];
 
     protected static function booted(): void

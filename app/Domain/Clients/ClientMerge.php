@@ -21,7 +21,7 @@ use InvalidArgumentException;
  * It also:
  *  - re-points clients already merged into the duplicate, so a merge is always one step;
  *  - fills the kept client's empty details (name on invoices, billing email and address, terms, how invoices go,
- *    notes) from the duplicate's;
+ *    notes, a business or a person, whether their terms set their own interest) from the duplicate's;
  *  - moves the duplicate's usual charge arrangements, only for kinds of cost the kept client has none for.
  * Unmerging clears merged_into_id; what was filled or moved stays with the kept client.
  *
@@ -31,7 +31,7 @@ use InvalidArgumentException;
 final class ClientMerge
 {
     /** The details a merge fills on the kept client when it has none. */
-    public const DETAILS = ['invoice_name', 'billing_email', 'billing_address', 'payment_terms_days', 'invoice_route', 'notes'];
+    public const DETAILS = ['invoice_name', 'billing_email', 'billing_address', 'payment_terms_days', 'invoice_route', 'notes', 'client_type', 'own_interest_terms'];
 
     /**
      * How many times a transaction is tried when the database ends it to break a deadlock (another writer took the same

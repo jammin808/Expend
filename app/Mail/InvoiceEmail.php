@@ -4,6 +4,7 @@ namespace App\Mail;
 
 use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceMailer;
+use App\Domain\Invoices\LateCharges;
 use App\Models\Invoice;
 use App\Models\Setting;
 use App\Support\Money;
@@ -34,12 +35,24 @@ class InvoiceEmail extends Mailable
      */
     public ?string $threadId = null;
 
-    /** @param  array<string, mixed>  $before */
-    public function __construct(public Invoice $invoice, public bool $reminder = false, array $before = [], ?string $claimedAt = null, ?string $threadId = null)
+    /**
+     * The late-payment charges a reminder asks for, as frozen on its row when it was queued (LateCharges::forReminder()),
+     * or null. Declared with a default, like threadId, so emails queued before it existed still load and send.
+     *
+     * @var array<string, mixed>|null
+     */
+    public ?array $late = null;
+
+    /**
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>|null  $late
+     */
+    public function __construct(public Invoice $invoice, public bool $reminder = false, array $before = [], ?string $claimedAt = null, ?string $threadId = null, ?array $late = null)
     {
         $this->before = $before;
         $this->claimedAt = $claimedAt;
         $this->threadId = $threadId;
+        $this->late = $late;
     }
 
     /** The threading headers, set on the message itself, so they're the same whichever way the email goes. */
@@ -78,6 +91,7 @@ class InvoiceEmail extends Mailable
         $body = $this->reminder
             ? '<p>Hello,</p><p>'.(ChaseLadder::partPaid($i) ? e(ChaseLadder::opening($i, 1))
                 : 'A reminder that invoice '.e($i->number)."{$po}, for {$amount}, was due on {$due} and I can’t see a payment yet.").' The invoice is attached again.</p>'
+                .($this->late !== null ? '<p>'.e(LateCharges::paragraph($this->late, $i)).'</p>' : '')
                 .'<p>If it’s already been paid, thank you, and please ignore this.</p>'
             : '<p>Hello,</p><p>Please find attached invoice '.e($i->number)."{$po} for {$amount}, due by {$due}.</p>";
         $bank = Setting::get('business_bank_details');

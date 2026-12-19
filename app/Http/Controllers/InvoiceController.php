@@ -13,6 +13,7 @@ use App\Domain\Gmail\GmailClient;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Income\IncomeText;
 use App\Domain\Income\PayerAliases;
+use App\Domain\Invoices\BankRate;
 use App\Domain\Invoices\BookingThread;
 use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceClosing;
@@ -21,6 +22,7 @@ use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoicePayments;
 use App\Domain\Invoices\InvoiceService;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Jobs\JobStatus;
 use App\Domain\Ledger\DecisionService;
@@ -432,6 +434,23 @@ class InvoiceController extends Controller
     }
 
     /**
+     * "Add these to my next reminder" on the late-payment charges card (on), or untick it, bound to the card as shown
+     * (fp). Nothing is sent and no draft is touched; the invoice itself never changes (LateCharges::tick). The page
+     * shows the answer with its Undo, which posts here again the other way round with the card's new fingerprint.
+     */
+    public function lateClaim(Request $request, Invoice $invoice): JsonResponse|RedirectResponse
+    {
+        $data = $request->validate(['on' => 'required|boolean', 'fp' => 'required|string|max:64']);
+        try {
+            $message = LateCharges::tick($invoice, (bool) $data['on'], (string) $data['fp']);
+        } catch (InvalidArgumentException $e) {
+            return self::wantsJson($request) ? response()->json(['message' => $e->getMessage()], 422) : back()->with('error', $e->getMessage());
+        }
+
+        return self::wantsJson($request) ? response()->json(['message' => $message]) : back()->with('success', $message);
+    }
+
+    /**
      * "They've paid": the overdue item waits a week, Expend's own unedited reminder draft is taken out of Gmail, and
      * the payments that may be it are listed for you to link (the likeliest first). Nothing is linked here.
      */
@@ -679,12 +698,13 @@ class InvoiceController extends Controller
     public function send(Request $request, Invoice $invoice, InvoiceMailer $mailer): RedirectResponse
     {
         // Checked as the mailer checks it ('filter' as well as 'rfc'), so a typo such as accounts@client gets this message.
-        $data = $request->validate(['to' => 'nullable|email:rfc,filter|max:200', 'reminder' => 'boolean', 'save_for_client' => 'boolean'], [
+        // late_fp: the late-payment charges a reminder's sheet showed (LateCharges::fingerprint; '' for none).
+        $data = $request->validate(['to' => 'nullable|email:rfc,filter|max:200', 'reminder' => 'boolean', 'save_for_client' => 'boolean', 'late_fp' => 'nullable|string|max:64'], [
             'to.email' => 'That email address doesn’t look right. Send to one address at a time, like accounts@client.co.uk.',
             'to.max' => 'That email address is too long.',
         ]);
         try {
-            $message = $mailer->send($invoice, $data['to'] ?? null, (bool) ($data['reminder'] ?? false));
+            $message = $mailer->send($invoice, $data['to'] ?? null, (bool) ($data['reminder'] ?? false), lateFp: $data['late_fp'] ?? null);
         } catch (InvalidArgumentException $e) {
             return back()->with('error', $e->getMessage());
         } catch (Throwable $e) {
@@ -869,9 +889,56 @@ class InvoiceController extends Controller
             // "When did it go?" (I sent it myself): not before the day it was issued.
             'sent_from' => InvoiceEmails::issuedOn($invoice),
             'late_costs' => self::lateCosts($invoice),
+            'late_charges' => self::lateCharges($invoice),
             'stale_date' => $invoice->status === 'issued' && $invoice->sent_at === null && $invoice->issue_date !== null && $invoice->issue_date->lte(today()->subDays(7))
                 ? 'Dated '.$invoice->issue_date->format('j M').' and still not sent: send it today, or void it and issue a new one dated today if the date matters.' : null,
         ];
+    }
+
+    /**
+     * The late-payment charges card (LateCharges::for(), null when none applies): with the tick's fingerprint, the
+     * reminder's paragraph as it would be written today (for the send sheet), and whether the reminder already in your
+     * Gmail drafts would read differently ("Write the reminder again").
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function lateCharges(Invoice $invoice): ?array
+    {
+        $card = LateCharges::for($invoice);
+        if ($card === null) {
+            return null;
+        }
+        $open = $invoice->status === 'issued' ? InvoiceEmails::open($invoice, 'reminder') : null;
+        $now = LateCharges::forReminder($invoice);
+        $frozen = LateCharges::fromRow($open);
+
+        return $card + [
+            'fp' => Fingerprints::of(LateCharges::CODE, (string) $invoice->id),
+            'paragraph' => $now !== null ? LateCharges::paragraph($now, $invoice) : null,
+            // Posted back by the send sheet with Send: Expend's email goes only with the charges it showed.
+            'paragraph_fp' => LateCharges::fingerprint($now, $invoice),
+            'draft_differs' => $open !== null && LateCharges::differs($frozen, $now),
+            'draft_has' => $frozen !== null,
+            'band' => isset($card['debt_at_start_minor']) ? self::band((int) $card['debt_at_start_minor']) : null,
+        ];
+    }
+
+    /** The fixed sum's band for a debt, in words: "below £1,000", "of £1,000 to £9,999.99", "of £10,000 or more". */
+    private static function band(int $debt): string
+    {
+        $pounds = fn (int $minor) => $minor % 100 === 0 ? '£'.number_format(intdiv($minor, 100)) : Money::format($minor);
+        $low = 0;
+        foreach (BankRate::rules()['fixed_sums'] ?? [] as $b) {
+            if ($b['below_minor'] === null) {
+                return 'of '.$pounds($low).' or more';
+            }
+            if ($debt < (int) $b['below_minor']) {
+                return $low === 0 ? 'below '.$pounds((int) $b['below_minor']) : 'of '.$pounds($low).' to '.$pounds((int) $b['below_minor'] - 1);
+            }
+            $low = (int) $b['below_minor'];
+        }
+
+        return '';
     }
 
     /** @return array<string, mixed>|null an email row as the page shows it (no Gmail ids beyond the conversation's, no tokens) */

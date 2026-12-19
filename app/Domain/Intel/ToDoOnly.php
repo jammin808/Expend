@@ -19,9 +19,10 @@ final class ToDoOnly
     /**
      * Never on Telegram: Stage C's calendar changes, POs on an entry's day and files not shared (the owner's choice), and
      * Stage C's two calendar health items: Expend's own calendar not updating and a calendar or Drive permission missing.
-     * (health.calendar, the calendar not read for two hours, reached Telegram before Stage C and still does.)
+     * (health.calendar, the calendar not read for two hours, reached Telegram before Stage C and still does.) Stage T's
+     * Bank Rate check (health.bank_rate): Stage T sends no new Telegram message.
      */
-    public const CODES = ['calendar.job_changed', 'calendar.po_entry', 'calendar.file_unshared', 'health.own_calendar', 'health.calendar_access'];
+    public const CODES = ['calendar.job_changed', 'calendar.po_entry', 'calendar.file_unshared', 'health.own_calendar', 'health.calendar_access', 'health.bank_rate'];
 
     /** Whole to-do groups never on Telegram: "From your calendar". */
     public const GROUPS = ['calendar'];

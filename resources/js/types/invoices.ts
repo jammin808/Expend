@@ -239,6 +239,64 @@ export interface LateCost {
     actions: BoundAction[];
 }
 
+/** One run of the late-payment interest at one balance (LatePaymentInterest's segments). */
+export interface LateChargeSegment {
+    from: string;
+    to: string;
+    days: number;
+    balance_pence: number;
+    pence: number;
+}
+
+/**
+ * Late-payment charges you could claim on an overdue invoice (Domain\Invoices\LateCharges::for, plus the page's
+ * extras). Figures come only with ready and provisional; dates from no_dates on.
+ */
+export interface LateCharges {
+    state: 'ready' | 'provisional' | 'no_rate' | 'no_dates' | 'paid_back' | 'waiting' | 'own_terms' | 'person' | 'ask_type' | 'no_client' | 'not_gbp';
+    /** Ticked: "Add these to my next reminder". */
+    on: boolean;
+    days: number;
+    client: { id: number; name: string; client_type: 'business' | 'individual' | null; own_interest_terms: boolean | null } | null;
+    /** The interest runs from this day (the day after it was due) up to and including `to` (today). */
+    from?: string;
+    to?: string;
+    due_on?: string;
+    /** The 30 June or 31 December whose Bank Rate sets the rate. */
+    ref_date?: string;
+    /** no_rate: the rate in Expend's file doesn't match the Bank of England's (held until it's fixed). */
+    held?: boolean;
+    /** paid_back: money paid back against it (chasing it would ask for money that isn't owed). */
+    refunded_minor?: number;
+    /** waiting: a payment that may be for it, waiting in the Inbox (decided first, then they're worked out again). */
+    waiting_minor?: number;
+    bank_rate?: string;
+    rate?: string;
+    checked_on?: string | null;
+    owed_minor?: number;
+    debt_at_start_minor?: number;
+    interest_minor?: number;
+    daily_minor?: number;
+    fixed_minor?: number;
+    total_minor?: number;
+    segments?: LateChargeSegment[];
+    /** Tied to the card as shown (posted with a tick). */
+    fp: string;
+    /** The paragraph your next reminder carries (ticked and ready), else null. */
+    paragraph: string | null;
+    /** A mark of that paragraph ('' for none): posted with Send on Expend's own email, which goes only with what was shown. */
+    paragraph_fp: string;
+    /**
+     * The reminder in your drafts doesn't carry the charges a reminder would carry now: made before the tick, unticked
+     * since, or other figures (rate, start, fixed sum, or the amount still due after a part payment).
+     */
+    draft_differs: boolean;
+    /** The reminder in your drafts carries a claim. */
+    draft_has: boolean;
+    /** The fixed sum's band: "of £1,000 to £9,999.99". */
+    band: string | null;
+}
+
 /** An issued or void invoice's view (InvoiceController::issuedView). */
 export interface IssuedView {
     state: InvoiceState;
@@ -281,6 +339,8 @@ export interface IssuedView {
     /** The first day "When did it go?" accepts: the day it was issued. */
     sent_from: string | null;
     late_costs: LateCost[];
+    /** Late-payment charges (sent, overdue, money still to come): null when they don't apply at all. */
+    late_charges: LateCharges | null;
 }
 
 export type CloseReason = 'short_paid' | 'charges' | 'wont_chase' | 'paid_other_currency' | 'other';

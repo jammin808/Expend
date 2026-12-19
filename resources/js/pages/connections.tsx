@@ -699,7 +699,12 @@ function NodePanel({
                         </Button>
                         <p className="text-muted-foreground text-xs">Or link it to a job you have:</p>
                         {jobPicker((jobId) =>
-                            router.post(`/jobs/${jobId}/links`, { type: 'calendar', key: n.data.key, date: n.date, action: 'link' }, opts),
+                            // On no job as shown (seen_job_id): refused, not moved, if it's been put on one since.
+                            router.post(
+                                `/jobs/${jobId}/links`,
+                                { type: 'calendar', key: n.data.key, date: n.date, action: 'link', seen_job_id: null },
+                                opts,
+                            ),
                         )}
                         {n.data.not_job ? (
                             <Button
@@ -727,7 +732,7 @@ function NodePanel({
                         onClick={() =>
                             router.post(
                                 `/jobs/${linkedJob.slice(4)}/links`,
-                                { type: 'calendar', key: n.data.key, date: n.date, action: 'unlink' },
+                                { type: 'calendar', key: n.data.key, date: n.date, action: 'unlink', seen_job_id: Number(linkedJob.slice(4)) },
                                 opts,
                             )
                         }
@@ -745,7 +750,7 @@ function NodePanel({
                             onClick={() =>
                                 router.post(
                                     `/jobs/${linkedJob.slice(4)}/links`,
-                                    { type: 'travel', id: Number(n.id.slice(7)), action: 'unlink' },
+                                    { type: 'travel', id: Number(n.id.slice(7)), action: 'unlink', seen_job_id: Number(linkedJob.slice(4)) },
                                     opts,
                                 )
                             }
@@ -753,7 +758,13 @@ function NodePanel({
                             Unlink from {byId[linkedJob]?.label}
                         </Button>
                     ) : (
-                        jobPicker((jobId) => router.post(`/jobs/${jobId}/links`, { type: 'travel', id: Number(n.id.slice(7)), action: 'link' }, opts))
+                        jobPicker((jobId) =>
+                            router.post(
+                                `/jobs/${jobId}/links`,
+                                { type: 'travel', id: Number(n.id.slice(7)), action: 'link', seen_job_id: null },
+                                opts,
+                            ),
+                        )
                     ))}
                 {(n.type === 'expense' || n.type === 'income') && n.data.tx && (
                     <>

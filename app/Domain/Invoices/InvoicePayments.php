@@ -5,6 +5,7 @@ namespace App\Domain\Invoices;
 use App\Models\Allocation;
 use App\Models\Invoice;
 use App\Support\Money;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -243,6 +244,58 @@ final class InvoicePayments
         [$currency, $minor] = self::inCurrency($line);
 
         return self::measured($invoice, $currency, (int) $line->amount_pence, $minor);
+    }
+
+    /**
+     * The dated payments towards one invoice, oldest first, as received() counts them: each confirmed line naming it or
+     * a void invoice it finally replaced, and (when it has a job) the job's business income that names no invoice that
+     * can be paid (none at all, or a void one not replaced by an issued invoice, on that void invoice's own job or when
+     * it had none). Dated by the bank line's posted date or the expense's own date. A refund is a negative amount. A
+     * line from a held or undone statement has no date and isn't listed. Amounts are in pence, as the lines keep them:
+     * they add up to received()['paid'] only when nothing is shared with another invoice of the job and nothing came in
+     * another currency (late-payment charges check that before using them).
+     *
+     * @return list<array{date: CarbonImmutable, amount: int}>
+     */
+    public static function dated(Invoice $invoice): array
+    {
+        if (! $invoice->exists) {
+            return [];
+        }
+        // Void invoices whose payments count for this one: replaced by it, in the end.
+        $replaced = self::replacements();
+        $into = array_keys(array_filter($replaced, fn ($to, $void) => self::end((int) $void, $replaced) === (int) $invoice->id, ARRAY_FILTER_USE_BOTH));
+        $lines = Allocation::query()->whereNotNull('confirmed_at')
+            ->where(fn ($q) => $q->whereIn('invoice_id', [(int) $invoice->id, ...$into])
+                ->when($invoice->work_job_id, fn ($q) => $q->orWhere(fn ($q) => $q->where('kind', 'business_income')->where('work_job_id', $invoice->work_job_id))))
+            ->with(['transaction:id,posted_on', 'manualExpense:id,spent_on'])->orderBy('id')
+            ->get(['id', 'bank_transaction_id', 'manual_expense_id', 'invoice_id', 'work_job_id', 'kind', 'amount_pence', 'confirmed_at']);
+        // The job's income naming another invoice is that invoice's, unless what it names (in the end) can't be paid.
+        $otherIds = $lines->pluck('invoice_id')->filter()->map(fn ($id) => (int) $id)->reject(fn (int $id) => $id === (int) $invoice->id || in_array($id, $into, true))->unique();
+        $ends = $otherIds->mapWithKeys(fn (int $id) => [$id => self::end($id, $replaced)]);
+        $named = $ends->isEmpty() ? collect() : Invoice::query()->whereIn('id', $ends->keys()->merge($ends->values())->unique()->values())->get(['id', 'status', 'work_job_id'])->keyBy('id');
+
+        $out = [];
+        foreach ($lines as $a) {
+            $id = $a->invoice_id === null ? null : (int) $a->invoice_id;
+            if ($id !== null && $id !== (int) $invoice->id && ! in_array($id, $into, true)) {
+                $first = $named->get($id);
+                $target = $first !== null && $first->status === 'void' && isset($replaced[$id]) ? ($named->get($ends[$id]) ?? $first) : $first;
+                $jobIncome = $target === null || (! in_array($target->status, self::PAYABLE, true)
+                    && ($target->status !== 'void' || $target->work_job_id === null || (int) $target->work_job_id === (int) $a->work_job_id));
+                if (! $jobIncome) {
+                    continue; // another invoice's payment
+                }
+            }
+            $on = $a->transaction?->posted_on ?? ($a->bank_transaction_id ? null : $a->manualExpense?->spent_on);
+            if ($on === null || (int) $a->amount_pence === 0) {
+                continue;
+            }
+            $out[] = ['date' => CarbonImmutable::parse($on->format('Y-m-d')), 'amount' => (int) $a->amount_pence, 'id' => (int) $a->id];
+        }
+        usort($out, fn ($x, $y) => [$x['date']->format('Y-m-d'), $x['id']] <=> [$y['date']->format('Y-m-d'), $y['id']]);
+
+        return array_map(fn ($p) => ['date' => $p['date'], 'amount' => $p['amount']], $out);
     }
 
     /** What has come in for one invoice, in its own currency (see received()). */

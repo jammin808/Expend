@@ -65,6 +65,8 @@ class ClientController extends Controller
         'payment_terms_days.max' => 'Payment terms are at most 365 days.',
         'invoice_route.in' => 'Pick how their invoices go.',
         'notes.max' => 'The notes are too long (2,000 characters at most).',
+        'client_type.in' => 'Pick a business or a person.',
+        'own_interest_terms.boolean' => 'Tick the box or leave it empty.',
     ];
 
     /**
@@ -288,7 +290,8 @@ class ClientController extends Controller
     }
 
     /**
-     * Their details: name, name on invoices, billing email and address, payment terms, how invoices go, notes. A name
+     * Their details: name, name on invoices, billing email and address, payment terms, how invoices go, notes, who
+     * they are (a business or a person) and whether your agreement sets its own interest for late payment. A name
      * another client already has (Ltd, capitals and "The" aside) is refused: merge them instead.
      */
     public function update(Request $request, Client $client): RedirectResponse
@@ -302,6 +305,7 @@ class ClientController extends Controller
             'name' => 'sometimes|required|string|max:120', 'invoice_name' => 'nullable|string|max:200', 'billing_email' => 'nullable|email:rfc,filter|max:200',
             'billing_address' => 'nullable|string|max:1000', 'payment_terms_days' => 'nullable|integer|min:1|max:365',
             'invoice_route' => ['nullable', Rule::in(Client::INVOICE_ROUTES)], 'notes' => 'nullable|string|max:2000',
+            'client_type' => ['nullable', Rule::in(array_keys(Client::TYPES))], 'own_interest_terms' => 'nullable|boolean',
         ], self::MESSAGES);
         if (isset($data['name'])) {
             $data['name'] = trim(preg_replace('/\s+/u', ' ', $data['name']) ?? $data['name']);
@@ -317,9 +321,16 @@ class ClientController extends Controller
         if (! $client->isDirty()) {
             return back()->with('success', 'Nothing changed.');
         }
+        $ownTerms = $client->isDirty('own_interest_terms') && $client->own_interest_terms === true;
+        // Taken off again (the card's Undo, or the client page): for a business, the charges come back.
+        $notOwn = $client->isDirty('own_interest_terms') && $client->getOriginal('own_interest_terms') === true && $client->own_interest_terms !== true
+            && $client->client_type === 'business';
         $client->save();
         AuditLog::record('client.updated', $client, $before, $client->only(array_keys($fill)));
         $warning = ($fill['payment_terms_days'] ?? 0) > 60 ? ' Over 60 days: check it’s in your agreement.' : '';
+        // Said where it was pressed (the invoice's late-payment card), whose toast adds Undo to these words.
+        $warning .= $ownTerms ? ' Late-payment charges won’t be shown for '.$client->name.'.' : '';
+        $warning .= $notOwn ? ' Late-payment charges are shown for '.$client->name.' again.' : '';
 
         return back()->with('success', 'Saved.'.$warning);
     }
@@ -482,7 +493,8 @@ class ClientController extends Controller
     private static function details(Client $c): array
     {
         return ['id' => $c->id, 'name' => $c->name, 'invoice_name' => $c->invoice_name, 'billing_email' => $c->billing_email, 'billing_address' => $c->billing_address,
-            'payment_terms_days' => $c->payment_terms_days, 'invoice_route' => $c->invoiceRoute(), 'notes' => $c->notes, 'merged_into_id' => $c->merged_into_id];
+            'payment_terms_days' => $c->payment_terms_days, 'invoice_route' => $c->invoiceRoute(), 'notes' => $c->notes, 'merged_into_id' => $c->merged_into_id,
+            'client_type' => $c->client_type, 'own_interest_terms' => $c->own_interest_terms];
     }
 
     /** @return array<string, mixed> the compare sheet for merging $from into $into */

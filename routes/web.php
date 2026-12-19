@@ -299,6 +299,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('invoices/{invoice}/sent-self', [InvoiceController::class, 'sentSelf'])->whereNumber('invoice')->name('invoices.sentSelf');
     Route::get('invoices/{invoice}/threads', [InvoiceController::class, 'threads'])->whereNumber('invoice')->middleware('throttle:20,1,invoice-threads')->name('invoices.threads');
     Route::post('invoices/{invoice}/reminder', [InvoiceController::class, 'reminder'])->whereNumber('invoice')->middleware('throttle:20,1,invoice-reminder')->name('invoices.reminder');
+    // Late-payment charges: tick or untick "Add these to my next reminder" (nothing is sent; the invoice never changes).
+    Route::post('invoices/{invoice}/late-claim', [InvoiceController::class, 'lateClaim'])->whereNumber('invoice')->middleware('throttle:30,1,invoice-late-claim')->name('invoices.lateClaim');
     Route::post('invoices/{invoice}/paid-wait', [InvoiceController::class, 'paidWait'])->whereNumber('invoice')->name('invoices.paidWait');
 });
 

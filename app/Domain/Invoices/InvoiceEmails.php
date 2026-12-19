@@ -14,6 +14,7 @@ use App\Domain\Google\GoogleError;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Jobs\Opportunities;
+use App\Domain\Todo\ChangedSince;
 use App\Jobs\CheckInvoiceEmails;
 use App\Jobs\PrepareInvoiceEmail;
 use App\Models\Client;
@@ -300,7 +301,7 @@ final class InvoiceEmails
      * Put it in Gmail, waiting at most TIMEOUT seconds; if Gmail doesn't answer, PrepareInvoiceEmail tries again. Never
      * throws for Gmail's sake (the invoice is already issued): the row says what happened.
      *
-     * @param  array{to?:?string, thread?:?string, stage?:?int}  $options
+     * @param  array{to?:?string, thread?:?string, stage?:?int, late?:?array}  $options  late: the charges a reminder carries (LateCharges::forReminder())
      */
     public function prepareOrRetry(Invoice $invoice, string $kind, array $options): ?InvoiceEmail
     {
@@ -372,7 +373,9 @@ final class InvoiceEmails
             if ($options === null) {
                 return $pending;
             }
-            $values = ['to_address' => $choice['to'], 'gmail_thread_id' => $choice['thread'], 'stage' => $choice['stage'], 'error' => null];
+            $values = ['to_address' => $choice['to'], 'gmail_thread_id' => $choice['thread'], 'stage' => $choice['stage'], 'error' => null]
+                // A reminder keeps the late-payment charges it carries (none: all null), so a retry writes the same words.
+                + ($kind === 'reminder' ? LateCharges::columns($choice['late']) : []);
             if ($pending) {
                 $pending->forceFill($values)->save();
 
@@ -490,13 +493,17 @@ final class InvoiceEmails
 
     /**
      * Send now: the draft in Gmail, exactly as the version you were shown (preview()'s version, or for a one-tap Send the
-     * draft as Expend made it). Edited since: refused, with code CHANGED.
+     * draft as Expend made it). Edited since: refused, with code CHANGED. $only: the row that was checked (a one-tap
+     * Send); when another has taken its place since, nothing is sent (ChangedSince).
      *
      * @return string what happened, for a message
      */
-    public function send(Invoice $invoice, string $version, string $kind = 'invoice'): string
+    public function send(Invoice $invoice, string $version, string $kind = 'invoice', ?InvoiceEmail $only = null): string
     {
         $row = self::open($invoice, $kind) ?? throw new InvalidArgumentException(self::name($invoice, $kind).' isn’t in your Gmail drafts.');
+        if ($only !== null && (int) $row->id !== (int) $only->id) {
+            throw new ChangedSince;
+        }
         if ($invoice->fresh()?->status !== 'issued') {
             throw new InvalidArgumentException('Only an issued invoice can be sent.');
         }
@@ -511,6 +518,9 @@ final class InvoiceEmails
             throw new InvalidArgumentException('It’s being sent or put in Gmail right now: look again in a minute.');
         }
         try {
+            if ($only !== null && (int) self::open($invoice, $kind)?->id !== (int) $only->id) {
+                throw new ChangedSince; // replaced while waiting for the lock
+            }
             $gmail = $this->gmail();
             $draft = $gmail->get((string) $row->gmail_draft_id);
             if ($draft === null) {
@@ -534,13 +544,22 @@ final class InvoiceEmails
      * Why Telegram's one-tap Send can't be offered (or pressed) for this draft, or null when it can: the draft is exactly
      * as Expend made it (live: read from Gmail), and goes to an address an earlier invoice to this client was sent to
      * (for a reminder, the invoice itself counts). A reminder isn't one-tap while it's paid or a payment that may be for
-     * it is waiting. The reason never shows the address.
+     * it is waiting, nor ever when it asks for late-payment charges or they're ticked for the invoice, whether or not
+     * the draft carries them (you read it before it goes: in Gmail, or on the invoice's page). The reason never shows
+     * the address. $claimOn: whether the charges are ticked, when the caller knows (the to-do list reads it with the
+     * invoice); null looks.
      */
-    public function oneTapProblem(Invoice $invoice, string $kind = 'invoice', bool $live = true): ?string
+    public function oneTapProblem(Invoice $invoice, string $kind = 'invoice', bool $live = true, ?bool $claimOn = null, ?InvoiceEmail $row = null): ?string
     {
-        $row = self::open($invoice, $kind);
+        $row ??= self::open($invoice, $kind);
         if ($row === null) {
             return 'It isn’t in your Gmail drafts.';
+        }
+        if ($kind === 'reminder' && $row->late_rate !== null) {
+            return 'It asks for late-payment charges: read it in Gmail before it goes.';
+        }
+        if ($kind === 'reminder' && ($claimOn ?? LateCharges::ticked($invoice))) {
+            return 'You ticked late-payment charges for this invoice: look at the reminder on the invoice’s page before it goes.';
         }
         if ($invoice->fresh()?->status !== 'issued') {
             return 'Only an issued invoice can be sent.';
@@ -577,15 +596,20 @@ final class InvoiceEmails
         return null;
     }
 
-    /** Telegram's one-tap Send: only when oneTapProblem() finds none, then exactly the draft Expend made. */
+    /**
+     * Telegram's one-tap Send: only when oneTapProblem() finds none, then exactly the draft Expend made, of the row that
+     * was checked. One that took its place meanwhile (a reminder written again, which may ask for late-payment charges)
+     * is never sent this way: ChangedSince.
+     */
     public function sendOneTap(Invoice $invoice, string $kind = 'invoice'): string
     {
-        if ($problem = $this->oneTapProblem($invoice, $kind)) {
+        $row = self::open($invoice, $kind);
+        if ($problem = $this->oneTapProblem($invoice, $kind, row: $row)) {
             // A refusal, not a success: Telegram shows it as "⚠ Not sent: …", and the web as an error.
             throw new InvalidArgumentException('Not sent: '.lcfirst($problem));
         }
 
-        return $this->send($invoice, (string) self::open($invoice, $kind)->draft_message_id, $kind);
+        return $this->send($invoice, (string) $row->draft_message_id, $kind, $row);
     }
 
     /**
@@ -1008,7 +1032,7 @@ final class InvoiceEmails
     /**
      * The To and the conversation chosen, worked out before any lock (finding the booking's conversation may search Gmail).
      *
-     * @return array{to:?string, thread:?string, stage:?int}
+     * @return array{to:?string, thread:?string, stage:?int, late:?array}
      */
     private function choose(Invoice $invoice, string $kind, array $options): array
     {
@@ -1024,7 +1048,7 @@ final class InvoiceEmails
                 default => $this->threads->candidates($invoice, true)[0]['thread_id'] ?? null,
             };
 
-            return ['to' => $to, 'thread' => $thread, 'stage' => null];
+            return ['to' => $to, 'thread' => $thread, 'stage' => null, 'late' => null];
         }
 
         $stage = (int) ($options['stage'] ?? 0);
@@ -1036,6 +1060,7 @@ final class InvoiceEmails
         return [
             'to' => array_key_exists('to', $options) && $options['to'] !== null ? self::address((string) $options['to'], true) : null,
             'thread' => $thread === null || $thread === 'new' ? null : self::threadId($thread), 'stage' => $stage,
+            'late' => is_array($options['late'] ?? null) ? $options['late'] : null,
         ];
     }
 
@@ -1053,7 +1078,10 @@ final class InvoiceEmails
         }
         $plan = $this->plan($invoice, $row);
         if ($found = $this->locate($invoice, $row, $plan)) {
-            return $found;
+            return $found; // an earlier try's: its frozen words (asMade) stay as they were written
+        }
+        if ($row->kind === 'reminder') {
+            $row = $this->restamp($invoice, $row);
         }
         ['thread' => $thread, 'target' => $target, 'subject' => $subject, 'ref' => $ref, 'to' => $to] = $plan;
         $references = $target === null ? [] : array_slice(array_values(array_unique([
@@ -1079,6 +1107,34 @@ final class InvoiceEmails
         ]);
 
         return $this->gmail()->create($raw, $thread) + ['to' => $to, 'subject' => $subject, 'adopted' => false, 'edited' => false, 'new_email' => $thread === null];
+    }
+
+    /**
+     * A reminder about to go in Gmail for the first time (nothing of it written there yet): its late-payment charges
+     * worked out again, since a try that waited (Gmail busy) may write it a minute or a day after you asked. Unticked,
+     * or not ready now (a rate not confirmed, money paid back or waiting): written without them. Ready but different from
+     * what was frozen (another rate, start, fixed sum or amount still due): today's figures. Otherwise what was frozen
+     * stays. Saved on the row before the words are written, so a retry after Gmail made it without answering still finds
+     * it as made.
+     */
+    private function restamp(Invoice $invoice, InvoiceEmail $row): InvoiceEmail
+    {
+        $frozen = LateCharges::fromRow($row);
+        $now = LateCharges::forReminder($invoice);
+        $late = $now === null ? null : (LateCharges::differs($frozen, $now) ? $now : $frozen);
+        if ($late === $frozen) {
+            return $row;
+        }
+
+        return DB::transaction(function () use ($row, $late) {
+            $fresh = InvoiceEmail::query()->lockForUpdate()->find($row->id);
+            if ($fresh === null || $fresh->status !== 'pending') {
+                return $row; // recorded meanwhile: record() sees to it
+            }
+            $fresh->forceFill(LateCharges::columns($late))->save();
+
+            return $fresh;
+        });
     }
 
     /**
@@ -1194,10 +1250,13 @@ final class InvoiceEmails
             && GmailDrafts::carries($message, $invoice->number.'.pdf');
     }
 
-    /** The words Expend writes in this row's draft: the invoice's email, or the reminder for its stage. */
+    /**
+     * The words Expend writes in this row's draft: the invoice's email, or the reminder for its stage with the
+     * late-payment charges frozen on the row (so a draft made yesterday reads as made today too).
+     */
     private static function words(Invoice $invoice, InvoiceEmail $row): string
     {
-        return $row->kind === 'reminder' ? ChaseLadder::text($invoice, (int) $row->stage) : self::text($invoice);
+        return $row->kind === 'reminder' ? ChaseLadder::text($invoice, (int) $row->stage, null, LateCharges::fromRow($row)) : self::text($invoice);
     }
 
     /**

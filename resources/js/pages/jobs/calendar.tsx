@@ -542,7 +542,11 @@ function EntryPanel({
                         <Button
                             variant="outline"
                             onClick={() =>
-                                router.post(`/jobs/${e.job!.id}/links`, { type: 'calendar', key: e.key, date: e.date, action: 'unlink' }, opts)
+                                router.post(
+                                    `/jobs/${e.job!.id}/links`,
+                                    { type: 'calendar', key: e.key, date: e.date, action: 'unlink', seen_job_id: e.job!.id },
+                                    opts,
+                                )
                             }
                         >
                             Not part of this job

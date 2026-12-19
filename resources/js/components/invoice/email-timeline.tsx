@@ -74,7 +74,8 @@ export function EmailTimeline({ invoice, issued }: { invoice: InvoiceDetail; iss
 
     if (steps.length === 0) return null;
     return (
-        <section aria-label="What happened" className="space-y-2">
+        // #emails: where the job's timeline opens an invoice's email and reminder rows.
+        <section id="emails" aria-label="What happened" className="scroll-mt-24 space-y-2">
             <h2 className="text-base font-semibold">What happened</h2>
             <ol className="relative space-y-3 border-l pl-4">
                 {steps.map((s, i) => (

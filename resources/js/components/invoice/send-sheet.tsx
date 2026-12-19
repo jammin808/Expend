@@ -211,7 +211,7 @@ export function EmailSheet({
      * email is switched on (off since the sheet opened: the refusal comes with the way to turn it on).
      */
     issued?: Pick<IssuedView, 'paid_minor' | 'outstanding_minor' | 'waiting_pence' | 'currency'> &
-        Partial<Pick<IssuedView, 'addresses' | 'email_client' | 'can_email'>>;
+        Partial<Pick<IssuedView, 'addresses' | 'email_client' | 'can_email' | 'late_charges'>>;
 }) {
     const [to, setTo] = useState('');
     const [keep, setKeep] = useState(true);
@@ -239,7 +239,8 @@ export function EmailSheet({
         // Refused (sending switched off, a typo in the address, Gmail's draft open): the sheet stays open and says why.
         post(
             `/invoices/${invoice.id}/send`,
-            { to: to.trim(), reminder, save_for_client: offerKeep && keep },
+            // late_fp: the late-payment charges shown here (none: ''); refused if they've changed since.
+            { to: to.trim(), reminder, save_for_client: offerKeep && keep, late_fp: reminder ? (issued?.late_charges?.paragraph_fp ?? '') : '' },
             { setBusy, setProblem, onDone: onClose, field: 'to', fallback: 'That didn’t send. Check the address and try again.' },
         );
     };
@@ -309,6 +310,12 @@ export function EmailSheet({
                             ? `It thanks them for the ${money(issued.paid_minor, issued.currency)} that came in, and asks for the ${money(issued.outstanding_minor, issued.currency)} still to come.`
                             : `It says ${money(issued.outstanding_minor, issued.currency)} is due and you can’t see a payment yet.`}
                     </p>
+                )}
+                {reminder && issued?.late_charges?.paragraph && (
+                    <div className="space-y-1 text-sm">
+                        <p>It also asks for the late-payment charges you ticked:</p>
+                        <p className="border-l-2 pl-3 italic">{issued.late_charges.paragraph}</p>
+                    </div>
                 )}
                 {reminder && issued && issued.waiting_pence > 0 && (
                     <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">

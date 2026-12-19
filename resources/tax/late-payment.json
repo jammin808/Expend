@@ -1,0 +1,57 @@
+{
+  "title": "Late Payment of Commercial Debts (Interest) Act 1998: statutory interest and fixed sums",
+  "researched_on": "2026-12-19",
+  "status": "Reviewed against legislation.gov.uk and GOV.UK on 2026-12-17, and against the Bank of England database (series IUDBEDR) on 2026-12-19. A reference rate is confirmed only once the Bank of England's daily series has a row dated after it; until then it is provisional and Expend's daily check (ledger:bank-rate) confirms it.",
+  "law": {
+    "rate": "SI 2002/1675 art 4: 8% a year over Bank Rate on the 30 June (interest starting 1 Jul–31 Dec) or 31 December (interest starting 1 Jan–30 Jun) immediately before interest starts; fixed for the debt.",
+    "starts": "Act s4(2), (2A): the day after the agreed payment day, or after 30 days from the later of delivery and notice of the debt.",
+    "fixed_sum": "Act s5A(1): once interest begins to run; £40 below £1,000; £70 from £1,000 below £10,000; £100 from £10,000.",
+    "excluded": "Act s8, s9: not where the contract has its own substantial remedy for late payment.",
+    "who": "Act s2: both parties acting in the course of a business; includes professions and public authorities.",
+    "sources": [
+      "https://www.legislation.gov.uk/ukpga/1998/20",
+      "https://www.legislation.gov.uk/uksi/2002/1675/made",
+      "https://www.gov.uk/late-commercial-payments-interest-debt-recovery"
+    ]
+  },
+  "uplift_pct": "8",
+  "year_days": 365,
+  "fixed_sums": [
+    { "below_minor": 100000, "minor": 4000 },
+    { "below_minor": 1000000, "minor": 7000 },
+    { "below_minor": null, "minor": 10000 }
+  ],
+  "bank_rate": {
+    "series": "IUDBEDR",
+    "source": "Bank of England Database, Official Bank Rate",
+    "url": "https://www.bankofengland.co.uk/boeapps/database/Bank-Rate.asp",
+    "checked_on": "2026-12-19",
+    "known_to": "2026-12-17",
+    "changes": [
+      { "from": "2022-12-15", "pct": "3.50" },
+      { "from": "2023-02-02", "pct": "4.00" },
+      { "from": "2023-03-23", "pct": "4.25" },
+      { "from": "2023-05-11", "pct": "4.50" },
+      { "from": "2023-06-22", "pct": "5.00" },
+      { "from": "2023-08-03", "pct": "5.25" },
+      { "from": "2024-08-01", "pct": "5.00" },
+      { "from": "2024-11-07", "pct": "4.75" },
+      { "from": "2025-02-06", "pct": "4.50" },
+      { "from": "2025-05-08", "pct": "4.25" },
+      { "from": "2025-08-07", "pct": "4.00" },
+      { "from": "2025-12-18", "pct": "3.75" },
+      { "from": "2026-11-05", "pct": "4.00" }
+    ]
+  },
+  "reference_rates": [
+    { "date": "2022-12-31", "bank_rate": "3.50", "confirmed": true, "note": "Saturday: changed to 3.50 on 15 Dec 2022, next change 2 Feb 2023" },
+    { "date": "2023-06-30", "bank_rate": "5.00", "confirmed": true },
+    { "date": "2023-12-31", "bank_rate": "5.25", "confirmed": true, "note": "Sunday: 29 Dec 2023 row" },
+    { "date": "2024-06-30", "bank_rate": "5.25", "confirmed": true, "note": "Sunday: 28 Jun 2024 row" },
+    { "date": "2024-12-31", "bank_rate": "4.75", "confirmed": true },
+    { "date": "2025-06-30", "bank_rate": "4.25", "confirmed": true },
+    { "date": "2025-12-31", "bank_rate": "3.75", "confirmed": true },
+    { "date": "2026-06-30", "bank_rate": "3.75", "confirmed": true },
+    { "date": "2026-12-31", "bank_rate": "4.00", "confirmed": false, "note": "The MPC held Bank Rate at 4% on 17 Dec 2026, with no meeting before 31 Dec 2026; ledger:bank-rate confirms it once the Bank of England series passes 31 Dec 2026" }
+  ]
+}

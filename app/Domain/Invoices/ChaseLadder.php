@@ -6,7 +6,6 @@ use App\Domain\Google\GoogleAuth;
 use App\Domain\Income\IncomeClient;
 use App\Domain\Income\IncomeText;
 use App\Domain\Jobs\JobCreator;
-use App\Models\Allocation;
 use App\Models\Invoice;
 use App\Models\InvoiceEmail;
 use App\Models\Setting;
@@ -25,7 +24,8 @@ use Throwable;
  * (an invoice sent late isn't chased early): from 3 days (stage 1: due on …, not received yet, attached again, "if
  * you've already paid, thank you"), 14 (stage 2: asks when it will be paid) and 30 (stage 3: asks for payment this
  * week, or to say if there's a problem). Part paid, it thanks them for what came in and says what's still to come.
- * No statutory interest is added.
+ * Statutory interest and the fixed sum are added only when you ticked them for the invoice (LateCharges), as one
+ * paragraph whose figures are frozen on the reminder's row, so its words are the same on any later day.
  *
  * A reminder replies to the invoice as it was sent from Gmail, in the same conversation, to the address it went to,
  * with the PDF again; an invoice sent another way gets a new email. One reminder draft open at a time: asked again at a
@@ -47,7 +47,9 @@ final class ChaseLadder
 
     /**
      * How overdue an invoice is, for a reminder: days since the later of its due date and the day it was sent plus its
-     * terms, and the stage its words are for (stage 1 below 14 days, even under 3: you asked).
+     * terms, and the stage its words are for (stage 1 below 14 days, even under 3: you asked). The day it was sent is
+     * its London day (one sent at 00:30 on a summer morning went that day, not the day before in UTC); today is the day
+     * given, else the app's own (UTC) date, as the lists have always counted.
      *
      * @return array{days:int, stage:int, from:string}|null null when it isn't overdue
      */
@@ -60,7 +62,7 @@ final class ChaseLadder
         $from = CarbonImmutable::parse($invoice->due_date->format('Y-m-d'));
         if ($invoice->sent_at !== null && $invoice->issue_date !== null) {
             $terms = max(0, (int) $invoice->issue_date->diffInDays($invoice->due_date, false));
-            $sentDue = CarbonImmutable::parse($invoice->sent_at->format('Y-m-d'))->addDays($terms);
+            $sentDue = CarbonImmutable::parse(CarbonImmutable::parse($invoice->sent_at)->setTimezone(LateCharges::TZ)->format('Y-m-d'))->addDays($terms);
             $from = $sentDue->gt($from) ? $sentDue : $from;
         }
         $days = (int) $from->diffInDays($today, false);
@@ -94,6 +96,8 @@ final class ChaseLadder
     public function make(Invoice $invoice, bool $once = false, ?CarbonInterface $today = null): array
     {
         $invoice = $invoice->fresh() ?? $invoice;
+        // London's today, as the late-payment charges count it, so the reminder's days overdue and the paragraph's agree.
+        $today ??= CarbonImmutable::now(LateCharges::TZ);
         if (! InvoiceEmails::canUse()) {
             throw new InvalidArgumentException('Press '.GoogleAuth::BUTTON.' and allow Expend to write drafts to make a reminder there, or send one from Expend.');
         }
@@ -104,11 +108,16 @@ final class ChaseLadder
             throw new InvalidArgumentException($held);
         }
         $stage = self::overdue($invoice, $today)['stage'];
+        // The late-payment charges it carries: only while you've ticked them and the rate is confirmed.
+        $late = LateCharges::forReminder($invoice, $today);
+        // Your unedited draft is replaced by one at a later stage, or one that adds or drops the charges (or carries
+        // them at another rate, start or fixed sum); a day's more interest alone isn't a new reminder.
+        $replace = fn (InvoiceEmail $open) => (int) $open->stage !== $stage || LateCharges::differs(LateCharges::fromRow($open), $late);
 
         if ($open = InvoiceEmails::open($invoice, 'reminder')) {
             try {
                 $outcome = $this->emails->whileYouWait()->check($open);
-                if ($outcome === 'drafted' && (int) $open->stage !== $stage
+                if ($outcome === 'drafted' && $replace($open)
                     && $this->emails->whileYouWait()->takeOut($open, 'a later reminder replaced it', 'you', 'replaced') === '') {
                     $outcome = 'edited'; // edited in Gmail just now: it stays
                 }
@@ -119,9 +128,18 @@ final class ChaseLadder
                 throw new InvalidArgumentException('Gmail didn’t answer, so no reminder was made: try again in a minute.');
             }
             if ($outcome === 'edited') {
-                throw new InvalidArgumentException("Your edited reminder for {$invoice->number} is still in your Gmail drafts: send or delete it there first.");
+                // It can't be written again while it's yours: when its late-payment charges (as Expend wrote it) aren't the
+                // ones a reminder would ask for now, it says so.
+                $frozen = LateCharges::fromRow($open);
+                $mine = "Your edited reminder for {$invoice->number} is still in your Gmail drafts";
+                throw new InvalidArgumentException(match (true) {
+                    ! LateCharges::differs($frozen, $late) => $mine.': send or delete it there first.',
+                    $frozen === null => $mine.', and Expend wrote it without the late-payment charges you ticked: check it there before you send it, or delete it there and make a reminder again.',
+                    $late === null => $mine.', and Expend wrote late-payment charges into it that won’t go in a reminder now: check it there before you send it, or delete it there and make a reminder again.',
+                    default => $mine.', and the late-payment charges Expend wrote into it no longer match: check it there before you send it, or delete it there and make a reminder again.',
+                });
             }
-            if ($outcome === 'drafted' && (int) $open->stage === $stage) {
+            if ($outcome === 'drafted' && ! $replace($open)) {
                 return ['email' => $open, 'message' => "The reminder for {$invoice->number} is already in your Gmail drafts, ready to send."];
             }
             if ($outcome === 'sent') {
@@ -134,10 +152,13 @@ final class ChaseLadder
             'stage' => $stage,
             'to' => $invoice->sent_to ?: ($sent?->to_address ?: ($invoice->bill_to_email ?: '')),
             'thread' => $sent?->gmail_thread_id ?: 'new',
+            'late' => $late,
         ]);
         $days = self::overdue($invoice, $today)['days'];
+        $asks = ($frozen = LateCharges::fromRow($email)) !== null
+            ? ' It asks for '.Money::format($frozen['interest_minor'] + $frozen['fixed_minor']).' in late-payment charges.' : '';
         $message = match ($email?->status) {
-            'drafted' => "A reminder for {$invoice->number} ({$days} ".($days === 1 ? 'day' : 'days').' overdue) is in your Gmail drafts, ready to send.',
+            'drafted' => "A reminder for {$invoice->number} ({$days} ".($days === 1 ? 'day' : 'days').' overdue) is in your Gmail drafts, ready to send.'.$asks,
             'pending' => "Putting the reminder for {$invoice->number} in Gmail… Gmail didn’t answer, so Expend will try again in a minute.",
             default => "The reminder for {$invoice->number} isn’t in your Gmail drafts: ".InvoiceEmails::reason((string) ($email?->error ?: 'Gmail didn’t take it')).'.',
         };
@@ -226,8 +247,11 @@ final class ChaseLadder
         return $out;
     }
 
-    /** The reminder's words for its stage (see the class), standing on their own like the invoice's email. */
-    public static function text(Invoice $invoice, int $stage, ?CarbonInterface $today = null): string
+    /**
+     * The reminder's words for its stage (see the class), standing on their own like the invoice's email, with the
+     * late-payment charges' paragraph when it carries them ($late: LateCharges::forReminder() or ::fromRow()).
+     */
+    public static function text(Invoice $invoice, int $stage, ?CarbonInterface $today = null, ?array $late = null): string
     {
         $first = self::opening($invoice, $stage, $today);
         $paras = ['Hello,', $first.' The invoice is attached again.'];
@@ -235,6 +259,9 @@ final class ChaseLadder
             $paras[] = 'Could you let me know when it will be paid?';
         } elseif ($stage >= 3) {
             $paras[] = 'Please could you pay it this week, or let me know if there’s a problem with it?';
+        }
+        if ($late !== null) {
+            $paras[] = LateCharges::paragraph($late, $invoice);
         }
         $paras[] = 'If you’ve already paid, thank you, and please ignore this.';
         if (trim((string) Setting::get('business_bank_details')) !== '') {
@@ -306,11 +333,8 @@ final class ChaseLadder
     /** "on 3 January" when what came in came on one day, else "so far". */
     private static function receivedOn(Invoice $invoice, ?CarbonInterface $today): string
     {
-        $lines = Allocation::query()->whereNotNull('confirmed_at')->where('amount_pence', '>', 0)
-            ->where(fn ($q) => $q->where('invoice_id', $invoice->id)
-                ->when($invoice->work_job_id, fn ($q) => $q->orWhere(fn ($q) => $q->whereNull('invoice_id')->where('kind', 'business_income')->where('work_job_id', $invoice->work_job_id))))
-            ->with(['transaction:id,posted_on', 'manualExpense:id,spent_on'])->get();
-        $dates = $lines->map(fn (Allocation $a) => $a->transaction?->posted_on?->format('Y-m-d') ?? $a->manualExpense?->spent_on?->format('Y-m-d'))->filter()->unique()->values();
+        $dates = collect(InvoicePayments::dated($invoice))->filter(fn (array $p) => $p['amount'] > 0)
+            ->map(fn (array $p) => $p['date']->format('Y-m-d'))->unique()->values();
         if ($dates->count() !== 1) {
             return 'so far';
         }

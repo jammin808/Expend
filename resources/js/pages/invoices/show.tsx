@@ -6,6 +6,7 @@ import { ChangesBanner } from '@/components/invoice/changes-banner';
 import { CloseSheet, ReopenSheet, ReplacedBySheet, VoidSheet } from '@/components/invoice/close-sheet';
 import { EmailTimeline } from '@/components/invoice/email-timeline';
 import { IssueSheet } from '@/components/invoice/issue-sheet';
+import { LateChargesCard } from '@/components/invoice/late-charges';
 import { LineRow } from '@/components/invoice/line-row';
 import { LineSheet } from '@/components/invoice/line-sheet';
 import { blockingCount, NeedsYou } from '@/components/invoice/needs-you';
@@ -597,8 +598,8 @@ function IssuedScreen({
         setToLink(issued.to_link);
     }, [issued.to_link]);
 
-    // Links from the to-do list and Telegram: #payments ("Link a payment"), #sent ("Pick a date") and #email ("Email
-    // it…": no address on it, so the sheet asks for one). An invoice sent since, or one Expend can't email now, opens
+    // Links from the to-do list and Telegram: #payments ("Link a payment"), #sent ("Pick a date"), #email ("Email
+    // it…": no address on it, so the sheet asks for one) and #remind (a reminder with late-payment charges). An invoice sent since, or one Expend can't email now, opens
     // nothing: the page says why.
     useEffect(() => {
         const hash = window.location.hash;
@@ -608,6 +609,12 @@ function IssuedScreen({
         }
         if (hash === '#sent' && !invoice.sent_at && !isVoid) setSheet('sent');
         if (hash === '#email' && emailRoute && issued.can_email) setSheet('email');
+        // "Open the invoice" for a reminder that asks for late-payment charges: sent by Expend, its sheet (you read
+        // what it asks for before it goes); otherwise the charges.
+        if (hash === '#remind') {
+            if (issued.can_remind && !issued.gmail && issued.can_email) setSheet('email-reminder');
+            else window.setTimeout(() => document.getElementById('late-charges')?.scrollIntoView({ block: 'start' }), 100);
+        }
         // Only on arrival.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -826,6 +833,16 @@ function IssuedScreen({
                                     </Button>
                                 )}
                             </div>
+                            {reminder?.route === 'gmail' && reminder.status === 'drafted' && issued.late_charges?.draft_differs && (
+                                // Said by the button too, not only further down in the card, so it's seen before sending.
+                                <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                                    This reminder doesn’t match the late-payment charges now.{' '}
+                                    <a href="#late-charges" className="underline underline-offset-2">
+                                        See below
+                                    </a>{' '}
+                                    before you send it.
+                                </p>
+                            )}
                             {issued.can_remind && issued.gmail && !(reminder?.status === 'drafted') && (
                                 <p className="text-muted-foreground text-xs">
                                     A reminder is written in your Gmail drafts for you to send. Nothing goes until you do.
@@ -834,6 +851,7 @@ function IssuedScreen({
                             {issued.can_remind && !issued.gmail && !issued.can_email && (
                                 <EmailOff why={issued.cant_email}>Turn it on to send a reminder from here.</EmailOff>
                             )}
+                            {issued.late_charges && <LateChargesCard invoice={invoice} lc={issued.late_charges} />}
                         </>
                     )}
                     <Button variant="ghost" className="h-11 px-2" asChild>

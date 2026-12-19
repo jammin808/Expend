@@ -194,7 +194,8 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   to, with the PDF again. Nothing scheduled ever writes one (the comments in `routes/console.php` say so).
   Its words go by days overdue, counted from the later of the due date and the day it was sent plus its terms
   (`ChaseLadder::STAGES`: from 3 days "not received yet", from 14 asks when it will be paid, from 30 asks for payment this
-  week); part paid, it thanks them for what came in. No statutory interest is added. A reminder can only follow a sent
+  week); part paid, it thanks them for what came in. Statutory interest is shown on overdue invoices to business clients
+  and added to a reminder only when you tick it (late-payment charges, below). A reminder can only follow a sent
   invoice: all three paths refuse an unsent one ("Send the invoice first: a reminder can only follow it.",
   `ChaseLadder::NOT_SENT`). One reminder draft is open at a time: asked again at a later stage, Expend's earlier unedited
   draft is replaced; one you edited stays. Expend takes its own unedited reminder out again once the invoice is paid,
@@ -227,6 +228,10 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
      and the amount; [Make a reminder] (or [Send it] when your reminder is in your drafts as Expend made it; without
      Gmail [Send a reminder], or [Turn on email] while sending is switched off), [They've paid] and [Not yet]. No reminder button while a payment that may be for it waits in the Inbox, or while the
      invoice's own Gmail draft is open. Overdue counts only once an invoice was sent (`ChaseLadder::daysOverdue`).
+     With late-payment charges ticked, or a Gmail draft asking for them, there is no one-tap send: the button is [Open
+     the invoice] (`/invoices/{id}#remind`, where the reminder's words are shown first), with Gmail or without. When the
+     draft in Gmail doesn't ask for them as they are now (made before the tick, a part payment since, or no longer
+     ready), the message says so and to write it again on the invoice's page.
   5. "Expend can't see your Gmail", once (since stage M `Gmail\GmailHealth::tellOnce`, which the hourly Gmail check
      calls too).
   6. A reminder Expend took out of your drafts, and one you edited that it left there, once each.
@@ -235,8 +240,38 @@ send" and "Issue and put in Gmail drafts"). docs/PLAN.md §6.13 has the screens.
   most 2 days; at most one message per invoice a day. Late costs and draft changes go only in the Monday digest. What was
   told is kept in `settings.invoice_nudges` (`{key: {at, n}}`), not the audit log: a message isn't a change.
 
-Not built from section D and ideas 1 and 4: statutory interest (the decision below is still open); receipts attached to
-invoice emails (the email says "Receipts are available if you need them."). The change check watching unpaid invoices'
+- **Late-payment charges (stage T, built 19 December 2026; the owner's answer "Show it, add only if I tick").** An
+  invoice that was sent, is overdue and still has money to come, in pounds, to a client who is a business (the client's
+  "Who they are": a business or a person; not said, the card asks) and whose agreement doesn't set its own interest, shows
+  "Late-payment charges you could claim" under its reminder buttons (`Invoices\LateCharges::for`): interest so far,
+  the fixed sum and the total, under the Late Payment of Commercial Debts (Interest) Act 1998. Interest is simple, at 8%
+  over Bank Rate on the 30 June or 31 December before it started, fixed for the debt (SI 2002/1675 art 4), each day 1/365
+  of a year whatever the year, counted from the day after it was due up to and including today, each run rounded down to
+  the penny; a part payment lowers the amount from the next day. The fixed sum is £40, £70 or £100 by the debt when
+  interest started. The day it was sent, and today, are London days. Payments against a void invoice it replaced count
+  as its own. With money paid back against it, or a payment that may be for it waiting in the Inbox, the card gives no
+  figures and can't be ticked (decide the payment first; a tick already there stays, and the next reminder leaves them
+  out while it waits). Example: £1,350.00 due 2 November 2026, on 12 December: 11.75% for 40 days, £17.38 and £70.00.
+  **Add these to my next reminder** (`POST invoices/{id}/late-claim`, a row in `invoice_late_claims`, audited
+  `invoice.late_claim_added` / `invoice.late_claim_removed`, with Undo) sends nothing and never changes the invoice: the
+  next reminder you make (Gmail draft or Expend's own email) carries one paragraph with the figures, frozen on its row
+  (`invoice_emails.late_*`), so a draft made yesterday still reads as Expend made it. Such a reminder is never sent in
+  one tap. A try that waited (Gmail busy) works them out again before it first writes the draft: unticked or not ready
+  since, written without them; another rate, start, fixed sum or amount still due, today's figures. Once Gmail has the
+  draft its words stay. When the open draft's charges aren't the ones a reminder would carry now (including a part
+  payment since, which changes "still due"), the card shows "Write the reminder again" in every state, and **Make a
+  reminder** writes it again rather than call it ready. Expend's own emailed reminder goes only with the paragraph its
+  send sheet showed (it posts the paragraph's mark, `late_fp`; anything else is refused with "The late-payment charges
+  changed since you opened this. Look again before sending."). Bank Rate comes from `resources/tax/late-payment.json` (researched 19 December 2026; the 31 December 2026
+  value is provisional) and the daily `ledger:bank-rate`, which asks the Bank of England's series IUDBEDR only after
+  30 June and 31 December until it has a row after that date (`Invoices\BankRate`); until then the charges show as
+  "about" and can't be ticked. A difference from the file holds charges at that rate and raises `health.bank_rate`;
+  while it's recorded, the daily command asks again each day, so it clears as soon as the file or the Bank agrees.
+  Going back from stage T needs the rollback (`migrate:rollback`), not only the code switched back: it marks each open
+  reminder draft asking for charges as edited for good, so the release before never sends it in one tap (README).
+
+Not built from section D and ideas 1 and 4: receipts attached to invoice emails (the email says "Receipts are available
+if you need them."). The change check watching unpaid invoices'
 threads and remittance emails, and the PO request as a draft, came with stage M (below).
 
 **Continuous mail (stage M) is built (17 December 2026):** sections 2A, 2C (one label) and the rest of 2D, with the
@@ -574,13 +609,14 @@ Effort: small = a day or less; medium = 2–4 days; large = a week or more. "M" 
 - **How:** a "Timeline" tab, as one dated list: calendar entries, job days, emails and documents (date received and the date they mention), stays, journeys, bank lines, invoices and mileage. Each row says who linked it and opens the existing drawer or M6's "why" panel. "Expected but missing" rows come from M4's close-out finding, so every view agrees: no PO, no invoice 14 days after, no payment by the due date, a paid stay with no bank line. No new tables, no new access.
 - **Your rules:** a view only; possible items carry Link and "Not this".
 - **Risks, effort:** page weight; dates with different meanings (show both). Medium; M4 and M6.
+- **As built (19 Dec 2026, stage T):** the job page has a **Timeline** tab next to Details (`/jobs/{id}#timeline`, so Back and reload keep it), loaded only when you open it (`Jobs\JobTimeline::for`, an Inertia optional prop). One dated list, by day, with today marked: calendar entries and job days; emails and documents on the day received and, for each, up to 5 dates they mention; stays and journeys; bank lines and expenses (open the existing drawer); invoices (drafted, issued, sent, due, paid); mileage trips; finds; and stage M's arrivals, mail and PO requests. Each row says who linked it ("you", "a rule", "suggested, not confirmed") and shows its "why" where it has one. Possible calendar entries, journeys and finds are dashed and carry [Link] / [Not this job], using the existing buttons. A calendar entry Google copied from Gmail (a booking, `CalendarEvent::FROM_GMAIL`) is never offered, here or on the Details tab, since its stay or journey is listed already. Each payment is one row on the day it came: one naming an invoice is "Towards INV-0042" (or "Against", paid back; a void invoice only gets what names it, marked "(void)"), and income for the job naming no invoice is "For this job" and opens its drawer. An email or reminder row opens the invoice at what happened to it (`/invoices/{id}#emails`); a PO row and [Ask for it] open Details at the PO (`#po`). Filters: All, Money, Emails and files, Dates and travel. Past 300 rows, the oldest are left out and it says how many ("12 older entries aren't shown here"), but a row with a button and "Expected but missing" never are. "Expected but missing", at the top, uses the to-do list's own rules and words: no PO ([No PO needed], [Ask for it]); the job's own item, exactly when the to-do list has it: "Is it done?" while it's still booked after its last day ([Answer it] opens Details at the question, `#done`; Not yet there hides it here too), then not invoiced, grey from the day the job ended and amber 14 days after ("Not invoiced: finished 14 days ago"), with [Open the draft] once its draft is made; for a client who pays without an invoice, nothing until 45 days after the job, then "{client} hasn't paid for it yet"; not paid by the due date once sent, in the to-do list's words for each case (money paid back, paid elsewhere or in another currency, part-paid, unpaid; money waiting in the Inbox opens the Inbox); what's short of the PO at close-out; a stay or journey you paid with no bank line 7 days after it ended. A row you snoozed or called not relevant on the to-do list shows grey, with when it comes back, and no buttons. It's a view only: it writes nothing and calls nothing outside Expend. Every [Link] and [Unlink] for an entry or a stay (the Timeline and Details tabs, the jobs calendar, Connections, an invoice's "Add a cost") says which job it saw the item on (`seen_job_id`, or none). If it's on a different job now, a Link (or a stay's Unlink) is refused with "This changed since the page was shown, so nothing was done. Look at it again." and nothing moves; an entry's Unlink leaves another job's link as it is, as before; and a press that doesn't say never moves an item off another job. Details' "Link to this job" on an entry shown on another job still moves it on purpose, as it says it saw that job.
 
 ## 3. My own ideas, best first
 
 1. **Close out the morning after a job.** *Today:* "Draft the invoice" exists, but a draft from a job copies only a whole-job fee, so a day-rate job gets an empty draft. Recharged hotels are only a reminder. *Idea:* the morning after, Expend prepares the draft (PO lines, or day rate × days, recharges as lines, each with its source), mileage and stays: "Arena wrapped. Invoice £1,380 ready [Check and issue] · 168 miles, about £92 [Add]". Issuing takes two presses. *Effort:* medium. *Value:* high. M4–M5. *Built (25 Nov 2026), in this shape:* the morning after asks "All done?" with [Done] (see the top); Done makes or reuses the draft, which lists the work (fee, day rate × days, hours, travel days, a cancellation fee, or the PO's lines), every travel cost and expense linked to the job (ticked where the client usually pays it), bookings with no payment yet (at the booking's price) and the mileage trips you recorded, each with its source. Trips not recorded yet aren't added: the check screen says "Mileage not recorded yet" with [Add them], which opens the Mileage page.
 2. **Tax pot.** *Today:* no "set aside" figure; Starling sync reads no balances. *Idea:* "Arena paid £1,380: put about £210 aside (estimate)" (at a £36,000 profit, the average rate) and "Tax pot £3,100 of about £5,400 needed by 31 Jan", read from your chosen Starling Space; from February, the 31 July payment on account comes first. 31 January 2027 (68 days away) usually brings the 2025-26 balance plus the first 2026-27 payment on account: half of last year's income tax and Class 4, less tax taken at source. A "Move to Tax Space" button would move money, so it needs your press each time and M9; Starling's specification shows it needs no extra signing, but test with £1. *Effort:* small. *Value:* high.
 3. **Today's one thing.** *Today:* a weekly digest of 8 items and a total, and fixed-time nudges with sound. *Idea:* one silent message a day at your usual active hour, skipped on show days. It picks one item by money, urgency and minutes, with [Tomorrow] [Next], and never shows the backlog total. Other non-urgent prompts ride in it. *Effort:* medium. *Value:* high. M5.
-4. **A chase ladder in the PO thread.** *Today:* one reminder wording, repeated weekly; no late-payment interest. *Idea:* Gmail drafts at 3, 14 and 30 days late [Send it] [Not yet] [They've paid]. Statutory interest is shown, and added only if you tick it, for business clients without their own interest clause: 8% over the Bank Rate, fixed per debt (11.75% where interest starts in 2026; 12.00% for January–June 2027, provisional until 31 December), simple daily, plus a one-off £40, £70 or £100. Example: £1,350, 40 days late: £17.38 + £70. *Effort:* medium. *Value:* high. *Built (25 Nov 2026), on demand only (the owner's answer):* the reminder is a Gmail draft in the invoice's conversation, worded by days overdue from 3, 14 and 30 days, made only when you press **Make a reminder**; Telegram nudges at those stages with the button. [Not yet] and [They've paid] are there; statutory interest is not.
+4. **A chase ladder in the PO thread.** *Today:* one reminder wording, repeated weekly; no late-payment interest. *Idea:* Gmail drafts at 3, 14 and 30 days late [Send it] [Not yet] [They've paid]. Statutory interest is shown, and added only if you tick it, for business clients without their own interest clause: 8% over the Bank Rate, fixed per debt (11.75% where interest starts in 2026; 12.00% for January–June 2027, provisional until 31 December), simple daily, plus a one-off £40, £70 or £100. Example: £1,350, 40 days late: £17.38 + £70. *Effort:* medium. *Value:* high. *Built (25 Nov 2026), on demand only (the owner's answer):* the reminder is a Gmail draft in the invoice's conversation, worded by days overdue from 3, 14 and 30 days, made only when you press **Make a reminder**; Telegram nudges at those stages with the button. [Not yet] and [They've paid] are there; statutory interest came with stage T (19 Dec 2026): shown, and added only if you tick it.
 5. **A deadline ladder with "Done" buttons.** *Today:* warnings 60 days before the return and 14 before MTD updates; nothing before 31 July. *Idea:* each HMRC date gets stages at 30, 7 and 2 days and the day after, each saying something new: "when will you do it? [Sat] [Sun]", the next step, the cost of missing it. [Filed today] and [Paid £X today] record your word; the bank line confirms it later. *Effort:* medium. *Value:* high.
 6. **Missing receipts found in Gmail.** *Today:* a bank line's page shows nearby same-amount receipts, but there is no list of costs without receipts. *Idea:* nightly narrow searches (merchant, dates, amount) for business costs over £20. Keep only amount matches and propose links. Monthly: "Linked 11; 7 not found: send photos". *Effort:* medium. *Value:* high. M4.
 7. **Records safe for six years.** *Today:* encrypted backups are kept 30 days on the same Hostinger account, copied off by hand, unchecked. Any document can be deleted. *Idea:* a keep-until date per year, with a reason needed to delete; backups copied to Drive (already encrypted; drive.file sees only Expend's own files); a warning when the copy is over 8 days old; a year pack on lock. *Effort:* medium. *Value:* high.
@@ -628,7 +664,7 @@ Smaller extras: a VAT watch on invoices rather than cash; weekly 10-minute year-
 - [x] Which calendars: your main one at first; you tick others in Settings › Integrations › Calendar (17 Dec).
 - [ ] After the update: switch on the Calendar and Drive APIs in Google Cloud, then press **Reconnect Google** and tick every box (see the top).
 - [x] Automatic AI reading of job mail, within the monthly AI cap, the forwarding mailbox included (17 Dec; built in stage M).
-- [ ] Statutory interest: opt in per invoice?
+- [x] Statutory interest: opt in per invoice? "Show it, add only if I tick" (built in stage T, 19 Dec).
 - [ ] Watch: Google's AI tools terms (from 1 February 2027) may cover apps that pass Workspace data to AI. Whether they cover Expend is unclear; re-check in January.
 
 ## 5. Proposed order of work

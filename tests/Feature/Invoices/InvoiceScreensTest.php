@@ -7,6 +7,7 @@ use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceEmails;
 use App\Domain\Invoices\InvoiceMailer;
 use App\Domain\Invoices\InvoiceService;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Todo\Fingerprints;
 use App\Domain\Todo\TodoActions;
@@ -14,6 +15,7 @@ use App\Domain\Todo\TodoList;
 use App\Mail\InvoiceEmail as InvoiceMail;
 use App\Models\AuditEvent;
 use App\Models\Category;
+use App\Models\Client;
 use App\Models\Invoice;
 use App\Models\InvoiceEmail;
 use App\Models\Setting;
@@ -266,5 +268,54 @@ class InvoiceScreensTest extends TestCase
         $this->assertTrue($rows[$sent->id]['sent']);
         $this->assertFalse($rows[$draft->id]['sent']);
         $this->assertSame([(string) $draft->id => 1], $props['changes']);
+    }
+
+    /**
+     * Stage T1 test 22: the late-payment card's props (InvoiceController::issuedView late_charges) in each state, and
+     * nothing at all until the invoice was sent and is overdue.
+     */
+    public function test_the_late_payment_card_in_each_state(): void
+    {
+        $invoice = $this->unsent();
+        $this->assertNull($this->props($invoice)['issued']['late_charges'], 'Not sent');
+        app(InvoiceEmails::class)->markSentSelf($invoice->fresh(), null, '2026-06-05');
+        $this->assertNull($this->props($invoice)['issued']['late_charges'], 'Not overdue');
+
+        // 40 days overdue on 14 August 2026 (due 5 July).
+        $this->travelTo('2026-08-14 10:00:00');
+        $client = Client::query()->where('name', 'Acme Events')->sole();
+        $card = fn () => $this->props($invoice)['issued']['late_charges'];
+        $this->assertSame(['ask_type', false, 40, ['id' => $client->id, 'name' => 'Acme Events', 'client_type' => null, 'own_interest_terms' => null]],
+            [$card()['state'], $card()['on'], $card()['days'], $card()['client']]);
+        $this->assertArrayNotHasKey('interest_minor', $card());
+
+        $client->forceFill(['client_type' => 'business'])->save();
+        $c = $card();
+        $this->assertSame(['ready', '11.75', '3.75', '2026-06-30', 836, 20, 4000, 4836, 'below £1,000', '2026-12-19', false, false, null],
+            [$c['state'], $c['rate'], $c['bank_rate'], $c['ref_date'], $c['interest_minor'], $c['daily_minor'], $c['fixed_minor'], $c['total_minor'], $c['band'],
+                $c['checked_on'], $c['draft_differs'], $c['draft_has'], $c['paragraph']]);
+        $this->assertSame([['from' => '2026-07-06', 'to' => '2026-08-14', 'days' => 40, 'balance_pence' => 65000, 'pence' => 836]], $c['segments']);
+        $this->assertSame(Fingerprints::of(LateCharges::CODE, (string) $invoice->id), $c['fp']);
+
+        // A reminder in Gmail made before the tick: ticked, the card says the draft doesn't include them.
+        app(ChaseLadder::class)->make($invoice->fresh());
+        $this->visit('POST', "/invoices/{$invoice->id}/late-claim", ['on' => true, 'fp' => $c['fp']], $invoice)->assertSessionHas('success');
+        $c = $card();
+        $this->assertSame([true, true, false], [$c['on'], $c['draft_differs'], $c['draft_has']]);
+        $this->assertStringStartsWith('As this invoice is now 40 days overdue,', (string) $c['paragraph']);
+        // "Write the reminder again": the unedited draft is replaced by one that asks for them.
+        $this->visit('POST', "/invoices/{$invoice->id}/reminder", [], $invoice)->assertSessionHas('success');
+        $c = $card();
+        $this->assertSame([false, true], [$c['draft_differs'], $c['draft_has']]);
+
+        $client->forceFill(['own_interest_terms' => true])->save();
+        $this->assertSame(['own_terms', true], [$card()['state'], $card()['client']['own_interest_terms']]);
+        $client->forceFill(['own_interest_terms' => null, 'client_type' => 'individual'])->save();
+        $this->assertSame('person', $card()['state']);
+
+        // Paid in full: no card.
+        $client->forceFill(['client_type' => 'business'])->save();
+        $this->income(65000, $invoice->job, $invoice, on: '2026-08-14');
+        $this->assertNull($this->props($invoice)['issued']['late_charges']);
     }
 }

@@ -108,6 +108,10 @@ export interface ClientDetails {
     invoice_route: InvoiceRoute;
     notes: string | null;
     merged_into_id: number | null;
+    /** Who they are: decides whether late-payment charges show on overdue invoices. Not said: null. */
+    client_type: 'business' | 'individual' | null;
+    /** Your agreement sets its own interest for late payment (then the legal charges aren't shown). */
+    own_interest_terms: boolean | null;
 }
 
 /** GET clients/{from}/compare/{into}: both side by side, what merging does, and why it can't. */

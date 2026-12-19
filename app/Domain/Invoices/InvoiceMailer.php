@@ -44,6 +44,9 @@ final class InvoiceMailer
      */
     public const REPEAT_HOURS = 24;
 
+    /** A reminder whose late-payment charges aren't the ones the send sheet showed (LateCharges::fingerprint). */
+    public const LATE_CHANGED = 'The late-payment charges changed since you opened this. Look again before sending.';
+
     /** The address the last send() queued an email to, or null when it sent nothing (held, refused or done elsewhere). */
     private ?string $sentTo = null;
 
@@ -53,9 +56,13 @@ final class InvoiceMailer
      *                      button, never emails the client again
      * @param  CarbonInterface|null  $offeredAt  when the button was offered (a Telegram message's date): a reminder
      *                                           sent since then means this press is a repeat
+     * @param  string|null  $lateFp  a reminder from the send sheet: the mark of the late-payment charges it showed
+     *                               (LateCharges::fingerprint, '' for none); the reminder isn't sent when the charges it
+     *                               would carry now read differently (another tab ticked or unticked them, or a day
+     *                               passed). Not given: only a reminder carrying none goes.
      * @return string what happened, for a message
      */
-    public function send(Invoice $invoice, ?string $to = null, bool $reminder = false, bool $once = false, ?CarbonInterface $offeredAt = null): string
+    public function send(Invoice $invoice, ?string $to = null, bool $reminder = false, bool $once = false, ?CarbonInterface $offeredAt = null, ?string $lateFp = null): string
     {
         $this->sentTo = null;
         if ($invoice->status !== 'issued' && ! ($reminder === false && $invoice->status === 'paid')) {
@@ -69,7 +76,7 @@ final class InvoiceMailer
         $stray = null;
         $went = null;
 
-        $message = DB::transaction(function () use ($invoice, $to, $reminder, $once, $offeredAt, $kind, &$stray, &$went) {
+        $message = DB::transaction(function () use ($invoice, $to, $reminder, $once, $offeredAt, $lateFp, $kind, &$stray, &$went) {
             // Locked, so two presses handled at once can't both send.
             $fresh = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
@@ -92,6 +99,16 @@ final class InvoiceMailer
             }
             if ($reminder && ($held = $this->holdReminder($fresh, $once))) {
                 return $held;
+            }
+            // The late-payment charges it carries (ticked for this invoice, rate confirmed): worked out once, frozen on its
+            // row and in the email. Never with one tap: you see the words on the invoice's page first.
+            $late = $reminder ? LateCharges::forReminder($fresh) : null;
+            if ($once && $late !== null) {
+                return 'No reminder was sent: it asks for late-payment charges, so send it from the invoice’s page, where you can read it first.';
+            }
+            // Only the charges you were shown: what it would ask for now must read as the sheet showed it.
+            if ($reminder && ! $once && ! hash_equals(LateCharges::fingerprint($late, $fresh), strtolower(trim((string) $lateFp)))) {
+                throw new InvalidArgumentException(self::LATE_CHANGED);
             }
             if ($once && ! $reminder && $fresh->sent_at) {
                 return "Invoice {$fresh->number} was already ".($fresh->sent_to ? "emailed to {$fresh->sent_to}" : 'sent').' on '.$fresh->sent_at->format('j M Y').', so it wasn’t sent again.';
@@ -145,7 +162,7 @@ final class InvoiceMailer
                 ? $fresh->forceFill(['reminded_at' => $at, 'reminder_count' => $fresh->reminder_count + 1, 'message_id' => $thread])->save()
                 : $fresh->forceFill(['sent_at' => $at, 'sent_to' => $to, 'message_id' => $thread])->save();
             AuditLog::record($reminder ? 'invoice.reminder_sent' : 'invoice.sent', $fresh, null, ['to' => $to, 'number' => $fresh->number, 'message_id' => $thread]);
-            $mail = new InvoiceEmail($fresh, $reminder, $before, $at->format('Y-m-d H:i:s'), $thread);
+            $mail = new InvoiceEmail($fresh, $reminder, $before, $at->format('Y-m-d H:i:s'), $thread, $late);
             // A try still putting it in Gmail is over: this route took it. What a try may have left there goes after.
             if (! $reminder) {
                 InvoiceEmails::retirePending($fresh);
@@ -154,7 +171,7 @@ final class InvoiceMailer
             EmailRow::query()->create([
                 'invoice_id' => $fresh->id, 'kind' => $reminder ? 'reminder' : 'invoice', 'route' => 'mailer', 'status' => 'sent', 'to_address' => Str::limit($to, 195, ''),
                 'subject' => Str::limit((string) $mail->envelope()->subject, 245), 'rfc_message_id' => $reminder ? null : $thread, 'sent_at' => $at,
-            ]);
+            ] + ($reminder ? LateCharges::columns($late) : []));
             Mail::to($to)->queue($mail);
             $invoice->setRawAttributes($fresh->getAttributes(), true);
             $went = $to;

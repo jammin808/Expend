@@ -147,7 +147,8 @@ export function AddCostSheet({
         setBusy(true);
         router.post(
             `/jobs/${invoice.work_job_id}/links`,
-            { type: 'travel', action: 'link', id: b.id },
+            // On no job as shown: refused, not moved, if it's been put on another job since.
+            { type: 'travel', action: 'link', id: b.id, seen_job_id: b.on_job_id },
             {
                 preserveScroll: true,
                 onSuccess: () => {

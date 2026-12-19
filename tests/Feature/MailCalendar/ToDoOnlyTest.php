@@ -79,8 +79,9 @@ class ToDoOnlyTest extends TestCase
     public function test_invoice_replies_and_remittances_are_never_alerted(): void
     {
         $this->assertSame(['invoice.reply', 'invoice.remittance'], ToDoOnly::NOT_ALERTED);
-        // Stage C: the calendar's items are to-do only (design C §10), and so are its two calendar health items.
-        $this->assertSame(['calendar.job_changed', 'calendar.po_entry', 'calendar.file_unshared', 'health.own_calendar', 'health.calendar_access'], ToDoOnly::CODES);
+        // Stage C: the calendar's items are to-do only (design C §10), and so are its two calendar health items; stage T:
+        // so is the Bank Rate health item (no new Telegram message).
+        $this->assertSame(['calendar.job_changed', 'calendar.po_entry', 'calendar.file_unshared', 'health.own_calendar', 'health.calendar_access', 'health.bank_rate'], ToDoOnly::CODES);
         $this->assertSame(['calendar'], ToDoOnly::GROUPS);
         $this->finding(['code' => 'invoice.remittance', 'group' => 'invoice', 'title' => 'Remittance from Acme Events for £1,380: look for the payment',
             'amount_pence' => 138000, 'direction' => 'owed_to_you']);

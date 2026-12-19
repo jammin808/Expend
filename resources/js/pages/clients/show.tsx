@@ -9,6 +9,7 @@ import { NativeSelect } from '@/components/native-select';
 import { StatusPill } from '@/components/status-pill';
 import { TermsEditor } from '@/components/terms-editor';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -620,6 +621,8 @@ function Details({ client, invoice_routes, lookups, onMergeWith }: Props & { onM
         payment_terms_days: client.payment_terms_days === null ? '' : String(client.payment_terms_days),
         invoice_route: client.invoice_route,
         notes: client.notes ?? '',
+        client_type: client.client_type ?? '',
+        own_interest_terms: client.own_interest_terms,
     });
     const [other, setOther] = useState(client.payment_terms_days !== null && !TERMS.includes(client.payment_terms_days));
     const [unmerging, setUnmerging] = useState<{ id: number; name: string } | null>(null);
@@ -763,6 +766,56 @@ function Details({ client, invoice_routes, lookups, onMergeWith }: Props & { onM
                     )}
                     {days > 60 && <p className="text-sm text-amber-800 dark:text-amber-300">Over 60 days: check it’s in your agreement.</p>}
                     {error('payment_terms_days')}
+                </fieldset>
+
+                <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">Who they are</legend>
+                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Who they are">
+                        {[
+                            { key: 'business', label: 'A business' },
+                            { key: 'individual', label: 'A person' },
+                            { key: '', label: 'Not said' },
+                        ].map((t) => (
+                            <button
+                                key={t.key || 'not-said'}
+                                type="button"
+                                role="radio"
+                                aria-checked={form.data.client_type === t.key}
+                                onClick={() => form.setData('client_type', t.key)}
+                                className={cn(
+                                    'min-h-11 rounded-full border px-4 text-sm',
+                                    form.data.client_type === t.key ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-muted',
+                                )}
+                            >
+                                {t.label}
+                            </button>
+                        ))}
+                    </div>
+                    <p className="text-muted-foreground text-xs">
+                        Sole traders and public bodies count as businesses. This decides whether Expend shows late-payment charges on overdue
+                        invoices.
+                    </p>
+                    {error('client_type')}
+                </fieldset>
+
+                <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">Interest for late payment</legend>
+                    <label
+                        htmlFor={field('own_interest_terms')}
+                        className="hover:bg-muted/50 flex min-h-11 items-center gap-3 rounded-lg border px-3 py-2"
+                    >
+                        <Checkbox
+                            id={field('own_interest_terms')}
+                            checked={form.data.own_interest_terms === true}
+                            // Unticked goes back to what it was (not said, or no), so an untouched box never counts as a change.
+                            onCheckedChange={(v) =>
+                                form.setData('own_interest_terms', v === true ? true : client.own_interest_terms === false ? false : null)
+                            }
+                        />
+                        <span className="text-sm">Our agreement sets its own interest for late payment</span>
+                    </label>
+                    <p className="text-muted-foreground text-xs">If it does, Expend won’t show the legal late-payment charges.</p>
+                    {error('own_interest_terms')}
                 </fieldset>
 
                 <fieldset className="space-y-2">
