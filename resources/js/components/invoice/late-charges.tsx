@@ -128,11 +128,26 @@ export function LateChargesCard({ invoice, lc }: { invoice: { id: number; number
             </Button>
         </div>
     ) : null;
-    /** A grey line on its own, or in a card with the note about the draft. */
+    // When it was ticked, so a tick kept while the card was hidden (paid, then not) never comes back without a word.
+    const tickedOn = lc.ticked_on ? ` on ${day(lc.ticked_on)}` : '';
+    /** A tick these charges can't go out with: said, with the way to clear it. */
+    const clearTick = (words: string) => (
+        <div className="space-y-2">
+            <Note>{words}</Note>
+            <Button variant="outline" className="h-11" disabled={busy !== null} onClick={() => claim(false, lc.fp)}>
+                Clear the tick
+            </Button>
+        </div>
+    );
+    // In the states that never carry charges (a person, their own terms, not pounds, no client, not said yet): a tick
+    // still on would hold back one-tap Send out of sight, so it's shown here.
+    const kept = lc.on ? clearTick(`You ticked these${tickedOn}. They won’t go in a reminder.`) : null;
+    /** A grey line on its own, or in a card with the tick still on or the note about the draft. */
     const line = (node: ReactNode) =>
-        draft ? (
+        draft || kept ? (
             <Card id="late-charges">
                 {node}
+                {kept}
                 {draft}
             </Card>
         ) : (
@@ -189,6 +204,7 @@ export function LateChargesCard({ invoice, lc }: { invoice: { id: number; number
                         A person
                     </Button>
                 </div>
+                {kept}
                 {draft}
             </Card>
         );
@@ -223,18 +239,13 @@ export function LateChargesCard({ invoice, lc }: { invoice: { id: number; number
                 {lc.on &&
                     (lc.state === 'paid_back' ? (
                         // Money paid back: they won't be worked out for it, so the tick is only there to be cleared.
-                        <div className="space-y-2">
-                            <Note>You ticked these before the money went back. They won’t go in a reminder.</Note>
-                            <Button variant="outline" className="h-11" disabled={busy !== null} onClick={() => claim(false, lc.fp)}>
-                                Clear the tick
-                            </Button>
-                        </div>
+                        clearTick(`You ticked these${tickedOn}, before the money went back. They won’t go in a reminder.`)
                     ) : (
                         <>
                             <Note>
                                 {lc.state === 'waiting'
-                                    ? 'Ticked. Once you’ve decided the money in the Inbox, Expend works them out again, and your next reminder asks for them if they’re still owed.'
-                                    : 'Ticked, but your next reminder won’t include them until Expend can work them out.'}
+                                    ? `Ticked${tickedOn}. Once you’ve decided the money in the Inbox, Expend works them out again, and your next reminder asks for them if they’re still owed.`
+                                    : `Ticked${tickedOn}, but your next reminder won’t include them until Expend can work them out.`}
                             </Note>
                             <Tick
                                 id={`${id}-tick`}
@@ -298,7 +309,7 @@ export function LateChargesCard({ invoice, lc }: { invoice: { id: number; number
                 </Collapsible>
             )}
 
-            {notReady && <Note>{lc.on ? 'Ticked, but your next reminder won’t include them until the rate is confirmed.' : reason}</Note>}
+            {notReady && <Note>{lc.on ? `Ticked${tickedOn}, but your next reminder won’t include them until the rate is confirmed.` : reason}</Note>}
 
             <Tick
                 id={`${id}-tick`}
@@ -309,7 +320,7 @@ export function LateChargesCard({ invoice, lc }: { invoice: { id: number; number
                 onChange={(v) => claim(v, lc.fp)}
                 help={
                     lc.on
-                        ? 'Your next reminder will ask for these. Untick to leave them out.'
+                        ? `You ticked these${tickedOn}. Your next reminder will ask for them. Untick to leave them out.`
                         : 'Nothing is sent now. Your next reminder will ask for them, and you’ll see the words before it goes.'
                 }
             />

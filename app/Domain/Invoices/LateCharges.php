@@ -67,8 +67,10 @@ final class LateCharges
         if (! in_array($r['state'], ['unpaid', 'part_paid'], true) || $r['outstanding'] <= 0) {
             return null;
         }
-        $on = $invoice->exists && InvoiceLateClaim::query()->on()->where('invoice_id', $invoice->id)->exists();
-        $base = ['on' => $on, 'days' => (int) $overdue['days'], 'client' => null];
+        // The tick and the day it was made (London), so a tick kept while the card was hidden comes back with its date.
+        $tickedAt = $invoice->exists ? InvoiceLateClaim::query()->on()->where('invoice_id', $invoice->id)->value('ticked_at') : null;
+        $base = ['on' => $tickedAt !== null, 'ticked_on' => $tickedAt === null ? null : CarbonImmutable::parse($tickedAt, 'UTC')->setTimezone(self::TZ)->format('Y-m-d'),
+            'days' => (int) $overdue['days'], 'client' => null];
         if (InvoicePayments::currencyOf($invoice) !== 'GBP') {
             return ['state' => 'not_gbp'] + $base;
         }
@@ -321,6 +323,29 @@ final class LateCharges
 
             return 'Taken off. Reminders won’t mention late-payment charges.';
         });
+    }
+
+    /**
+     * Take the tick off each invoice of a client you've just said the charges don't apply to (a person, not said, or
+     * their terms set their own interest), so none stays on out of sight and comes back later without a word. Inside
+     * the caller's transaction, after the audit head; each audited invoice.late_claim_removed with $reason.
+     *
+     * @return list<string> the invoices' numbers
+     */
+    public static function untickForClient(Client $client, string $reason): array
+    {
+        $numbers = [];
+        foreach (InvoiceLateClaim::query()->on()->with('invoice')->orderBy('id')->lockForUpdate()->get() as $claim) {
+            $invoice = $claim->invoice;
+            if ($invoice === null || IncomeClient::ofInvoice($invoice) !== (int) $client->id) {
+                continue;
+            }
+            $claim->forceFill(['withdrawn_at' => now()])->save();
+            AuditLog::record('invoice.late_claim_removed', $invoice, null, null, $reason);
+            $numbers[] = (string) ($invoice->number ?? 'invoice '.$invoice->id);
+        }
+
+        return $numbers;
     }
 
     /** "11.75" as "11.75", "12.00" as "12", "11.50" as "11.5": a rate in words. */

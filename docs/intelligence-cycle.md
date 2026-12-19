@@ -273,8 +273,9 @@ prefix) for rows written before the method column existed.
   written into a reminder), all appended, nullable and with no default; and a new table `invoice_late_claims` (one row
   per invoice, `invoice_id` unique, no foreign key, timestamps nullable), since an issued invoice never changes. The
   release before never names them, and null reads as before (client not said, a reminder with no charges). New audit
-  events: `invoice.late_claim_added`, `invoice.late_claim_removed` (the tick and its Undo; subject the invoice, after
-  `{interest_minor, fixed_minor, rate, from}`), `bank_rate.confirmed` (`{date, pct, row_date}`) and
+  events: `invoice.late_claim_added`, `invoice.late_claim_removed` (the tick and its Undo, and the tick taken off
+  when the client is set to not a business or to their own interest terms, with that reason; subject the invoice,
+  after `{interest_minor, fixed_minor, rate, from}`), `bank_rate.confirmed` (`{date, pct, row_date}`) and
   `bank_rate.mismatch` (`{date, file, boe}`), both actor `system`; the two client fields go in the existing
   `client.updated`. **Going back** (`migrate:rollback --step=1`; switching only the code is not enough): the release
   before decides whether a reminder draft is as Expend made it only by its Gmail message ids, never by its words, so

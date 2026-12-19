@@ -8,6 +8,7 @@ use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\JobGatherer;
 use App\Domain\Jobs\PoStatus;
 use App\Domain\Ledger\AllocationWriter;
+use App\Domain\Todo\ChangedSince;
 use App\Domain\Verification\Verifier;
 use App\Jobs\FindJobs;
 use App\Models\CalendarEvent;
@@ -242,24 +243,19 @@ class JobFinderController extends Controller
 
             return $data['action'] === 'unlink' || ! $said || $now !== $seen;
         };
-        if ($data['type'] === 'calendar') {
-            $event = JobFinder::event($data['key'], $data['date']);
-            abort_unless($event, 404);
-            if ($data['action'] === 'link') {
-                $on = CalendarJobLink::query()->where('event_key', $event->key())->value('work_job_id');
-                if ($moved($on === null ? null : (int) $on)) {
-                    return back()->with('error', AllocationWriter::CHANGED_SINCE_SHOWN);
-                }
-                $finder->linkCalendar($event, $job, 'you', 'Linked by you');
+        // Checked by the writer under the item's own lock, so a link made between the check and the write can't slip by.
+        try {
+            if ($data['type'] === 'calendar') {
+                $event = JobFinder::event($data['key'], $data['date']);
+                abort_unless($event, 404);
+                $data['action'] === 'link'
+                    ? $finder->linkCalendar($event, $job, 'you', 'Linked by you', refuse: $moved)
+                    : $finder->unlinkCalendar($event, $job->id);
             } else {
-                $finder->unlinkCalendar($event, $job->id);
+                $finder->linkTravel(TravelItem::query()->findOrFail($data['id']), $data['action'] === 'link' ? $job : null, 'you', refuse: $moved);
             }
-        } else {
-            $item = TravelItem::query()->findOrFail($data['id']);
-            if ($moved($item->work_job_id === null ? null : (int) $item->work_job_id)) {
-                return back()->with('error', AllocationWriter::CHANGED_SINCE_SHOWN);
-            }
-            $finder->linkTravel($item, $data['action'] === 'link' ? $job : null, 'you');
+        } catch (ChangedSince) {
+            return back()->with('error', AllocationWriter::CHANGED_SINCE_SHOWN);
         }
 
         return back()->with('success', $data['action'] === 'link' ? 'Linked.' : 'Unlinked.');

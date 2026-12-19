@@ -13,6 +13,7 @@ use App\Domain\Documents\Grounding;
 use App\Domain\Intel\AuditContext;
 use App\Domain\Intel\Provenance;
 use App\Domain\Intel\Vetoes;
+use App\Domain\Todo\ChangedSince;
 use App\Domain\Travel\TravelMatcher;
 use App\Domain\Verification\Verifier;
 use App\Jobs\GatherForJob;
@@ -29,6 +30,7 @@ use App\Models\Verification;
 use App\Models\WorkJob;
 use App\Support\UkTaxYear;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -464,15 +466,22 @@ final class JobFinder
      * writer takes), so the checks and what is saved go by the link as it is now: a "not this job" you gave a moment
      * ago is never written over. When the entry's link is made by someone else meanwhile, it's read and checked again.
      *
+     * $refuse: asked under that same lock with the job the entry is on now (null for none); when it says yes, nothing
+     * is done and ChangedSince is thrown (a press on a page that showed the entry on another job, or on none).
+     *
      * @param  array{0:string, 1:string}|null  $within
      * @param  Provenance|null  $why  why an automatic link is made (the job finder's own when not given)
+     * @param  (Closure(?int): bool)|null  $refuse
      */
-    public function linkCalendar(CalendarEvent $event, WorkJob $job, string $by, ?string $reason = null, ?array $within = null, ?Provenance $why = null, bool $days = true): CalendarJobLink
+    public function linkCalendar(CalendarEvent $event, WorkJob $job, string $by, ?string $reason = null, ?array $within = null, ?Provenance $why = null, bool $days = true, ?Closure $refuse = null): CalendarJobLink
     {
         $key = $event->key();
-        $attempt = fn () => DB::transaction(function () use ($event, $key, $job, $by, $reason, $why) {
+        $attempt = fn () => DB::transaction(function () use ($event, $key, $job, $by, $reason, $why, $refuse) {
             AuditLog::lockHead();
             $link = CalendarJobLink::query()->where('event_key', $key)->lockForUpdate()->first() ?? new CalendarJobLink(['event_key' => $key]);
+            if ($refuse && $refuse($link->work_job_id ? (int) $link->work_job_id : null)) {
+                throw new ChangedSince;
+            }
             if ($by !== 'you' && $link->exists && (($link->linked_by === 'you' && ($link->work_job_id || $link->not_job)) || in_array($job->id, $link->rejected ?? [], true))) {
                 return [$link, null, false];
             }
@@ -756,21 +765,37 @@ final class JobFinder
         return $out;
     }
 
-    public function linkTravel(TravelItem $item, ?WorkJob $job, string $by, ?Provenance $why = null, ?string $reason = null): void
+    /**
+     * Link a stay or journey to a job (or to none). Automation never changes a link you made. $refuse: asked under the
+     * stay's lock with the job it is on now (null for none); when it says yes, nothing is done and ChangedSince is
+     * thrown (a press on a page that showed the stay on another job, or on none).
+     *
+     * @param  (Closure(?int): bool)|null  $refuse
+     */
+    public function linkTravel(TravelItem $item, ?WorkJob $job, string $by, ?Provenance $why = null, ?string $reason = null, ?Closure $refuse = null): void
     {
-        if ($item->job_linked_by === 'you' && $by !== 'you') {
-            return;
-        }
-        $before = $item->only(['work_job_id', 'job_linked_by']);
-        DB::transaction(function () use ($item, $job, $by, $why, $before, $reason) {
+        $changed = DB::transaction(function () use ($item, $job, $by, $why, $reason, $refuse) {
+            // Read again under its lock, after the audit head (the one lock order every audited writer takes), so the
+            // checks go by the stay as it is now: a link you made a moment ago is never written over by automation.
+            AuditLog::lockHead();
+            $item->setRawAttributes(TravelItem::query()->whereKey($item->id)->lockForUpdate()->firstOrFail()->getAttributes(), true);
+            if ($item->job_linked_by === 'you' && $by !== 'you') {
+                return false;
+            }
+            if ($refuse && $refuse($item->work_job_id ? (int) $item->work_job_id : null)) {
+                throw new ChangedSince;
+            }
+            $before = $item->only(['work_job_id', 'job_linked_by']);
             $item->update(['work_job_id' => $job?->id, 'job_linked_by' => $job ? $by : ($by === 'you' ? 'you' : null)]);
             AuditLog::record('travel.job_linked', $item, $before, $item->only(['work_job_id', 'job_linked_by']), $reason, self::actor($by));
             if ($by !== 'you') {
                 ($why ?? new Provenance('jobs.travel', ['travel:'.$item->id, $job ? 'job:'.$job->id : null]))
                     ->recordLink('travel_job', 'travel:'.$item->id, $job ? 'job:'.$job->id : null);
             }
+
+            return true;
         });
-        if (! $item->decided_at) {
+        if ($changed && ! $item->decided_at) {
             $this->matcher->suggest($item->fresh());
         }
     }

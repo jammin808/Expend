@@ -1267,7 +1267,8 @@ with a fee or costs still owes: the nightly sweep keeps its suggestions, and the
   not invoiced, overdue, short of the PO, a paid stay with no bank line), shown exactly when the to-do list shows it and
   in its words; a view only (built 19 Dec 2026, stage T; docs/mail-and-calendar.md §2G). Each Link or Unlink of a
   calendar entry or a stay says which job it saw the item on, and a Link of one put on another job since is refused
-  ("This changed since the page was shown…"), not moved.
+  ("This changed since the page was shown…"), not moved; the check is made under the same lock as the link, so a
+  link the finder made a moment before counts.
 - A job has the client who pays (an agency, say) and, optionally, the end client it was for; pages and totals can show
   either, and the end client is shown on the draft, not printed. A job's paying client can't change while it has
   income in a locked year that takes its client from the job ("unlock it (with a reason) first").
@@ -1313,7 +1314,9 @@ won't go now) shows "Write the reminder again", whatever the card's state. [Thei
 the client (its Undo says late-payment charges are shown for them again); with the client not said yet, the card asks
 "Is Acme Events a business?" [A business] [A person]. While the Bank of England rate isn't confirmed the figures read
 "about" and can't be ticked; with money paid back against it, or a payment that may be for it waiting in the Inbox,
-there are no figures and no tick. The rules and words are in
+there are no figures and no tick. Setting the client to a person, or saying their terms set their own interest, takes
+the tick off their invoices and the save's message names them; a tick still on where no charges show (money paid back,
+say) is shown with the day it was ticked and **Clear the tick**. The rules and words are in
 docs/mail-and-calendar.md ("Late-payment charges"). An invoice issued 7 days ago or more and still not sent says "Dated 25 Nov and still not sent: send it today,
 or void it and issue a new one dated today if the date matters." It can be closed with a reason (§5.4,
 `POST invoices/{id}/close`, `reopen`), voided with a reason, and a void one can name its replacement

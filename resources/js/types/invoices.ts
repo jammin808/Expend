@@ -256,6 +256,8 @@ export interface LateCharges {
     state: 'ready' | 'provisional' | 'no_rate' | 'no_dates' | 'paid_back' | 'waiting' | 'own_terms' | 'person' | 'ask_type' | 'no_client' | 'not_gbp';
     /** Ticked: "Add these to my next reminder". */
     on: boolean;
+    /** The day it was ticked (London), while it's on. */
+    ticked_on?: string | null;
     days: number;
     client: { id: number; name: string; client_type: 'business' | 'individual' | null; own_interest_terms: boolean | null } | null;
     /** The interest runs from this day (the day after it was due) up to and including `to` (today). */

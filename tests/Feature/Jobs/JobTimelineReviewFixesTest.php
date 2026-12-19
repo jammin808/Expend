@@ -20,9 +20,11 @@ use App\Models\TravelItem;
 use App\Models\Vehicle;
 use App\Models\WorkJob;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Tests\Feature\Income\HttpFixtures;
@@ -383,6 +385,54 @@ class JobTimelineReviewFixesTest extends TestCase
         $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'travel', 'id' => $stay->id, 'action' => 'unlink', 'seen_job_id' => $job->id], "/jobs/{$job->id}")
             ->assertSessionHas('error', AllocationWriter::CHANGED_SINCE_SHOWN);
         $this->assertSame($other->id, $stay->fresh()->work_job_id);
+    }
+
+    /**
+     * The stale-press check is made by the writer, under the item's own lock: a link made by something else between
+     * the press arriving and the write (here, the moment the write takes its first lock, the audit head) is seen, and
+     * the press is refused with nothing done. Before, the controller checked first and the write then moved the entry
+     * or the stay off the job it had just been put on. (The other writer runs inside the press's own transaction here,
+     * one connection, so it is undone with the refused press; on the server it is another request and stays.)
+     */
+    public function test_a_link_made_while_the_press_is_on_its_way_in_is_seen_under_the_lock(): void
+    {
+        $job = $this->job('Acme Events conference', $this->acme, '2026-12-02', ['ends_on' => '2026-12-03', 'po_not_required' => true]);
+        $other = $this->job('Acme Events de-rig', $this->acme, '2026-12-04', ['po_not_required' => true]);
+        $entry = $this->entry('Acme Events de-rig', '2026-12-04 07:00:00', '2026-12-04 12:00:00');
+        $stay = $this->stay(null, '2026-12-01', '2026-12-03');
+        $meanwhile = null;
+        DB::listen(function (QueryExecuted $q) use (&$meanwhile) {
+            if ($meanwhile && str_contains($q->sql, 'audit_heads') && str_starts_with(strtolower(ltrim($q->sql)), 'select')) {
+                [$run, $meanwhile] = [$meanwhile, null];
+                $run();
+            }
+        });
+
+        // A calendar entry on no job when the page was drawn; linked to the other job just as the press comes in.
+        $meanwhile = fn () => CalendarJobLink::query()->create(['event_key' => $entry->key(), 'event_uid' => $entry->uid, 'event_starts_at' => $entry->starts_at,
+            'summary' => $entry->summary, 'work_job_id' => $other->id, 'linked_by' => 'rules']);
+        $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'calendar', 'key' => $entry->key(), 'date' => '2026-12-04', 'action' => 'link', 'seen_job_id' => null],
+            "/jobs/{$job->id}")->assertSessionHas('error', AllocationWriter::CHANGED_SINCE_SHOWN);
+        $this->assertNull($meanwhile, 'The other link was made inside the press');
+        $this->assertNotSame($job->id, $this->linkedTo($entry));
+        $this->assertSame([], $job->fresh()->days()->where('calendar_key', $entry->key())->pluck('id')->all());
+
+        // A stay the same way.
+        $meanwhile = fn () => TravelItem::query()->whereKey($stay->id)->update(['work_job_id' => $other->id, 'job_linked_by' => 'rules']);
+        $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'travel', 'id' => $stay->id, 'action' => 'link', 'seen_job_id' => null], "/jobs/{$job->id}")
+            ->assertSessionHas('error', AllocationWriter::CHANGED_SINCE_SHOWN);
+        $this->assertNull($meanwhile);
+        $this->assertNotSame($job->id, $stay->fresh()->work_job_id);
+        $this->assertSame(0, DB::table('audit_events')->where('action', 'travel.job_linked')->count(), 'Nothing written, nothing audited');
+
+        // With nothing in the way, the same presses link as before.
+        $free = $this->entry('Acme Events rig', '2026-12-01 09:00:00', '2026-12-01 17:00:00');
+        $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'calendar', 'key' => $free->key(), 'date' => '2026-12-01', 'action' => 'link', 'seen_job_id' => null],
+            "/jobs/{$job->id}")->assertSessionHas('success', 'Linked.');
+        $this->assertSame($job->id, $this->linkedTo($free));
+        $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'travel', 'id' => $stay->id, 'action' => 'link', 'seen_job_id' => null], "/jobs/{$job->id}")
+            ->assertSessionHas('success', 'Linked.');
+        $this->assertSame([$job->id, 'you'], [$stay->fresh()->work_job_id, $stay->fresh()->job_linked_by]);
     }
 
     /**

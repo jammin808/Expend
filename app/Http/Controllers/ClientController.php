@@ -17,6 +17,7 @@ use App\Domain\Invoices\ChaseLadder;
 use App\Domain\Invoices\InvoiceDraftSync;
 use App\Domain\Invoices\InvoicePayments;
 use App\Domain\Invoices\InvoiceService;
+use App\Domain\Invoices\LateCharges;
 use App\Domain\Jobs\JobBilling;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Jobs\JobStage;
@@ -32,6 +33,7 @@ use App\Support\UkTaxYear;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -325,12 +327,25 @@ class ClientController extends Controller
         // Taken off again (the card's Undo, or the client page): for a business, the charges come back.
         $notOwn = $client->isDirty('own_interest_terms') && $client->getOriginal('own_interest_terms') === true && $client->own_interest_terms !== true
             && $client->client_type === 'business';
-        $client->save();
-        AuditLog::record('client.updated', $client, $before, $client->only(array_keys($fill)));
+        // Said to be a person (or not said any more), or their terms set their own interest: late-payment charges don't
+        // apply, so a tick on their invoices comes off with this, rather than staying on out of sight.
+        $noCharges = $ownTerms || ($client->isDirty('client_type') && $client->client_type !== 'business');
+        $unticked = DB::transaction(function () use ($client, $before, $fill, $noCharges, $ownTerms) {
+            AuditLog::lockHead();
+            $client->save();
+            AuditLog::record('client.updated', $client, $before, $client->only(array_keys($fill)));
+
+            return $noCharges ? LateCharges::untickForClient($client, $ownTerms ? 'Their terms set their own interest' : 'Not a business') : [];
+        });
         $warning = ($fill['payment_terms_days'] ?? 0) > 60 ? ' Over 60 days: check it’s in your agreement.' : '';
         // Said where it was pressed (the invoice's late-payment card), whose toast adds Undo to these words.
         $warning .= $ownTerms ? ' Late-payment charges won’t be shown for '.$client->name.'.' : '';
         $warning .= $notOwn ? ' Late-payment charges are shown for '.$client->name.' again.' : '';
+        $warning .= match (count($unticked)) {
+            0 => '',
+            1 => ' The late-payment tick on '.$unticked[0].' came off.',
+            default => ' The late-payment ticks on '.implode(', ', array_slice($unticked, 0, -1)).' and '.end($unticked).' came off.',
+        };
 
         return back()->with('success', 'Saved.'.$warning);
     }
