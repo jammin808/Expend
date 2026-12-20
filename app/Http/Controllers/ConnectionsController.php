@@ -190,8 +190,7 @@ class ConnectionsController extends Controller
                 $flag($id, 'check');
             }
             // Missing expense: the booking says it was paid, but no payment has turned up in your statements.
-            if (! $item->bank_transaction_id && $item->amount_minor && in_array($item->payment, ['paid', 'pay_at_property'], true)
-                && ! in_array($item->decision, ['client_booked', 'personal'], true) && ($item->ends_on ?? $item->starts_on)->lt(now()->subDays(10))) {
+            if ($item->paymentMissing()) {
                 $flag($id, 'payment_missing');
             }
             if ($jn = $jobNode($item->work_job_id)) {

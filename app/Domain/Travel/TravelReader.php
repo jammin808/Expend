@@ -5,6 +5,7 @@ namespace App\Domain\Travel;
 use App\Domain\Ai\AiClient;
 use App\Domain\Ai\AnswerForm;
 use App\Domain\Audit\AuditLog;
+use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\Grounding;
 use App\Domain\Gmail\GmailScanner;
 use App\Models\Document;
@@ -165,6 +166,7 @@ final class TravelReader
     {
         $text = mb_substr((string) $document->text, 0, 60_000);
         $result = $this->ai->send([
+            'model' => AiConfig::TRAVEL_MODEL,
             'maxTokens' => 8000,
             'system' => self::system(),
             'messages' => [['role' => 'user', 'content' => "The email was sent by {$document->email_from} on ".($document->received_at?->format('Y-m-d') ?? 'an unknown date')

@@ -133,7 +133,7 @@ final class AnthropicAiClient implements AiClient
 
         $stop = self::str($message->stopReason);
         if ($stop === 'refusal') {
-            throw new RuntimeException('The model declined this request. Try again, or read this one yourself.');
+            throw new AiRefusal('The model declined this request. Try again, or read this one yourself.');
         }
 
         return new AiResult($stop, $blocks, $message->content, $model, $in, $out, array_values($sources), $searches, $webOff);

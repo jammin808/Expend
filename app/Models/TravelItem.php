@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -47,6 +48,29 @@ class TravelItem extends Model
     public function job(): BelongsTo
     {
         return $this->belongsTo(WorkJob::class, 'work_job_id');
+    }
+
+    /**
+     * Bookings that say they were paid but have no payment linked yet, a while after the trip: the "No payment found"
+     * check. Not when you decided it's personal or the client paid, and not while it's undecided and Expend suggested
+     * it's personal (a personal trip's payment isn't looked for; deciding it's business brings the check back).
+     */
+    public function scopePaymentMissing(Builder $q, int $graceDays = 10): Builder
+    {
+        return $q->whereNull('bank_transaction_id')->whereNotNull('amount_minor')->where('amount_minor', '!=', 0)->where('status', '!=', 'cancelled')
+            ->whereIn('payment', ['paid', 'pay_at_property'])
+            ->where(fn ($q) => $q->whereNull('decision')->orWhereNotIn('decision', ['client_booked', 'personal']))
+            ->where(fn ($q) => $q->whereNotNull('decision')->orWhereNull('suggestion->decision')->orWhere('suggestion->decision', '!=', 'personal'))
+            ->whereDate('starts_on', '<', now()->subDays($graceDays));
+    }
+
+    /** The same check for one item already loaded (the connections map), with its own date: the end of the stay. */
+    public function paymentMissing(int $graceDays = 10): bool
+    {
+        return ! $this->bank_transaction_id && $this->amount_minor && $this->status !== 'cancelled' && in_array($this->payment, ['paid', 'pay_at_property'], true)
+            && ! in_array($this->decision, ['client_booked', 'personal'], true)
+            && ($this->decision !== null || ($this->suggestion['decision'] ?? null) !== 'personal')
+            && ($this->ends_on ?? $this->starts_on)->lt(now()->subDays($graceDays));
     }
 
     /** Nights of a hotel stay (the evening dates), or the single travel day for a journey. */

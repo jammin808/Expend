@@ -795,6 +795,23 @@ from:(uber.com OR bolt.eu OR thetrainline.com OR nationalexpress.com OR megabus.
 Add the train operators you book with directly, and confirm sender addresses against your real emails
 during the build. Uber's ride and Eats receipts come from the same sender, so they're told apart by content.
 
+**Reading them (Dec 2026, after the first full Sunday search).**
+- The searches leave out the addresses companies send offers from (Bolt's `rides-promotions` and `rides-marketing`,
+  BA's `crm`, easyJet's `marketing`) and subjects with offer phrases ("special offer", "flash sale", "deals for you",
+  "save up to", promo, newsletter). Only phrases: single words such as sale or deal are also towns (Sale, Deal) a
+  booking can name. Bookings and receipts come from other addresses. A search you saved in Settings keeps your own
+  wording.
+- Hotel and travel emails are read with a cheaper model than documents and POs (`AiConfig::TRAVEL_MODEL`). Every
+  detail it reads is still checked against the email's own words.
+- An email the model declines to read (it happens with food orders and promotions) is "No booking" with a note, not
+  "Couldn't be read"; Read again is still offered.
+- The Travel page counts booking emails that couldn't be read, in any year, and one press reads them all again
+  (at most 400 a press, on the `reads` queue so Telegram presses never wait behind them), within reading's share of
+  the AI budget. While that share is used up the press is refused and says why.
+- "No payment found" isn't raised for a trip Expend suggested is personal while you haven't decided it. Deciding it's
+  business, part business or recharged brings it back. The to-do list and the connections map use the same rule
+  (`TravelItem::paymentMissing`).
+
 **Classifying a journey**
 
 1. **Date and time.** A journey inside a job travel window supports business. A late-night or weekend

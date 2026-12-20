@@ -12,6 +12,12 @@ final class AiConfig
         'claude-sonnet-5-5' => 'Claude Sonnet 5.5 (faster, cheaper)',
     ];
 
+    /**
+     * The model that reads hotel and travel emails: cheaper than the main one (the owner's choice, Dec 2026), as these
+     * are short and every reading is still checked against the email's own words. Documents and POs use model().
+     */
+    public const TRAVEL_MODEL = 'claude-sonnet-5-5';
+
     public static function apiKey(): ?string
     {
         return config('services.anthropic.key') ?: Setting::get('anthropic_api_key');

@@ -93,7 +93,7 @@ class TravelAndAccountsRefusalsTest extends TestCase
         $this->assertStringContainsString('onError', $decide[0], 'a refused decision says so');
         $this->assertStringContainsString('as a whole number', $source, 'in plain words, not "business nights"');
         // Every other button on the page that sends something says so too when it's refused.
-        $this->assertCount(5, $posts, 'decide, reopen, scan, check and read again');
+        $this->assertCount(6, $posts, 'decide, reopen, scan, check, read again and read the failed ones again');
         foreach ($posts as $call) {
             $this->assertStringContainsString('onError', $call, $call);
         }

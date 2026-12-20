@@ -85,6 +85,7 @@ Route::middleware(['auth'])->group(function () {
     Route::post('travel/check', [TravelController::class, 'check'])->name('travel.check');
     Route::post('travel/{item}/decide', [TravelController::class, 'decide'])->name('travel.decide');
     Route::post('travel/{item}/reopen', [TravelController::class, 'reopen'])->name('travel.reopen');
+    Route::post('travel/messages/read-failed', [TravelController::class, 'rereadFailed'])->name('travel.reread-failed');
     Route::post('travel/messages/{message}/read', [TravelController::class, 'reread'])->name('travel.reread');
     Route::get('dashboard', DashboardController::class)->name('dashboard');
     Route::get('setup', [SetupController::class, 'show'])->name('setup');

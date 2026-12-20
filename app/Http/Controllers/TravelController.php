@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Domain\Ai\AiUsage;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailScanner;
 use App\Domain\Google\GoogleAuth;
 use App\Domain\Matching\Suggester;
+use App\Domain\Quick\QuickEntries;
 use App\Domain\Travel\TravelMatcher;
 use App\Jobs\ReadTravelEmail;
 use App\Jobs\ScanGmail;
@@ -17,6 +19,7 @@ use App\Models\TravelItem;
 use App\Models\Verification;
 use App\Models\WorkJob;
 use App\Support\UkTaxYear;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -49,6 +52,10 @@ class TravelController extends Controller
                 // search's) aren't read as travel unless a hotels or travel search found them too (then their search
                 // says so).
                 'waiting' => (clone $messages)->where('status', 'stored')->whereNotIn('search', GmailScanner::JOB_SEARCHES)->count(),
+                // Every year's, as one press reads them all again.
+                'failed' => self::failedReads()->count(),
+                // Booking emails of any year waiting to be read (after that press), so the page follows them.
+                'queued' => GmailMessage::query()->where('status', 'stored')->whereNotNull('document_id')->whereNotIn('search', GmailScanner::JOB_SEARCHES)->count(),
             ],
             'aiReady' => AiConfig::ready() && Setting::get('ai_extraction') !== 'off',
             'items' => $items->map(fn (TravelItem $i) => self::row($i) + ['check' => $checks[$i->id] ?? null])->values(),
@@ -152,6 +159,47 @@ class TravelController extends Controller
         ReadTravelEmail::dispatch($message->id);
 
         return back()->with('success', 'Reading it again.');
+    }
+
+    /**
+     * Reads again every booking email that couldn't be read (an error from the AI service, or a cap that was reached),
+     * in any year. Their calls are made for reading, so they keep within reading's share of the month's AI budget;
+     * one refused for want of budget is left failed again, with the cap in its error.
+     */
+    public function rereadFailed(): RedirectResponse
+    {
+        if (! (AiConfig::ready() && Setting::get('ai_extraction') !== 'off')) {
+            return back()->with('error', 'Reading with AI is off. Switch on reading documents in Settings › Integrations first.');
+        }
+        if (AiUsage::available('reading') < 0.01) {
+            return back()->with('error', 'This month’s AI budget for reading is used up, so they’d fail again. Raise the monthly cap in Settings › Integrations, or press this next month.');
+        }
+        $ids = self::failedReads()->orderBy('id')->limit(self::REREAD_AT_ONCE)->pluck('id');
+        $queued = 0;
+        foreach ($ids as $id) {
+            // Only one that's still failed: a press twice, or a read that finished meanwhile, isn't queued again.
+            if (GmailMessage::query()->whereKey($id)->where('status', 'failed')->update(['status' => 'stored', 'error' => null])) {
+                // On the reads queue, so Telegram presses and imports never wait behind them.
+                ReadTravelEmail::dispatch($id)->onQueue(QuickEntries::READ_QUEUE);
+                $queued++;
+            }
+        }
+        $rest = self::failedReads()->count();
+        if ($queued === 0) {
+            return back()->with('success', $rest > 0 ? 'Nothing new to read: they’re already queued.' : 'They’re already being read.');
+        }
+
+        return back()->with('success', 'Reading '.$queued.' '.($queued === 1 ? 'email' : 'emails').' again.'
+            .($rest > 0 ? " {$rest} more are left: press it again once these are done." : ''));
+    }
+
+    /** At most this many emails are queued by one press, so one press can't spend more than a few dollars. */
+    public const REREAD_AT_ONCE = 400;
+
+    /** Booking emails (hotels and travel, not the work searches) that couldn't be read and have something to read. */
+    private static function failedReads(): Builder
+    {
+        return GmailMessage::query()->where('status', 'failed')->whereNotNull('document_id')->whereNotIn('search', GmailScanner::JOB_SEARCHES);
     }
 
     public static function row(TravelItem $i): array

@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Domain\Ai\AiRefusal;
 use App\Domain\Ai\AiUsage;
 use App\Domain\Travel\TravelReader;
 use App\Domain\Verification\Verifier;
@@ -19,6 +20,9 @@ use Throwable;
 class ReadTravelEmail implements ShouldQueue
 {
     use Queueable;
+
+    /** Kept on an email the model declined to read: almost always a promotion or a food order. */
+    public const DECLINED = 'The AI declined to read this email; that happens with promotions and food orders. If it is a booking, press Read again or add it yourself.';
 
     public int $tries = 1;
 
@@ -49,6 +53,9 @@ class ReadTravelEmail implements ShouldQueue
                 if ($items) {
                     FindJobs::dispatch();
                 }
+            } catch (AiRefusal) {
+                // The model won't read some marketing (food orders, offers): nothing to keep, and nothing to retry.
+                $message->update(['status' => 'no_booking', 'error' => self::DECLINED]);
             } catch (Throwable $e) {
                 $message->update(['status' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 1000)]);
                 report($e);

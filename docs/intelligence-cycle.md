@@ -823,7 +823,7 @@ Code that changes:
 | `remit:{d}` **(stage M)** | invoice.remittance | the invoice of the remittance event for email `d`, `inv:i` (none without one) | none | owed_to_you |
 | `gap:{a}:{from}:{n}` → **`gap:{a}:{from}`** | acct.gap | `acct:a` | acct | unrecorded |
 | `stale:{a}:{line}` → **`stale:{a}`** | acct.stale | `acct:a` | acct | none |
-| `missing:{t}` | travel.payment_missing | `travel:t` | job | unrecorded |
+| `missing:{t}` | travel.payment_missing (not while undecided and suggested personal: `TravelItem::paymentMissing`) | `travel:t` | job | unrecorded |
 | `doc:{d}` | doc.held | `doc:d` | none | none |
 | `invoice_overpaid:{i}`, `invoice_void_paid:{i}` **(income v3)** | invoice.overpaid, invoice.void_paid | `inv:i` | job | none |
 | `job_done:{j}` **(clients, jobs and invoices)** | job.done_due | `job:j` | job | owed_to_you |

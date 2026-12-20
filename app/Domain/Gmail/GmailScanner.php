@@ -26,11 +26,14 @@ final class GmailScanner
     public const SEARCHES = [
         'hotels' => [
             'label' => 'Hotel bookings',
-            'query' => 'from:(booking.com OR hotels.com OR premierinn.com OR travelodge.co.uk OR ihg.com OR expedia.com OR airbnb.com) subject:(confirmation OR confirmed OR booking OR reservation OR receipt OR invoice OR cancelled OR cancellation OR stay OR "check-in")',
+            'query' => 'from:(booking.com OR hotels.com OR premierinn.com OR travelodge.co.uk OR ihg.com OR expedia.com OR airbnb.com) subject:(confirmation OR confirmed OR booking OR reservation OR receipt OR invoice OR cancelled OR cancellation OR stay OR "check-in") -subject:(newsletter OR promo OR "special offer" OR "special offers" OR "exclusive offer" OR "flash sale" OR "deals for you" OR "save up to")',
         ],
+        // Marketing addresses the companies send offers from are left out, and offer phrases in the subject: their
+        // bookings and receipts come from other addresses (checked on the Sunday search, Dec 2026). Only phrases, never
+        // single words such as "sale" or "deal", which are also towns (Sale, Deal) a booking can name.
         'travel' => [
             'label' => 'Travel receipts and tickets',
-            'query' => 'from:(uber.com OR bolt.eu OR free-now.com OR addisonlee.com OR trainline.com OR lner.co.uk OR gwr.com OR avantiwestcoast.co.uk OR thameslinkrailway.com OR southernrailway.com OR crosscountrytrains.co.uk OR tpexpress.co.uk OR northernrailway.co.uk OR scotrail.co.uk OR nationalexpress.com OR megabus.com OR easyjet.com OR ba.com OR ryanair.com OR jet2.com OR enterprise.co.uk OR enterprise.com OR hertz.co.uk OR hertz.com OR avis.co.uk OR europcar.co.uk OR sixt.co.uk OR zipcar.com OR justpark.com OR ringgo.co.uk OR paybyphone.co.uk OR ncp.co.uk) -subject:(eats OR "uber one" OR newsletter)',
+            'query' => 'from:(uber.com OR bolt.eu OR free-now.com OR addisonlee.com OR trainline.com OR lner.co.uk OR gwr.com OR avantiwestcoast.co.uk OR thameslinkrailway.com OR southernrailway.com OR crosscountrytrains.co.uk OR tpexpress.co.uk OR northernrailway.co.uk OR scotrail.co.uk OR nationalexpress.com OR megabus.com OR easyjet.com OR ba.com OR ryanair.com OR jet2.com OR enterprise.co.uk OR enterprise.com OR hertz.co.uk OR hertz.com OR avis.co.uk OR europcar.co.uk OR sixt.co.uk OR zipcar.com OR justpark.com OR ringgo.co.uk OR paybyphone.co.uk OR ncp.co.uk) -from:(rides-promotions.bolt.eu OR rides-marketing.bolt.eu OR crm.ba.com OR marketing.easyjet.com) -subject:(eats OR "uber one" OR newsletter OR promo OR "special offer" OR "special offers" OR "exclusive offer" OR "flash sale" OR "deals for you" OR "save up to")',
         ],
         'job_documents' => [
             'label' => 'POs, job invites and production packs',

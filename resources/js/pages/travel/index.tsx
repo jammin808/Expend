@@ -324,6 +324,8 @@ export default function Travel({
         progress: Record<string, Progress>;
         searches: Record<string, string>;
         waiting: number;
+        failed: number;
+        queued: number;
     };
     aiReady: boolean;
     items: Item[];
@@ -336,8 +338,9 @@ export default function Travel({
     const [show, setShow] = useState<'open' | 'all'>('open');
     const [searches, setSearches] = useState<string[]>(['hotels', 'travel']);
     const [showLog, setShowLog] = useState(false);
+    const [rereading, setRereading] = useState(false);
 
-    const busy = Object.values(gmail.progress).some((p) => p.state === 'running' || p.state === 'queued') || gmail.waiting > 0;
+    const busy = Object.values(gmail.progress).some((p) => p.state === 'running' || p.state === 'queued') || gmail.waiting > 0 || gmail.queued > 0;
     useEffect(() => {
         if (!busy) return;
         const timer = window.setInterval(() => router.reload({ only: ['gmail', 'items', 'log'] }), 8000);
@@ -443,6 +446,38 @@ export default function Travel({
                             )}
                         </>
                     )}
+                    {gmail.queued > 0 && gmail.queued !== gmail.waiting && (
+                        <p className="text-muted-foreground text-sm">
+                            Reading {gmail.queued} booking {gmail.queued === 1 ? 'email' : 'emails'}…
+                        </p>
+                    )}
+                    {gmail.failed > 0 && aiReady && (
+                        <div className="flex flex-wrap items-center gap-2 text-sm">
+                            <span className="text-rose-700 dark:text-rose-400">
+                                {gmail.failed} booking {gmail.failed === 1 ? 'email' : 'emails'} couldn’t be read.
+                            </span>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                className="max-md:min-h-10"
+                                disabled={rereading}
+                                onClick={() =>
+                                    router.post(
+                                        '/travel/messages/read-failed',
+                                        {},
+                                        {
+                                            preserveScroll: true,
+                                            onError: failed,
+                                            onStart: () => setRereading(true),
+                                            onFinish: () => setRereading(false),
+                                        },
+                                    )
+                                }
+                            >
+                                Read {gmail.failed === 1 ? 'it' : 'them'} again
+                            </Button>
+                        </div>
+                    )}
                     {!homePostcode && (
                         <p className="text-sm text-amber-700 dark:text-amber-400">
                             Add your home postcode in{' '}
@@ -527,7 +562,7 @@ export default function Travel({
                                     </span>
                                     <span className="flex items-center gap-2">
                                         <span className={cn(m.status === 'failed' && 'text-rose-600')}>{logStatus[m.status] ?? m.status}</span>
-                                        {(m.status === 'failed' || m.status === 'needs_ai') && (
+                                        {(m.status === 'failed' || m.status === 'needs_ai' || (m.status === 'no_booking' && m.error)) && (
                                             <Button
                                                 size="sm"
                                                 variant="ghost"

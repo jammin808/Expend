@@ -1160,10 +1160,8 @@ final class TodoList
             }
         }
 
-        // Paid bookings with no payment in your statements.
-        $unpaid = TravelItem::query()->whereNull('bank_transaction_id')->whereNotNull('amount_minor')->where('status', '!=', 'cancelled')
-            ->whereIn('payment', ['paid', 'pay_at_property'])->where(fn ($q) => $q->whereNull('decision')->orWhereNotIn('decision', ['client_booked', 'personal']))
-            ->whereDate('starts_on', '<', now()->subDays(10))->orderByDesc('starts_on')->get();
+        // Paid bookings with no payment in your statements (not a trip you, or Expend's suggestion, called personal).
+        $unpaid = TravelItem::query()->paymentMissing()->orderByDesc('starts_on')->get();
         foreach ($unpaid as $i) {
             $add('missing', 3, 'missing:'.$i->id, 'No payment found: '.$i->provider, $i->starts_on->format('j M Y').'. The booking says it was paid; import the card or account it was paid with, or add it as a manual expense.',
                 '/travel?year='.UkTaxYear::fromDate($i->starts_on)->label(), [], ['amount' => -$i->amount_minor, 'currency' => $i->currency ?: 'GBP']);
