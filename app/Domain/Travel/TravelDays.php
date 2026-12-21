@@ -22,6 +22,12 @@ use Carbon\CarbonImmutable;
  */
 final class TravelDays
 {
+    /**
+     * A hotel stay with no job in Expend around any of its nights. Most of your stays are for work (a job you haven't
+     * added yet, or one booked by the client), so it's yours to check rather than personal.
+     */
+    public const NO_JOB_STAY = 'no job in Expend that night or the next. Many of your stays are for work, so check it';
+
     /** @return array{verdict:string, job:?WorkJob, reason:string} */
     public function night(string $date): array
     {
@@ -47,6 +53,22 @@ final class TravelDays
         }
 
         return $this->result('personal', null, 'no job that day or the next');
+    }
+
+    /**
+     * The nights of a hotel stay, as night(), except that a stay with no job around any of its nights is yours to check,
+     * not personal: most of your stays are for work. A stay with a job on some nights keeps its other nights personal
+     * (an extra night before or after the work), so its payment is split as before.
+     *
+     * @param  list<string>  $dates
+     * @return list<array{date:string, verdict:string, job:?WorkJob, reason:string}>
+     */
+    public function stayNights(array $dates): array
+    {
+        $nights = array_map(fn (string $d) => ['date' => $d] + $this->night($d), $dates);
+        $noJob = $nights !== [] && ! array_filter($nights, fn ($v) => $v['verdict'] !== 'personal' || $v['job']);
+
+        return $noJob ? array_map(fn ($v) => ['date' => $v['date']] + $this->result('review', null, self::NO_JOB_STAY), $nights) : $nights;
     }
 
     /** @return array{verdict:string, job:?WorkJob, reason:string} */

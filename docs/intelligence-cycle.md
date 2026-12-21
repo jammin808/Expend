@@ -199,7 +199,7 @@ prefix) for rows written before the method column existed.
 | `suggest.hmrc`, `suggest.penalty`, `suggest.car_hire`, `suggest.travel` | `Suggester` branches | pattern | matcher + "Looks like a payment to HMRC" / "Looks like a fine" / "Looks like car hire" / travel reason |
 | `categorise.merchant`, `.similar`, `.bank_learned`, `.hint`, `.bank_hint` | `Categoriser::propose` (`source` already returned) | n of m | matcher + `Categoriser::REASONS` (minus Suggester's) |
 | `rule.learned`, `rule.owner` | `RuleLearner::accept`, `DecisionService::apply` | rule id | rule + `rule.learned` audit event |
-| `travel.match` | `TravelMatcher::suggest` | night verdicts | matcher + travel reasons |
+| `travel.match` | `TravelMatcher::suggest` | night verdicts (a stay with no job on any night: all "check", `TravelDays::stayNights`) | matcher + travel reasons |
 | `jobs.calendar_rules`, `jobs.calendar_ai`, `jobs.document`, `jobs.travel`, `jobs.invoice_po`, `jobs.gather` | `JobFinder::linkCalendar/linkDocument/linkTravel/followUp`, `JobGatherer` | `workScore`, margin | `linked_by` rules/ai; "Same PO number as the job" |
 | `doc.read`, `travel.read` | `DocumentReader`, `TravelReader` | grounded or not | `documents.extraction_model` |
 | `ai.advisor`, `ai.assistant` | `TransactionAdvisor`, `AssistantTools` `propose_decision` | n/a | ai + reason |

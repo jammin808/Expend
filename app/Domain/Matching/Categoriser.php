@@ -688,10 +688,13 @@ final class Categoriser
             $v = $this->bookedAhead($date, $text) ?? $v; // flights are booked weeks ahead
         }
         if ($v['verdict'] === 'personal') {
-            // A job it may have been booked for is only a note: personal until you say it was for the job.
-            return isset($v['maybe'])
-                ? ['verdict' => 'personal', 'job' => null, 'check' => true, 'text' => ", {$v['maybe']}"]
-                : ['verdict' => 'personal', 'job' => null, 'check' => $kind === 'services', 'text' => ", with {$v['reason']}: personal"];
+            // A job it may have been booked for is only a note: personal until you say it was for the job. A hotel with
+            // no job around it is personal too, but yours to check: most of your stays are for work.
+            return match (true) {
+                isset($v['maybe']) => ['verdict' => 'personal', 'job' => null, 'check' => true, 'text' => ", {$v['maybe']}"],
+                $kind === 'night' => ['verdict' => 'personal', 'job' => null, 'check' => true, 'text' => ', with no job in Expend that night or the next: personal unless the stay was for work (many are)'],
+                default => ['verdict' => 'personal', 'job' => null, 'check' => $kind === 'services', 'text' => ", with {$v['reason']}: personal"],
+            };
         }
         if ($kind === 'day' && $code === 'travel_subsistence') {
             // Meals are only allowable when you're away from your normal pattern, usually overnight.

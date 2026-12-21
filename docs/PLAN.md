@@ -699,6 +699,15 @@ matched on hotel and dates.
 Each night gets *business*, *personal* or *needs review*, with its reasons. The stay is then all business,
 all personal, or mixed with a proposed split.
 
+**A stay with no job around it (Dec 2026).** Most of your stays are for work, often a job not yet in Expend or one
+the client booked. So a stay with no job on or next to any of its nights is *check*, not personal ("no job in Expend
+that night or the next. Many of your stays are for work, so check it"). Its payment is still proposed as personal,
+unconfirmed, until you say what it was for (even when you linked it to a job on other dates): nothing is claimed
+without a job or your say. It isn't taken for
+client-booked when no payment turns up (there's no job it could have been booked for), so "No payment found" shows
+for it. A stay with a job on some nights keeps its other nights personal, so its payment is split as before. A hotel
+payment in your statements with no job around it is proposed the same way: personal, starting "Check:".
+
 Your usual pattern is **one night per job**. Any night the job doesn't explain is proposed as personal,
 and the stay goes to review.
 
