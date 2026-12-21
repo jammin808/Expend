@@ -90,7 +90,7 @@ use InvalidArgumentException;
  */
 final class TodoActions
 {
-    public const CODES = ['rule_make', 'rule_no', 'tx_accept', 'tx_personal', 'tx_tax', 'cand_add', 'cand_merge', 'cand_dismiss', 'job_invoice', 'job_no_po', 'job_po_needed', 'po_request', 'stay_accept', 'stay_personal', 'doc_approve', 'recheck', 'inv_chase', 'inv_send', 'transfers_ok',
+    public const CODES = ['rule_make', 'rule_no', 'tx_accept', 'tx_personal', 'tx_tax', 'cand_add', 'cand_merge', 'cand_dismiss', 'job_invoice', 'job_no_po', 'job_po_needed', 'po_request', 'stay_accept', 'stay_business', 'stay_personal', 'doc_approve', 'recheck', 'inv_chase', 'inv_send', 'transfers_ok',
         'opp_add', 'opp_decline', 'opp_dismiss', 'fnd_snooze', 'fnd_dismiss', 'trips_add', 'det_raise', 'det_lower', 'veto_lift', 'qx',
         // Income (income design v3): a payment for an invoice, a client or a job, a fee taken off, and an invoice's closing.
         'tx_invoice', 'tx_client', 'tx_fee', 'tx_job', 'inv_close', 'inv_over_keep', 'inv_replace',
@@ -153,6 +153,7 @@ final class TodoActions
             // The PO request as your own Gmail draft: safe as one tap, it only writes Expend's own draft (never sends).
             'po_request' => app(PoRequests::class)->draft(WorkJob::query()->findOrFail((int) $id))['message'],
             'stay_accept' => $this->stayAccept((int) $id),
+            'stay_business' => $this->stayBusiness((int) $id),
             'stay_personal' => $this->stayDecide(TravelItem::query()->whereNull('decided_at')->findOrFail((int) $id), 'personal', null, null),
             'doc_approve' => $this->approve((int) $id),
             'recheck' => $this->recheck($id),
@@ -1080,6 +1081,25 @@ final class TodoActions
         }
 
         return $this->stayDecide($item, $s['decision'], $s['job_id'] ?? null, $s['business_nights'] ?? null);
+    }
+
+    /**
+     * Business, on a hotel stay to check: the nights to check and the work nights are business, with the job they were
+     * checked against (or the one you linked), if any. A night with no job, on a stay with a job on its other nights,
+     * stays personal: the stay is then part business (TodoList::stayBusinessLabel says how many nights).
+     */
+    private function stayBusiness(int $id): string
+    {
+        $item = TravelItem::query()->whereNull('decided_at')->findOrFail($id);
+        $s = $item->suggestion ?? [];
+        if ($item->kind !== 'hotel' || ($s['decision'] ?? null) !== 'review') {
+            throw new InvalidArgumentException('This one needs a look: open it in Stays & travel. '.url('/travel?year='.UkTaxYear::fromDate($item->starts_on)->label()));
+        }
+        [$business, $nights] = [(int) ($s['business_nights'] ?? 0), (int) ($s['nights'] ?? 0)];
+
+        return $business > 0 && $business < $nights
+            ? $this->stayDecide($item, 'mixed', $s['job_id'] ?? null, $business)
+            : $this->stayDecide($item, 'business', $s['job_id'] ?? null, null);
     }
 
     private function stayDecide(TravelItem $item, string $decision, ?int $jobId, ?int $nights): string

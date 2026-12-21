@@ -123,7 +123,7 @@ final class Fingerprints
             // Asked already (a request open in your drafts), or a PO came, or it isn't needed: the press does nothing new.
             'po_request' => ($j = WorkJob::query()->find($int)) !== null && ($j->po_not_required || PoRequests::open($j->id) !== null
                 || (PoStatus::forJobs(collect([$j]))[$j->id]['po'] ?? null) !== null),
-            'stay_accept', 'stay_personal' => TravelItem::query()->whereKey($int)->whereNotNull('decided_at')->exists(),
+            'stay_accept', 'stay_business', 'stay_personal' => TravelItem::query()->whereKey($int)->whereNotNull('decided_at')->exists(),
             'doc_approve' => Document::query()->whereKey($int)->where('status', '!=', 'held')->exists(),
             'opp_add', 'opp_decline', 'opp_dismiss' => ($o = Opportunity::query()->find($int)) !== null && ! $o->isOpen(),
             'fnd_snooze', 'fnd_dismiss' => preg_match('/^(\d+):/', $id, $m) && ($f = Finding::query()->find((int) $m[1])) !== null
@@ -212,7 +212,7 @@ final class Fingerprints
             'po_request' => ($j = WorkJob::query()->find($int)) ? $j->only(['po_number', 'po_not_required', 'status'])
                 + ['to' => PoRequests::contactHash(app(PoRequests::class)->item($j)['contact']['email'] ?? null),
                     'open' => ($o = PoRequests::open($j->id)) ? [$o->id, $o->status] : null] : null,
-            'stay_accept', 'stay_personal' => ($t = TravelItem::query()->find($int)) ? $t->only(['status', 'decision', 'work_job_id', 'bank_transaction_id', 'amount_minor', 'currency', 'starts_on', 'ends_on'])
+            'stay_accept', 'stay_business', 'stay_personal' => ($t = TravelItem::query()->find($int)) ? $t->only(['status', 'decision', 'work_job_id', 'bank_transaction_id', 'amount_minor', 'currency', 'starts_on', 'ends_on'])
                 + ['decided' => $t->decided_at !== null, 'suggestion' => array_intersect_key((array) $t->suggestion, array_flip(['decision', 'job_id', 'business_nights', 'nights']))] : null,
             'doc_approve' => Document::query()->find($int)?->only(['status']),
             'inv_chase', 'inv_send' => ($i = Invoice::query()->find($int)) ? $i->only(['status', 'number', 'total_minor', 'currency', 'due_date', 'work_job_id'])

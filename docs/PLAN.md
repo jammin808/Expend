@@ -708,6 +708,12 @@ client-booked when no payment turns up (there's no job it could have been booked
 for it. A stay with a job on some nights keeps its other nights personal, so its payment is split as before. A hotel
 payment in your statements with no job around it is proposed the same way: personal, starting "Check:".
 
+On the to-do list a hotel stay to check has **Business** and **Personal** buttons (other stays to check have Personal,
+and open in Stays & travel for anything else). Business decides the nights to check and the work nights as business,
+with the job they were checked against or the one you linked, if any, and applies that to its payment as your own
+confirmed decision. A night with no job on a stay with a job on its other nights stays personal: the button then says
+how many nights ("Business (2 of 3 nights)") and the stay is part business.
+
 Your usual pattern is **one night per job**. Any night the job doesn't explain is proposed as personal,
 and the stay goes to review.
 

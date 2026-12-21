@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Domain\Ai\AiClient;
 use App\Domain\Matching\MerchantKey;
 use App\Domain\Matching\Suggester;
+use App\Domain\Todo\Fingerprints;
+use App\Domain\Todo\TodoList;
 use App\Domain\Travel\TravelDays;
 use App\Domain\Travel\TravelMatcher;
 use App\Models\Account;
@@ -12,6 +14,7 @@ use App\Models\BankTransaction;
 use App\Models\ImportBatch;
 use App\Models\Setting;
 use App\Models\TravelItem;
+use App\Models\User;
 use App\Models\WorkJob;
 use App\Support\UkTaxYear;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -118,6 +121,61 @@ class HotelStaysForWorkTest extends TestCase
         $late->update(['work_job_id' => $job->id, 'job_linked_by' => 'you']);
         app(TravelMatcher::class)->suggest($late);
         $this->assertSame('review', $late->fresh()->suggestion['decision']);
+    }
+
+    public function test_a_hotel_stay_to_check_has_a_business_button_on_the_to_do_list(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $stay = $this->hotel('2025-05-09', '2025-05-11');
+        $paid = $this->tx('PREMIER INN LEEDS', -30000, '2025-05-11');
+        $journey = TravelItem::query()->create(['kind' => 'train', 'provider' => 'LNER', 'reference' => 'T1', 'starts_on' => '2025-05-09',
+            'amount_minor' => 5000, 'currency' => 'GBP', 'payment' => 'paid', 'source' => 'structured_data',
+            'suggestion' => ['decision' => 'review', 'job_id' => null, 'reasons' => []]]);
+        app(TravelMatcher::class)->suggest($stay);
+
+        $items = collect(TodoList::build()['items'])->keyBy('key');
+        $this->assertSame(['stay_business', 'stay_personal'], array_column($items['stay:'.$stay->id]['actions'], 'code'));
+        $this->assertSame('Business', $items['stay:'.$stay->id]['actions'][0]['label']);
+        $this->assertSame(['stay_personal'], array_column($items['stay:'.$journey->id]['actions'], 'code'), 'Only hotel stays');
+
+        $fp = Fingerprints::of('stay_business', (string) $stay->id);
+        $this->from('/todo')->post("/todo/stay_business/{$stay->id}", ['fp' => $fp])->assertSessionHas('success');
+
+        $stay->refresh();
+        $this->assertSame('business', $stay->decision);
+        $this->assertNotNull($stay->decided_at);
+        $lines = $paid->fresh()->allocations()->get();
+        $this->assertSame([['business_expense', -30000, true]], $lines->map(fn ($a) => [$a->kind, $a->amount_pence, (bool) $a->confirmed_at])->all(),
+            'Your press is your decision: the payment is business, confirmed');
+        $this->assertNotContains('stay:'.$stay->id, array_column(TodoList::build()['items'], 'key'));
+
+        // A second press (an old message) changes nothing.
+        $this->from('/todo')->post("/todo/stay_business/{$stay->id}", ['fp' => $fp])->assertSessionHas('error', 'That’s already been dealt with.');
+
+        // And a journey can't be made business from here: it needs a look.
+        $this->from('/todo')->post("/todo/stay_business/{$journey->id}", ['fp' => Fingerprints::of('stay_business', (string) $journey->id)])->assertSessionHas('error');
+        $this->assertNull($journey->fresh()->decided_at);
+    }
+
+    public function test_business_on_a_stay_with_a_personal_night_keeps_that_night_personal(): void
+    {
+        $this->actingAs(User::factory()->create());
+        // A one-day job with no postcode: the nights before and after it are to check, the next one has no job.
+        $job = WorkJob::query()->create(['title' => 'Gala', 'starts_on' => '2025-05-10', 'ends_on' => '2025-05-10']);
+        $stay = $this->hotel('2025-05-09', '2025-05-12');
+        $paid = $this->tx('PREMIER INN LEEDS', -30000, '2025-05-12');
+        app(TravelMatcher::class)->suggest($stay);
+        $this->assertSame(['decision' => 'review', 'business_nights' => 2, 'nights' => 3], array_intersect_key($stay->fresh()->suggestion, array_flip(['decision', 'business_nights', 'nights'])));
+
+        $item = collect(TodoList::build()['items'])->firstWhere('key', 'stay:'.$stay->id);
+        $this->assertSame('Business (2 of 3 nights)', $item['actions'][0]['label']);
+
+        $this->from('/todo')->post("/todo/stay_business/{$stay->id}", ['fp' => Fingerprints::of('stay_business', (string) $stay->id)])->assertSessionHas('success');
+
+        $stay->refresh();
+        $this->assertSame(['mixed', 2, $job->id], [$stay->decision, $stay->business_nights, $stay->work_job_id]);
+        $this->assertSame([['business_expense', -20000], ['personal', -10000]],
+            $paid->fresh()->allocations()->orderBy('id')->get()->map(fn ($a) => [$a->kind, $a->amount_pence])->all(), 'The night with no job is not claimed');
     }
 
     public function test_a_stay_with_a_job_on_some_nights_keeps_its_extra_night_personal(): void

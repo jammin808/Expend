@@ -402,6 +402,14 @@ final class TodoList
         };
     }
 
+    /** "Business", or "Business (2 of 3 nights)" when a night of the stay stays personal (TodoActions::stayBusiness). */
+    public static function stayBusinessLabel(array $suggestion): string
+    {
+        [$business, $nights] = [(int) ($suggestion['business_nights'] ?? 0), (int) ($suggestion['nights'] ?? 0)];
+
+        return $business > 0 && $business < $nights ? "Business ({$business} of {$nights} nights)" : 'Business';
+    }
+
     public static function action(string $code, int|string $id, string $label, string $style = 'default'): array
     {
         return ['code' => $code, 'id' => (string) $id, 'label' => $label, 'style' => $style];
@@ -1061,7 +1069,10 @@ final class TodoList
             $decision = $i->suggestion['decision'];
             $add('stays', 2, 'stay:'.$i->id, (TravelItem::KINDS[$i->kind] ?? $i->kind).': '.($i->kind === 'hotel' ? ($i->place ?: $i->provider) : $i->provider),
                 $i->starts_on->format('j M Y').' · suggested: '.(TravelItem::DECISIONS[$decision] ?? 'check it'), '/travel?year='.UkTaxYear::fromDate($i->starts_on)->label(),
-                array_values(array_filter([$decision !== 'review' ? self::action('stay_accept', $i->id, 'Accept') : null, self::action('stay_personal', $i->id, 'Personal', 'ghost')])),
+                // A hotel stay to check gets Business too: most of your stays are for work (with its job, if it has one).
+                array_values(array_filter([$decision !== 'review' ? self::action('stay_accept', $i->id, 'Accept') : null,
+                    $decision === 'review' && $i->kind === 'hotel' ? self::action('stay_business', $i->id, self::stayBusinessLabel($i->suggestion)) : null,
+                    self::action('stay_personal', $i->id, 'Personal', 'ghost')])),
                 ['amount' => $i->amount_minor ? -$i->amount_minor : null, 'currency' => $i->currency ?: 'GBP']);
         }
 
