@@ -39,6 +39,7 @@ interface Props {
         text: string | null;
         text_status: string;
         error: string | null;
+        invite: boolean;
         check: Check | null;
         linked_by: string | null;
         link_hint: null | { job_id: number; title: string; reason: string | null; note: string };
@@ -136,7 +137,7 @@ export default function DocumentShow({ document: d, jobs, kinds, aiReady }: Prop
                                 <Download /> Original
                             </a>
                         </Button>
-                        {d.status !== 'held' && d.kind !== 'email' && (
+                        {d.status !== 'held' && d.kind !== 'email' && !d.invite && (
                             <Button
                                 disabled={!aiReady}
                                 onClick={() => router.post(`/documents/${d.id}/read`, {}, { preserveScroll: true })}
@@ -179,6 +180,12 @@ export default function DocumentShow({ document: d, jobs, kinds, aiReady }: Prop
                 )}
                 {d.error && d.status === 'failed' && (
                     <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900 dark:bg-rose-950/30 dark:text-rose-200">{d.error}</p>
+                )}
+                {d.status === 'skipped' && (
+                    <p className="bg-muted text-muted-foreground rounded-lg p-3 text-sm">
+                        <strong className="text-foreground">No AI read needed.</strong> {d.error ?? ''}
+                        {d.kind !== 'email' && !d.invite && ' You can still press Read with AI.'}
+                    </p>
                 )}
                 {d.status === 'waiting_budget' && (
                     <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">

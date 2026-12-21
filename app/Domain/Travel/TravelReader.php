@@ -35,7 +35,7 @@ final class TravelReader
     private const PROVIDERS = [
         'booking.com' => 'Booking.com', 'hotels.com' => 'Hotels.com', 'premierinn.com' => 'Premier Inn', 'travelodge.co.uk' => 'Travelodge',
         'ihg.com' => 'IHG', 'expedia.com' => 'Expedia', 'airbnb.com' => 'Airbnb', 'uber.com' => 'Uber', 'bolt.eu' => 'Bolt',
-        'free-now.com' => 'FREENOW', 'addisonlee.com' => 'Addison Lee', 'trainline.com' => 'Trainline', 'lner.co.uk' => 'LNER', 'gwr.com' => 'GWR',
+        'free-now.com' => 'FREENOW', 'addisonlee.com' => 'Addison Lee', 'veezu.co.uk' => 'Veezu', 'trainline.com' => 'Trainline', 'thetrainline.com' => 'Trainline', 'lner.co.uk' => 'LNER', 'gwr.com' => 'GWR',
         'avantiwestcoast.co.uk' => 'Avanti West Coast', 'nationalexpress.com' => 'National Express', 'easyjet.com' => 'easyJet', 'ba.com' => 'British Airways',
         'ryanair.com' => 'Ryanair', 'enterprise.co.uk' => 'Enterprise', 'enterprise.com' => 'Enterprise', 'hertz.co.uk' => 'Hertz', 'hertz.com' => 'Hertz',
         'avis.co.uk' => 'Avis', 'europcar.co.uk' => 'Europcar', 'sixt.co.uk' => 'Sixt', 'zipcar.com' => 'Zipcar', 'justpark.com' => 'JustPark',
@@ -71,6 +71,19 @@ final class TravelReader
         }
 
         return $items;
+    }
+
+    /**
+     * Whether reading this email would call the AI: it has no structured booking data and looks like a booking. An
+     * email with the data is read exactly, and one that doesn't look like a booking is set aside, both for nothing.
+     */
+    public static function needsAi(Document $document): bool
+    {
+        $raw = (string) Storage::disk('local')->get($document->stored_path);
+        $html = (string) (new MailMimeParser)->parse($raw, false)->getHtmlContent();
+
+        return ! self::fromStructuredData($html, self::providerFrom((string) $document->email_from))
+            && self::looksLikeBooking((string) $document->text);
     }
 
     /** Cheap check before spending anything on AI: marketing emails from the same senders are skipped. */

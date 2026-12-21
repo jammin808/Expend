@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Domain\Ai\AiRefusal;
 use App\Domain\Ai\AiUsage;
+use App\Domain\Documents\NotRead;
 use App\Domain\Travel\TravelReader;
 use App\Domain\Verification\Verifier;
 use App\Models\GmailMessage;
@@ -43,6 +44,9 @@ class ReadTravelEmail implements ShouldQueue
                 $message->update($items === null
                     ? ['status' => 'needs_ai', 'error' => 'This email has no booking data, so it needs AI to read. Switch on reading documents in Settings › Integrations.']
                     : ['status' => $items ? 'read' : 'no_booking', 'error' => null]);
+                if ($items !== null) {
+                    NotRead::travelEmail($message->document, (bool) $items); // read here, not "Not read yet" in Documents
+                }
                 foreach ($items ?? [] as $item) {
                     try {
                         $verifier->travelItem($item->fresh(), false); // just fetched from Gmail; the scheduled re-check fetches it again
@@ -56,6 +60,7 @@ class ReadTravelEmail implements ShouldQueue
             } catch (AiRefusal) {
                 // The model won't read some marketing (food orders, offers): nothing to keep, and nothing to retry.
                 $message->update(['status' => 'no_booking', 'error' => self::DECLINED]);
+                NotRead::travelEmail($message->document, false);
             } catch (Throwable $e) {
                 $message->update(['status' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 1000)]);
                 report($e);

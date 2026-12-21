@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\DocumentsBacklog;
 use App\Console\Commands\IntelBackfill;
 use App\Domain\Ai\AiUsage;
 use App\Domain\Audit\AuditLog;
@@ -389,6 +390,11 @@ Schedule::command('ledger:invoice-nudges')->dailyAt('09:13')->timezone('Europe/L
 // Every draft invoice brought up to date with what's linked to its job, nightly, whatever the cycle's mode (the cycle's
 // steps never do it): app/Console/Commands/SyncDrafts.php.
 Schedule::command('ledger:sync-drafts')->dailyAt('03:37')->timezone('Europe/London')->withoutOverlapping();
+// The mail kept before Expend read work mail on its own, read a little each day from the date set by
+// `ledger:documents-backlog --tidy --start=` (app/Console/Commands/DocumentsBacklog.php): newest first, at most 20 AI
+// reads a day and never below the $10 of the month's reading budget new mail needs. It stops by itself once read.
+Schedule::command('ledger:documents-backlog')->dailyAt('05:23')->timezone('Europe/London')->withoutOverlapping()
+    ->skip(fn () => DocumentsBacklog::startsOn() === null);
 // The invoices Expend put in your Gmail drafts, looked at hourly: sent from Gmail (recorded), deleted unsent, edited;
 // and Expend's own unedited reminder drafts taken out once a payment may be for them (CheckInvoiceEmails). It never
 // writes a draft: ChaseLadder::make runs only on your press.

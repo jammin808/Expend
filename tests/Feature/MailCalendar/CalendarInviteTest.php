@@ -5,6 +5,7 @@ namespace Tests\Feature\MailCalendar;
 use App\Domain\Ai\DocumentReader;
 use App\Domain\Calendar\CalendarReader;
 use App\Domain\Calendar\InviteReader;
+use App\Domain\Documents\NotRead;
 use App\Domain\Gmail\GmailScanner;
 use App\Domain\Invoices\BookingThread;
 use App\Domain\Verification\Verifier;
@@ -126,13 +127,13 @@ class CalendarInviteTest extends TestCase
         foreach (Document::query()->where('parent_id', $email->id)->get() as $part) {
             if (str_ends_with($part->original_name, '.ics') || str_starts_with((string) $part->mime, 'text/calendar') || $part->mime === 'application/ics') {
                 $this->assertStringNotContainsString('@', (string) $part->text, 'No address in an invitation file’s text');
-                $this->assertSame('new', $part->status);
+                $this->assertSame([NotRead::STATUS, NotRead::INVITE], [$part->status, $part->error], 'Read exactly: no AI read needed');
                 Queue::assertNotPushed(ReadDocument::class, fn (ReadDocument $job) => $job->documentId === $part->id);
             }
         }
         // Never read with AI, even when asked: it lists every guest.
         (new ReadDocument($file->id))->handle(app(DocumentReader::class), app(Verifier::class));
-        $this->assertSame('new', $file->fresh()->status);
+        $this->assertSame(NotRead::STATUS, $file->fresh()->status);
         $this->assertNull($file->fresh()->extraction);
     }
 

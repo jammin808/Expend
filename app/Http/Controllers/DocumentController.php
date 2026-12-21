@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Ai\DocumentReader;
 use App\Domain\Audit\AuditLog;
+use App\Domain\Calendar\InviteReader;
 use App\Domain\Documents\AiConfig;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Invoices\InvoiceService;
@@ -60,6 +61,7 @@ class DocumentController extends Controller
                 'text_status' => $document->text_status,
                 'extraction' => $document->extraction,
                 'error' => $document->error,
+                'invite' => InviteReader::isInviteDocument($document), // read exactly, never with AI
                 'facts' => $document->facts->map(fn ($f) => $f->only(['id', 'field', 'label', 'value', 'at_time', 'quote', 'page', 'verified', 'verification_note']) + ['on_date' => $f->on_date?->format('Y-m-d')]),
                 'children' => $document->children->map(fn (Document $c) => self::row($c) + ['invoiced' => $invoiced[$c->id] ?? null]),
                 'parent' => $document->parent ? self::row($document->parent) : null,
@@ -99,6 +101,9 @@ class DocumentController extends Controller
         }
         if ($document->status === 'held') {
             return back()->with('error', 'Approve this document before reading it.');
+        }
+        if (InviteReader::isInviteDocument($document)) {
+            return back()->with('error', 'A calendar file lists every guest: Expend reads it exactly, never with AI.');
         }
         try {
             $reader->read($document);

@@ -3,6 +3,7 @@
 namespace App\Domain\Calendar;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Documents\NotRead;
 use App\Domain\Jobs\JobFinder;
 use App\Domain\Text\Addresses;
 use App\Models\CalendarEvent;
@@ -93,6 +94,7 @@ final class InviteReader
             ]);
         }
         $ics->update(['text' => self::text($entries), 'text_status' => 'extracted', 'kind' => 'other']);
+        NotRead::mark($ics, NotRead::INVITE); // read here, exactly: not "Not read yet" in Documents
         if ($email === null) {
             self::link($ics);
         }

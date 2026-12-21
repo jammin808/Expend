@@ -667,6 +667,22 @@ Code that changes:
 - `app/Jobs/ReadTravelEmail.php` (M5): reads under the `reading` purpose too. `gmail_messages` has no
   `waiting_budget` status: an email refused at the cap stays `failed` with the cap in its error, which
   `acquire.retry_reads` and the `health.ai_cap` item both count as waiting.
+  **Since 21 Dec 2026** a read (a booking found or not, or the model declining it) labels the email's document
+  `status = skipped` (`Documents\NotRead`, the reason in `error`), and its files still unread only when a booking was
+  found (a PDF with no booking around it may be a PO: it stays for the reads); they no longer sit as "Not read yet". A
+  read queued with `auto` passes a `skipped` document by, and a calendar file is never read with AI, even on a press. `Calendar\InviteReader::read` labels a calendar file it read the same way, and `ledger:documents-backlog`
+  (below) reads the backlog of mail kept before work mail was read on its own.
+- `app/Console/Commands/DocumentsBacklog.php` (21 Dec 2026): `--tidy` (once, no AI): booking emails from hotel and
+  travel companies kept by a work search (`GmailScanner::travelSearchFor`, now with thetrainline.com and veezu.co.uk)
+  move to the travel search (not one already read as work mail), read now when `TravelReader::needsAi` says no AI is
+  needed; booking emails already read, and calendar files, labelled `skipped`; `--skip-from=` senders you say aren't
+  work labelled `skipped` with your reason, `--unskip-from=` takes that back (audit `documents.tidied`, actor `you`
+  when you name senders); `--start=` (a real date) sets `documents_backlog_from`. Daily at 05:23 from that date, while
+  `AutoReads::on()`: up to 20 AI reads of what was kept before it, work mail newest first (not a calendar file, a small
+  image or a note not worth reading) with the PDFs of booking emails where no booking was found, then booking emails
+  the travel reader never read (not a sender you said isn't work); none queued once the month's reading budget is
+  down to about $10, each read counted at $0.15, an estimate (audit `documents.backlog_read`). With nothing left it unsets the date
+  (audit `documents.backlog_done`). The documents pages show `skipped` as "No AI read needed", with a filter.
 - `app/Domain/Import/Importer.php` and `RevolutImport.php` (M8): store `source_line`.
 - `app/Domain/Banks/StarlingSync.php` (M8): a daily balance snapshot into `statement_balances` (`source = api`,
   with currency). It never overwrites a balance the owner typed in for the same day. If the token lacks the balance

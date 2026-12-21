@@ -699,6 +699,18 @@ matched on hotel and dates.
 Each night gets *business*, *personal* or *needs review*, with its reasons. The stay is then all business,
 all personal, or mixed with a proposed split.
 
+**Mail kept but never read (Dec 2026).** Documents showed 3,399 "Not read yet". Most weren't: booking emails the
+travel reader had read into Stays & travel (it never said so on the document) and calendar files read exactly. Those
+are now labelled "No AI read needed", with the reason; a file can still be read with AI on a press (not a calendar
+file: it lists every guest). The files of a booking email are labelled only when the travel reader found a booking
+there: where it found none (a hotel's events team sending a PO), its PDFs wait for a read. Trainline's
+thetrainline.com and Veezu are now travel companies, so their mail goes to the travel reader, not the work searches
+(not one already read as work mail). Senders you say aren't work are labelled too, and that can be taken back. The
+rest, about 900 work emails and files kept before Expend read work mail on its own, are read a little each day from
+1 January: newest first, at most 20 a day, and none queued once the month's AI budget is down to about $10, for new
+mail (`ledger:documents-backlog`). Nothing is read while reading documents is off. Reading them is what lets Expend
+propose your jobs from Aztec's booking confirmations and the POs; it still only proposes.
+
 **A stay with no job around it (Dec 2026).** Most of your stays are for work, often a job not yet in Expend or one
 the client booked. So a stay with no job on or next to any of its nights is *check*, not personal ("no job in Expend
 that night or the next. Many of your stays are for work, so check it"). Its payment is still proposed as personal,

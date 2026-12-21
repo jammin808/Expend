@@ -5,10 +5,12 @@ namespace App\Jobs;
 use App\Domain\Ai\AiUsage;
 use App\Domain\Ai\DocumentReader;
 use App\Domain\Calendar\InviteReader;
+use App\Domain\Documents\NotRead;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Quick\QuickReadCheck;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Verification\Verifier;
+use App\Models\CalendarInvite;
 use App\Models\Document;
 use App\Models\QuickEntry;
 use App\Models\Setting;
@@ -50,10 +52,16 @@ class ReadDocument implements ShouldQueue
         if (! $document || $document->status === 'held') {
             return;
         }
+        // Labelled as needing no AI read (NotRead) after this read was queued: the hourly and daily reads pass it by.
+        if ($this->auto && $document->status === NotRead::STATUS) {
+            return;
+        }
         // An invitation file lists every guest: it's read exactly (Calendar\InviteReader), never with AI.
         if (InviteReader::isInviteDocument($document)) {
             if ($document->status === 'queued') {
-                $document->update(['status' => 'new']);
+                CalendarInvite::query()->where('document_id', $document->id)->exists()
+                    ? NotRead::mark($document, NotRead::INVITE)
+                    : $document->update(['status' => 'new']);
             }
 
             return;
