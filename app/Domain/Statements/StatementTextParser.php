@@ -37,6 +37,12 @@ final class StatementTextParser
     /** Most lines without a balance between two known balances whose in and out are worked out (2^16 tries). */
     public const MAX_UNSURE = 16;
 
+    /**
+     * Raised whenever a change to this reader can read a statement differently, so a statement read from its text by an
+     * older one is read again (never one you've imported). 2: footer words no longer run on to the last line.
+     */
+    public const VERSION = 2;
+
     public static function parse(string $text, ?CarbonImmutable $hint = null): ParsedStatement
     {
         $p = new ParsedStatement;
@@ -221,6 +227,10 @@ final class StatementTextParser
                         $pending .= ' '.$line;
                     } elseif ($last !== null && self::runsOn($line)) {
                         $items[$last]->text .= ' '.$line;
+                    } else {
+                        // Anything else (a note, a footer, the interest box) ends the line above: words further down
+                        // never run on to it, so its text stays words printed together in the statement.
+                        $last = null;
                     }
 
                     continue;
@@ -286,7 +296,9 @@ final class StatementTextParser
     /** A short line under a statement line: more of its description (a place, a reference), not a note or a footer. */
     private static function runsOn(string $line): bool
     {
-        return mb_strlen($line) <= 40 && count(preg_split('/\s+/', $line) ?: []) <= 5 && ! str_contains($line, ':');
+        return mb_strlen($line) <= 40 && count(preg_split('/\s+/', $line) ?: []) <= 5 && ! str_contains($line, ':')
+            && (preg_match('/\p{L}{2}/u', $line) === 1 || preg_match('~^[A-Z0-9/-]*\d{4,}[A-Z0-9/-]*$~i', $line) === 1)
+            && ! preg_match('~(www\.|https?://|\.(com|co\.uk|org)\b|%)~i', $line);
     }
 
     private static function dateWordPattern(): string

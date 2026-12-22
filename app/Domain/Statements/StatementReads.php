@@ -25,6 +25,9 @@ final class StatementReads
 
     public const AI_OFF = 'Couldn’t read its lines from the text, and AI reading is off.';
 
+    /** Import batches that still hold a statement's lines (an undone or discarded one doesn't). */
+    public const LIVE_IMPORT = ['committed', 'quarantined'];
+
     /** A line dated further than this outside the statement's period isn't taken as one of its lines. */
     public const PERIOD_SLACK_DAYS = 7;
 
@@ -51,8 +54,15 @@ final class StatementReads
         if ($d->text_status !== 'extracted' || trim((string) $d->text) === '') {
             return $this->save($d, $existing, ['status' => 'failed', 'method' => 'text', 'error' => self::SCAN, 'lines' => [], 'text_sha' => null]);
         }
-        $sha = hash('sha256', (string) $d->text);
-        if ($existing && $existing->text_sha === $sha) {
+        $sha = self::textKey($d);
+        $plain = hash('sha256', (string) $d->text);
+        // An imported statement keeps the lines it was imported with; undo the import to read it again.
+        if ($existing && $d->importBatches()->whereIn('status', self::LIVE_IMPORT)->exists()) {
+            return $existing;
+        }
+        // Same text: keep the read. A read from the text alone is also redone when the reader has changed since, but
+        // not one whose AI read failed (redoing it would only queue the same AI read again).
+        if ($existing && ($existing->text_sha === $sha || ($existing->text_sha === $plain && ($existing->method !== 'text' || self::aiFailed($existing))))) {
             return $allowAi && in_array($existing->status, ['needs_ai', 'waiting_budget'], true) && self::aiAllowed() ? $this->readWithAi($existing) : $existing;
         }
 
@@ -64,6 +74,18 @@ final class StatementReads
         }
 
         return $read;
+    }
+
+    /** What a read from the text alone is keyed on: the statement's text and the version of the reader that read it. */
+    public static function textKey(Document $d): string
+    {
+        return hash('sha256', 'reader '.StatementTextParser::VERSION."\n".(string) $d->text);
+    }
+
+    /** Whether this read was made from the text by an older reader (and so would read differently now). */
+    public static function stale(StatementRead $r): bool
+    {
+        return $r->method === 'text' && ! self::aiFailed($r) && $r->text_sha !== null && $r->text_sha !== self::textKey($r->document);
     }
 
     /** Read its lines with AI now (your press, or where reading happens on its own). */

@@ -7,6 +7,7 @@ use App\Domain\Statements\StatementReads;
 use App\Domain\Statements\StatementSpotter;
 use App\Domain\Statements\StatementTextParser;
 use App\Models\Document;
+use App\Models\StatementRead;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -52,6 +53,30 @@ class FindStatements extends Command
                 report($e);
                 $this->warn("{$doc->original_name}: {$e->getMessage()}");
             }
+        }
+        // Statements read from their text by an older reader are read again (never one you've imported or put aside).
+        $again = 0;
+        $stale = StatementRead::query()->where('method', 'text')->whereNull('dismissed_at')->whereNull('hidden_at')
+            ->whereHas('document', fn ($q) => $q->whereDoesntHave('importBatches', fn ($b) => $b->whereIn('status', StatementReads::LIVE_IMPORT)))->with('document')->orderBy('id')->get()
+            ->filter(fn (StatementRead $r) => $r->document !== null && StatementReads::stale($r));
+        foreach ($stale as $r) {
+            $again++;
+            if ($dry) {
+                $p = StatementTextParser::parse((string) $r->document->text, StatementTextParser::hintFromName($r->document->original_name));
+                $this->line("{$r->document->original_name}: would read again, ".count($p->lines).' lines');
+
+                continue;
+            }
+            try {
+                $n = $reads->prepare($r->document, false);
+                $this->line("{$r->document->original_name}: read again, {$n->status}, ".count($n->lines ?? []).' lines');
+            } catch (Throwable $e) {
+                report($e);
+                $this->warn("{$r->document->original_name}: {$e->getMessage()}");
+            }
+        }
+        if ($again > 0) {
+            $this->info($dry ? "Would read {$again} statements again with the newer reader." : "Read {$again} statements again with the newer reader.");
         }
         $this->info($found === 0 ? 'No new bank statements found.' : ($dry ? "Would read {$found} bank statements." : "Found {$found} bank statements. Check them on the Imports page."));
 
