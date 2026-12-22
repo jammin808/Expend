@@ -18,7 +18,8 @@ use Carbon\CarbonImmutable;
  *     under 12 miles needs review, 12–40 miles is business with an early start (night before) or late
  *     finish (night after) and otherwise needs review, over 40 miles is business;
  *   - a travel day is business on a working day, and on the day before or after when a stay or the
- *     distance makes it a travel day; days with no job are personal.
+ *     distance makes it a travel day; days with no job are personal, except that a train, coach or flight
+ *     around a hotel stay, or to or from a station you work at, is yours to check (journey()).
  */
 final class TravelDays
 {
@@ -69,6 +70,64 @@ final class TravelDays
         $noJob = $nights !== [] && ! array_filter($nights, fn ($v) => $v['verdict'] !== 'personal' || $v['job']);
 
         return $noJob ? array_map(fn ($v) => ['date' => $v['date']] + $this->result('review', null, self::NO_JOB_STAY), $nights) : $nights;
+    }
+
+    /**
+     * A train, coach or flight's day, as day(), except that one with no job that day is yours to check, not personal,
+     * when a hotel stay covers it (the day before check-in, during it, or on check-out day: a stay that isn't cancelled
+     * or decided personal) or it starts or ends at a station you work at (Settings › Ledger). A job that day still
+     * decides it. Only a suggestion: with no job, nothing points to one, so its payment stays personal until you say.
+     *
+     * @return array{verdict:string, job:?WorkJob, reason:string}
+     */
+    public function journey(TravelItem $item): array
+    {
+        $date = $item->starts_on->format('Y-m-d');
+        $day = $this->day($date);
+        if ($day['verdict'] !== 'personal' || $day['job'] || ! in_array($item->kind, TravelItem::JOURNEYS, true)) {
+            return $day;
+        }
+        if ($stay = $this->stayAround($date)) {
+            $out = $stay->ends_on ?? $stay->starts_on->copy()->addDay();
+
+            return $this->result('review', null, 'no job in Expend that day, but a hotel stay at '.($stay->place ?: $stay->provider)
+                .' '.$stay->starts_on->format('j M').'–'.$out->format('j M').': business if the trip was for work');
+        }
+        foreach (['destination' => 'goes to', 'place' => 'leaves from'] as $field => $words) {
+            if ($station = self::workStation($item->{$field})) {
+                return $this->result('review', null, "no job in Expend that day, but it {$words} {$station}, where you often work: check it");
+            }
+        }
+
+        return $day;
+    }
+
+    /** The stay around a travel day: checked in by the next day and not checked out before it. */
+    private function stayAround(string $date): ?TravelItem
+    {
+        $d = CarbonImmutable::parse($date);
+
+        return TravelItem::query()->where('kind', 'hotel')->where('status', '!=', 'cancelled')
+            ->where(fn ($q) => $q->whereNull('decided_at')->orWhereNull('decision')->orWhere('decision', '!=', 'personal'))
+            ->whereDate('starts_on', '<=', $d->addDay()->format('Y-m-d'))
+            ->where(fn ($q) => $q->whereDate('ends_on', '>=', $date)->orWhere(fn ($q) => $q->whereNull('ends_on')->whereDate('starts_on', '>=', $d->subDay()->format('Y-m-d'))))
+            ->orderBy('starts_on')->orderBy('id')->first();
+    }
+
+    /** The station you work at (Settings › Ledger) that this is, by its whole name in any case; null if none. */
+    public static function workStation(?string $name): ?string
+    {
+        $name = TravelReader::norm($name);
+        if ($name === null) {
+            return null;
+        }
+        foreach ((array) Setting::get('travel_work_stations') as $station) {
+            if (is_string($station) && TravelReader::norm($station) === $name) {
+                return trim($station);
+            }
+        }
+
+        return null;
     }
 
     /** @return array{verdict:string, job:?WorkJob, reason:string} */

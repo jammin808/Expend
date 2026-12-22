@@ -25,6 +25,7 @@ export default function LedgerSettings({ settings, own, class2_years }: Props) {
         overnight_far_miles: Number(settings.overnight_far_miles ?? 40),
         early_start: (settings.early_start as string) ?? '08:00',
         late_finish: (settings.late_finish as string) ?? '22:00',
+        travel_work_stations: ((settings.travel_work_stations ?? []) as string[]).join('\n'),
         mileage_threshold_scope: (settings.mileage_threshold_scope as string) ?? 'all_vehicles',
         mtd_volunteer_from: (settings.mtd_volunteer_from as string) ?? '',
         // The year an exemption runs from; the old tick with no year meant from 2026-27.
@@ -216,6 +217,21 @@ export default function LedgerSettings({ settings, own, class2_years }: Props) {
                                 <Label>Late finish after</Label>
                                 <Input type="time" value={form.data.late_finish} onChange={(e) => form.setData('late_finish', e.target.value)} />
                             </div>
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label htmlFor="travel_work_stations">Stations you often work at</Label>
+                            <textarea
+                                id="travel_work_stations"
+                                rows={3}
+                                className="border-input bg-background w-full rounded-md border px-3 py-2 text-sm"
+                                placeholder={'One per line, the whole station name, e.g.\nBirmingham International'}
+                                value={form.data.travel_work_stations}
+                                onChange={(e) => form.setData('travel_work_stations', e.target.value)}
+                            />
+                            <p className="text-muted-foreground text-xs">
+                                A train to or from one of these on a day with no job in Expend is suggested as “Check”, not personal. To apply a
+                                change to journeys already found, press “Check against jobs again” in Stays &amp; travel for each tax year.
+                            </p>
                         </div>
                     </section>
 

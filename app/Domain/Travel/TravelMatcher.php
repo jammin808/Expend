@@ -53,14 +53,15 @@ final class TravelMatcher
         $payment = $item->transaction && ! in_array((int) $item->bank_transaction_id, self::notItsPayments($item), true) ? $item->transaction : $this->findPayment($item);
         $verdicts = $item->kind === 'hotel'
             ? $this->days->stayNights($item->nights())
-            : [['date' => $item->starts_on->format('Y-m-d')] + $this->days->day($item->starts_on->format('Y-m-d'))];
+            : [['date' => $item->starts_on->format('Y-m-d')] + $this->days->journey($item)];
 
         $business = count(array_filter($verdicts, fn ($v) => $v['verdict'] === 'business'));
         $review = count(array_filter($verdicts, fn ($v) => $v['verdict'] === 'review'));
         $personal = count($verdicts) - $business - $review;
-        // A stay with no job around any night (TravelDays::stayNights): yours to check, but nothing points to a job, even
-        // one you linked it to, so its payment stays personal and it isn't taken for client-booked.
-        $noJobStay = $verdicts !== [] && ! array_filter($verdicts, fn ($v) => $v['verdict'] !== 'review' || $v['job']);
+        // A stay with no job around any night (TravelDays::stayNights), or a journey with no job that day near a stay or a
+        // station you work at (TravelDays::journey): yours to check, but nothing points to a job, even one you linked it
+        // to, so its payment stays personal and it isn't taken for client-booked.
+        $noJob = $verdicts !== [] && ! array_filter($verdicts, fn ($v) => $v['verdict'] !== 'review' || $v['job']);
         $jobCounts = array_count_values(array_filter(array_map(fn ($v) => $v['job']?->id, $verdicts)));
         arsort($jobCounts);
         $jobId = array_key_first($jobCounts);
@@ -79,7 +80,7 @@ final class TravelMatcher
         // Client-booked: the email says someone else pays, or nothing was paid long after the stay or flight (for a job:
         // a stay with no job in Expend and no payment found may be one you paid on a card you haven't imported).
         $over = ($item->ends_on ?? $item->starts_on)->copy()->addDays(7)->isPast();
-        if (! $payment && $decision !== 'personal' && ($item->payment === 'paid_by_other' || (! $noJobStay && $over && in_array($item->kind, ['hotel', 'flight'], true) && $item->payment !== 'paid'))) {
+        if (! $payment && $decision !== 'personal' && ($item->payment === 'paid_by_other' || (! $noJob && $over && in_array($item->kind, ['hotel', 'flight'], true) && $item->payment !== 'paid'))) {
             $decision = 'client_booked';
             $reasons[] = $item->payment === 'paid_by_other'
                 ? 'The booking says it’s paid by '.($item->booker ?: 'someone else').', so there’s no cost to you'
@@ -118,12 +119,12 @@ final class TravelMatcher
         });
 
         // The same proposal goes on the payment, unconfirmed. "Check" nights are proposed as business, the rest
-        // as personal, so a stay with any personal night is split. A stay to check with no job is proposed as personal
+        // as personal, so a stay with any personal night is split. A stay or journey to check with no job is proposed as personal
         // until you say what it was for (nothing is claimed without a job or your say). Locked years and your own
         // decisions are left alone.
         if ($payment && in_array($decision, ['business', 'personal', 'mixed', 'review'], true) && ! $this->isLocked($payment)) {
             $kind = match (true) {
-                $decision === 'personal', $decision === 'review' && (! $jobId || $noJobStay) => 'personal',
+                $decision === 'personal', $decision === 'review' && (! $jobId || $noJob) => 'personal',
                 $decision === 'mixed', $decision === 'review' && $personal > 0 => 'mixed',
                 default => 'business',
             };
@@ -149,7 +150,7 @@ final class TravelMatcher
             throw new \RuntimeException("Its payment is in a locked tax year ({$payment->tax_year}). Unlock the year to change it.");
         }
 
-        return DB::transaction(function () use ($item, $decision, $jobId, $businessNights, $note, $nights, $payment) {
+        $outcome = DB::transaction(function () use ($item, $decision, $jobId, $businessNights, $note, $nights, $payment) {
             $outcome = 'none';
             if ($payment && $decision === 'client_booked') {
                 // Booked and paid by the client: the payment isn't this stay's. Take back any automatic suggestion:
@@ -182,6 +183,30 @@ final class TravelMatcher
 
             return $outcome;
         });
+        if ($item->kind === 'hotel') {
+            $this->journeysAround($item);
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * A stay decided: the journeys around it you haven't decided are suggested again, so one no longer says
+     * "a hotel stay at …" once you've said that stay was personal (TravelDays::journey).
+     */
+    private function journeysAround(TravelItem $stay): void
+    {
+        $out = $stay->ends_on ?? $stay->starts_on->copy()->addDay();
+        $journeys = TravelItem::query()->whereIn('kind', TravelItem::JOURNEYS)->whereNull('decided_at')->where('status', '!=', 'cancelled')
+            ->whereDate('starts_on', '>=', $stay->starts_on->copy()->subDay()->format('Y-m-d'))->whereDate('starts_on', '<=', $out->format('Y-m-d'))
+            ->orderBy('id')->get();
+        foreach ($journeys as $journey) {
+            try {
+                $this->suggest($journey);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
     }
 
     private function isLocked(BankTransaction $payment): bool

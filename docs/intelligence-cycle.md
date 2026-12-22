@@ -199,7 +199,7 @@ prefix) for rows written before the method column existed.
 | `suggest.hmrc`, `suggest.penalty`, `suggest.car_hire`, `suggest.travel` | `Suggester` branches | pattern | matcher + "Looks like a payment to HMRC" / "Looks like a fine" / "Looks like car hire" / travel reason |
 | `categorise.merchant`, `.similar`, `.bank_learned`, `.hint`, `.bank_hint` | `Categoriser::propose` (`source` already returned) | n of m | matcher + `Categoriser::REASONS` (minus Suggester's) |
 | `rule.learned`, `rule.owner` | `RuleLearner::accept`, `DecisionService::apply` | rule id | rule + `rule.learned` audit event |
-| `travel.match` | `TravelMatcher::suggest` | night verdicts (a stay with no job on any night: all "check", `TravelDays::stayNights`) | matcher + travel reasons |
+| `travel.match` | `TravelMatcher::suggest` | night verdicts (a stay with no job on any night: all "check", `TravelDays::stayNights`; a train, coach or flight with no job that day near a hotel stay or a station you work at: "check", `TravelDays::journey`, Dec 2026) | matcher + travel reasons |
 | `jobs.calendar_rules`, `jobs.calendar_ai`, `jobs.document`, `jobs.travel`, `jobs.invoice_po`, `jobs.gather` | `JobFinder::linkCalendar/linkDocument/linkTravel/followUp`, `JobGatherer` | `workScore`, margin | `linked_by` rules/ai; "Same PO number as the job" |
 | `doc.read`, `travel.read` | `DocumentReader`, `TravelReader` | grounded or not | `documents.extraction_model` |
 | `ai.advisor`, `ai.assistant` | `TransactionAdvisor`, `AssistantTools` `propose_decision` | n/a | ai + reason |
@@ -229,6 +229,13 @@ prefix) for rows written before the method column existed.
 - File names sort after `2026_12_03_000002_add_payment_plan_and_amendment_facts_to_tax_years.php`, and after every
   migration already shipped, so a fresh install runs them in the order they shipped. M5's migration is dated after
   M6's for that reason (section 3.2).
+- **Journeys (Dec 2026).** `2026_12_24_000002_travel_items_journeys_not_unique.php` drops the unique index on
+  `travel_items` (provider, reference, kind, starts_on), so the two legs of a day return on one reference can both be
+  kept (`TravelReader::sameJourney` keeps one record per journey instead), and adds a plain index on (provider, kind,
+  starts_on). Not additive, but the release before runs on it unchanged. Its `down` fails while two legs of one booking
+  share a day: merge or delete one first. The tidy-up of journeys saved before is a command run by hand, not a
+  migration: `ledger:travel-doubles` (a dry run; `--apply`), audited `travel.corrected` and `travel.merged` (actor
+  system); see PLAN.md, "Journeys: time zones, one record each, and Check".
 - **Every new timestamp column is nullable and set in code** (stage M, 17 Dec 2026). On MariaDB with
   `explicit_defaults_for_timestamp` off, a table's first NOT NULL `TIMESTAMP` becomes `ON UPDATE CURRENT_TIMESTAMP`,
   so updating a row would rewrite it (a run's `started_at` when it finishes). Stage M's migrations follow these rules:

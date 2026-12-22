@@ -1069,9 +1069,10 @@ final class TodoList
             $decision = $i->suggestion['decision'];
             $add('stays', 2, 'stay:'.$i->id, (TravelItem::KINDS[$i->kind] ?? $i->kind).': '.($i->kind === 'hotel' ? ($i->place ?: $i->provider) : $i->provider),
                 $i->starts_on->format('j M Y').' · suggested: '.(TravelItem::DECISIONS[$decision] ?? 'check it'), '/travel?year='.UkTaxYear::fromDate($i->starts_on)->label(),
-                // A hotel stay to check gets Business too: most of your stays are for work (with its job, if it has one).
+                // A stay or journey to check gets Business too: most are for work (with its job, if it has one), and a
+                // journey with no job in Expend may still have been for work.
                 array_values(array_filter([$decision !== 'review' ? self::action('stay_accept', $i->id, 'Accept') : null,
-                    $decision === 'review' && $i->kind === 'hotel' ? self::action('stay_business', $i->id, self::stayBusinessLabel($i->suggestion)) : null,
+                    $decision === 'review' ? self::action('stay_business', $i->id, self::stayBusinessLabel($i->suggestion)) : null,
                     self::action('stay_personal', $i->id, 'Personal', 'ghost')])),
                 ['amount' => $i->amount_minor ? -$i->amount_minor : null, 'currency' => $i->currency ?: 'GBP']);
         }

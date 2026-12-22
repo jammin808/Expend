@@ -59,6 +59,7 @@ class WhyController extends Controller
         'travel.job_linked' => 'Job link changed', 'travel.decided' => 'Decided', 'invoice.job_linked' => 'Put on a job', 'rule.learned' => 'Rule learned',
         'rule.saved' => 'Rule saved', 'rule.undone' => 'Rule undone', 'rule.offer_declined' => 'Rule not offered again',
         'veto.recorded' => 'Said “not this”', 'veto.lifted' => '“Not this” lifted', 'travel.payment_unlinked' => 'Payment unlinked',
+        'travel.corrected' => 'Time corrected', 'travel.merged' => 'Merged with its double',
     ];
 
     public function show(Request $request): JsonResponse

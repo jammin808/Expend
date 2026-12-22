@@ -720,8 +720,41 @@ client-booked when no payment turns up (there's no job it could have been booked
 for it. A stay with a job on some nights keeps its other nights personal, so its payment is split as before. A hotel
 payment in your statements with no job around it is proposed the same way: personal, starting "Check:".
 
-On the to-do list a hotel stay to check has **Business** and **Personal** buttons (other stays to check have Personal,
-and open in Stays & travel for anything else). Business decides the nights to check and the work nights as business,
+**Journeys: time zones, one record each, and "Check" (Dec 2026).** Trainline's booking data gives a train's time in
+UTC (`2026-06-08T07:32:00Z`), and it was taken as written, so a summer journey showed an hour early (and one just after
+midnight on the day before). A time with a zone (`Z` or `+01:00`) is now turned into London time before its date and
+time are taken; one with no zone is already local; a hotel's dates are as written. A journey is now one record however
+many emails mention it: the same booking reference from the same station on the same day (the outward and return of a
+day return share a reference, so they stay two, and the provider, reference, kind and date are no longer unique in the
+database), or else the same from, to and time whatever the reference (an e-ticket read by AI with no reference and the
+booking data of another email), unless the two have different references or are for different people (two tickets
+on one train, by surname and first initial). A cancellation or change on the same reference that spells the station
+another way ("Leeds (LDS)") still finds the journey; the only leg on that reference that day is taken unless it's
+another leg of the trip (it ends where this one starts, or starts where this one ends). The copy from booking data is never
+overwritten by a weaker AI read: that only fills what's missing (the price, who it's for), and a reference it gains
+keeps its evidence. Live, 223 Trainline journeys had 26 exact doubles and about 14 more an hour apart in summer.
+`php artisan ledger:travel-doubles` (a dry run; `--apply` to make the changes, safe to run again) corrects the times
+of journeys from booking data by reading their emails again (audited `travel.corrected`), deletes the extra copy of
+each double (keeping one you decided, else the one from booking data or with a reference; never one you decided or one
+with a payment, a job you linked, a "not this", a charge decision or a line on an invoice; copies for different people
+or on different references are skipped; audited `travel.merged`, actor system, with the whole deleted row as "before"
+so a merge can be undone by hand), and suggests every undecided journey again, saying how many went from personal to
+check (counted against each journey's suggestion before the run, so the dry run and `--apply` agree).
+
+A train, coach or flight with no job in Expend that day is no longer simply personal when a hotel stay covers it (the
+day before check-in, during it, or on check-out day; not a stay that's cancelled or decided personal: "no job in
+Expend that day, but a hotel stay at Premier Inn York 9 Jun–11 Jun: business if the trip was for work") or it starts
+or ends at a station you often work at (Settings › Ledger, "Stations you often work at", by default Birmingham
+International for the NEC and Coventry Arena; the whole name, any case): it's **Check**. As for a stay with no job, its
+payment is still proposed as personal and it isn't taken for client-booked: nothing points to a job until you say. A
+job that day still makes it business. On the to-do list a journey to check has **Business** too (decided business with
+no job), and in Stays & travel Business no longer needs a job for anything to check. Deciding a hotel stay suggests the
+undecided journeys from the day before check-in to check-out day again, so a stay you call personal stops making them
+"Check". Changing the stations list applies to journeys already found when you press "Check against jobs again" in
+Stays & travel for each tax year, or run `ledger:travel-doubles --apply`.
+
+On the to-do list a hotel stay to check has **Business** and **Personal** buttons (since Dec 2026 a journey to check
+has them too; others to check have Personal, and open in Stays & travel for anything else). Business decides the nights to check and the work nights as business,
 with the job they were checked against or the one you linked, if any, and applies that to its payment as your own
 confirmed decision. A night with no job on a stay with a job on its other nights stays personal: the button then says
 how many nights ("Business (2 of 3 nights)") and the stay is part business.

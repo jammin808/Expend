@@ -251,7 +251,12 @@ function ItemCard({
                             />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                            <Button size="sm" variant={variant('business')} onClick={() => decide('business')} disabled={!jobId}>
+                            <Button
+                                size="sm"
+                                variant={variant('business')}
+                                onClick={() => decide('business')}
+                                disabled={!jobId && s?.decision !== 'review'}
+                            >
                                 Business
                             </Button>
                             {item.kind === 'hotel' && (item.nights ?? 1) > 1 && (

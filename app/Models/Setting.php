@@ -31,6 +31,9 @@ class Setting extends Model
         'overnight_far_miles' => 40,
         'early_start' => '08:00',
         'late_finish' => '22:00',
+        // Stations you often work at (the NEC's and the Coventry arena's): a train, coach or flight to or from one on a day
+        // with no job in Expend is yours to check, not personal (TravelDays::journey). Whole names, any case.
+        'travel_work_stations' => ['Birmingham International', 'Coventry Arena'],
         'ai_suggestions' => true,
         'job_finder_auto' => true,
         'ai_extraction' => 'on_demand',

@@ -1084,20 +1084,21 @@ final class TodoActions
     }
 
     /**
-     * Business, on a hotel stay to check: the nights to check and the work nights are business, with the job they were
-     * checked against (or the one you linked), if any. A night with no job, on a stay with a job on its other nights,
-     * stays personal: the stay is then part business (TodoList::stayBusinessLabel says how many nights).
+     * Business, on a hotel stay or journey to check: the nights to check and the work nights are business, with the job
+     * they were checked against (or the one you linked), if any. A night with no job, on a stay with a job on its other
+     * nights, stays personal: the stay is then part business (TodoList::stayBusinessLabel says how many nights).
+     * A journey is all business.
      */
     private function stayBusiness(int $id): string
     {
         $item = TravelItem::query()->whereNull('decided_at')->findOrFail($id);
         $s = $item->suggestion ?? [];
-        if ($item->kind !== 'hotel' || ($s['decision'] ?? null) !== 'review') {
+        if (($s['decision'] ?? null) !== 'review') {
             throw new InvalidArgumentException('This one needs a look: open it in Stays & travel. '.url('/travel?year='.UkTaxYear::fromDate($item->starts_on)->label()));
         }
         [$business, $nights] = [(int) ($s['business_nights'] ?? 0), (int) ($s['nights'] ?? 0)];
 
-        return $business > 0 && $business < $nights
+        return $item->kind === 'hotel' && $business > 0 && $business < $nights
             ? $this->stayDecide($item, 'mixed', $s['job_id'] ?? null, $business)
             : $this->stayDecide($item, 'business', $s['job_id'] ?? null, null);
     }

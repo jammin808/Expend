@@ -36,6 +36,8 @@ class LedgerSettingsController extends Controller
             'overnight_far_miles' => 'required|integer|min:1|max:1000|gte:overnight_near_miles',
             'early_start' => 'required|date_format:H:i',
             'late_finish' => 'required|date_format:H:i',
+            // Stations you often work at, one per line (TravelDays::journey).
+            'travel_work_stations' => 'nullable|string|max:2000',
             'mileage_threshold_scope' => 'required|in:all_vehicles,per_vehicle',
             'own_names' => 'nullable|string|max:1000',
             'own_other_accounts' => 'nullable|string|max:2000',
@@ -92,6 +94,11 @@ class LedgerSettingsController extends Controller
             Setting::put($key, $value);
         }
         unset($data['own_names'], $data['own_other_accounts']);
+        // Left alone if the form didn't send it.
+        if ($request->has('travel_work_stations')) {
+            $data['travel_work_stations'] = $lines($data['travel_work_stations'] ?? null);
+            Setting::put('travel_work_stations', $data['travel_work_stations']);
+        }
 
         foreach (['home_postcode', 'scottish_taxpayer', 'overnight_near_miles', 'overnight_far_miles', 'early_start', 'late_finish', 'mileage_threshold_scope', 'mtd_volunteer_from'] as $key) {
             Setting::put($key, $key === 'home_postcode' && $data[$key] ? strtoupper(trim($data[$key])) : $data[$key] ?? null);

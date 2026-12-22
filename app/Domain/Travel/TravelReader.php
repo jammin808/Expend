@@ -42,6 +42,9 @@ final class TravelReader
         'ringgo.co.uk' => 'RingGo', 'paybyphone.co.uk' => 'PayByPhone', 'ncp.co.uk' => 'NCP',
     ];
 
+    /** Which detail each piece of evidence is for. */
+    private const EVIDENCE_FIELD = ['amount' => 'amount_minor'];
+
     public function __construct(private AiClient $ai, private TravelMatcher $matcher) {}
 
     /**
@@ -107,8 +110,14 @@ final class TravelReader
         return mb_substr($display !== '' ? $display : ($domain ?: 'Unknown'), 0, 120);
     }
 
-    /** @return list<array> */
-    public static function fromStructuredData(string $html, string $provider): array
+    /**
+     * A journey's time in the booking data can carry its time zone (2026-06-08T07:32:00Z is 08:32 in London in summer):
+     * it's turned into London time before the date and time are taken. A hotel's dates are taken as written.
+     * $literal reads times the old way (as written, whatever the zone), only to find items saved before this changed.
+     *
+     * @return list<array>
+     */
+    public static function fromStructuredData(string $html, string $provider, bool $literal = false): array
     {
         preg_match_all('#<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>#is', $html, $m);
         $nodes = [];
@@ -139,7 +148,8 @@ final class TravelReader
                     $node['pickupLocation']['address']['postalCode'] ?? null],
                 default => [$node['pickupTime'] ?? null, null, $node['pickupLocation']['name'] ?? null, null, null],
             };
-            $startsOn = self::isoDate($start);
+            $zoned = ! $literal && $kind !== 'hotel';
+            $startsOn = self::isoDate($start, $zoned);
             if (! $startsOn) {
                 continue;
             }
@@ -157,8 +167,8 @@ final class TravelReader
                 'reference' => self::clip(isset($node['reservationNumber']) ? (string) $node['reservationNumber'] : null, 120),
                 'status' => $status,
                 'starts_on' => $startsOn,
-                'ends_on' => self::isoDate($end),
-                'start_time' => self::isoTime($start),
+                'ends_on' => self::isoDate($end, $zoned),
+                'start_time' => self::isoTime($start, $zoned),
                 'place' => self::clip($place), 'destination' => self::clip(is_string($destination) ? $destination : null), 'postcode' => self::postcode($postcode),
                 'amount_minor' => self::minor($price),
                 'currency' => self::currency($currency ?? $node['priceCurrency'] ?? null),
@@ -231,23 +241,17 @@ final class TravelReader
         return $items;
     }
 
-    /** One record per booking: later emails (amendments, receipts, cancellations) update the same stay. */
     /**
      * One record per booking: later emails (amendments, receipts, cancellations) update the same stay.
-     * A hotel booking is keyed by its reference; the legs of a return or multi-leg trip share a reference,
-     * so journeys are keyed by reference and travel date. Gmail lists newest first, so an email older than
-     * the one behind the current details is ignored: it can't undo a cancellation or an amendment.
+     * A hotel booking is keyed by its reference. A journey is one record however many emails mention it
+     * (sameJourney). Gmail lists newest first, so an email older than the one behind the current details is
+     * ignored: it can't undo a cancellation or an amendment.
      */
     private function save(array $data, Document $document): TravelItem
     {
         $sentAt = $document->received_at;
-        $query = TravelItem::query()->where('provider', $data['provider'])->where('kind', $data['kind']);
-        $existing = match (true) {
-            $data['reference'] && $data['kind'] === 'hotel' => (clone $query)->where('reference', $data['reference'])->first(),
-            (bool) $data['reference'] => (clone $query)->where('reference', $data['reference'])->whereDate('starts_on', $data['starts_on'])->first(),
-            default => (clone $query)->whereNull('reference')->whereDate('starts_on', $data['starts_on'])
-                ->where(fn ($q) => $q->where('amount_minor', $data['amount_minor'])->orWhereNull('amount_minor'))->first(),
-        };
+        $journey = in_array($data['kind'], TravelItem::JOURNEYS, true);
+        $existing = $journey ? self::sameJourney($data) : $this->sameBooking($data);
 
         if (! $existing) {
             $item = TravelItem::query()->create($data + ['document_id' => $document->id, 'source_sent_at' => $sentAt]);
@@ -255,15 +259,19 @@ final class TravelReader
             AuditLog::record('travel.found', $item, null, ['kind' => $item->kind, 'provider' => $item->provider, 'starts_on' => $data['starts_on']], null, 'system');
         } else {
             $older = $sentAt && $existing->source_sent_at && $sentAt->lt($existing->source_sent_at);
-            if (! $older) {
-                if ($data['status'] === 'cancelled') {
+            if ($data['status'] === 'cancelled') {
+                if (! $older) {
                     $existing->update(['status' => 'cancelled', 'source_sent_at' => $sentAt]);
-                } elseif ($existing->decided_at) {
-                    // Once you've decided, a later email only matters if it un-cancels the booking.
-                    $existing->update(['status' => 'booked', 'source_sent_at' => $sentAt]);
-                } else {
-                    $existing->update(array_filter($data, fn ($v) => $v !== null) + ['document_id' => $document->id, 'source_sent_at' => $sentAt]);
                 }
+            } elseif ($existing->decided_at) {
+                // Once you've decided, a later email only matters if it un-cancels the booking.
+                if (! $older) {
+                    $existing->update(['status' => 'booked', 'source_sent_at' => $sentAt]);
+                }
+            } elseif ($journey) {
+                self::mergeJourney($existing, $data, $document, $older);
+            } elseif (! $older) {
+                $existing->update(array_filter($data, fn ($v) => $v !== null) + ['document_id' => $document->id, 'source_sent_at' => $sentAt]);
             }
             $item = $existing->fresh();
         }
@@ -271,6 +279,166 @@ final class TravelReader
         $this->matcher->suggest($item);
 
         return $item->fresh();
+    }
+
+    /** A stay, taxi, hire car or parking: keyed by reference, or with none by date and amount. */
+    private function sameBooking(array $data): ?TravelItem
+    {
+        $query = TravelItem::query()->where('provider', $data['provider'])->where('kind', $data['kind']);
+
+        return match (true) {
+            $data['reference'] && $data['kind'] === 'hotel' => (clone $query)->where('reference', $data['reference'])->first(),
+            (bool) $data['reference'] => (clone $query)->where('reference', $data['reference'])->whereDate('starts_on', $data['starts_on'])->first(),
+            default => (clone $query)->whereNull('reference')->whereDate('starts_on', $data['starts_on'])
+                ->where(fn ($q) => $q->where('amount_minor', $data['amount_minor'])->orWhereNull('amount_minor'))->first(),
+        };
+    }
+
+    /**
+     * The journey already saved that this one is, on the same day with the same provider:
+     *  - the same booking reference from the same station (the outward and return of a day return share a reference
+     *    but not a departure; the time may differ, so a corrected time updates the journey). The station may be spelt
+     *    another way; and the only leg on that reference that day is it, unless it's another leg of the same trip, so
+     *    a cancellation or change is never saved as a journey of its own;
+     *  - otherwise the same departure, destination and time, whatever the reference (a ticket email read by AI with no
+     *    reference and the booking data of another email), unless both have different references (two bookings) or
+     *    are for different people (two tickets on one train);
+     *  - with no departure, destination or time to go on, the old way: the same reference, or with none the same
+     *    amount, never over a detail both know and disagree on.
+     */
+    public static function sameJourney(array $data): ?TravelItem
+    {
+        $candidates = TravelItem::query()->where('provider', $data['provider'])->where('kind', $data['kind'])
+            ->whereDate('starts_on', $data['starts_on'])->orderBy('id')->get();
+        $ref = $data['reference'] ?? null;
+        $place = $data['place'] ?? null;
+        $destination = $data['destination'] ?? null;
+        $time = $data['start_time'] ?? null;
+
+        if ($ref) {
+            $sameRef = $candidates->filter(fn (TravelItem $c) => $c->reference === $ref);
+            $byRef = $sameRef->filter(fn (TravelItem $c) => ! self::differ($c->place, $place));
+            if ($byRef->isEmpty()) {
+                // The same station spelt another way ("Leeds (LDS)"), as a cancellation read by AI may have it.
+                $byRef = $sameRef->filter(fn (TravelItem $c) => self::sameStation($c->place, $place));
+            }
+            if ($byRef->isEmpty() && $sameRef->count() === 1) {
+                // The only leg on that reference that day, unless it's another leg of the trip (the return, or the
+                // one before a change): it ends where this one starts, or starts where this one ends.
+                $only = $sameRef->first();
+                $byRef = self::sameStation($only->destination, $place) || self::sameStation($only->place, $destination) ? $byRef : $sameRef;
+            }
+            $hit = $byRef->first(fn (TravelItem $c) => $c->start_time === $time)
+                ?? $byRef->first(fn (TravelItem $c) => self::sameStation($c->destination, $destination)) ?? $byRef->first();
+            if ($hit) {
+                return $hit;
+            }
+        }
+        $people = $data['booked_for'] ?? null;
+        if ($place && $destination && $time) {
+            return $candidates->first(fn (TravelItem $c) => ! ($ref && $c->reference && $c->reference !== $ref)
+                && ! self::otherPerson($c->booked_for, $people)
+                && $c->place && $c->destination && $c->start_time
+                && self::same($c->place, $place) && self::same($c->destination, $destination) && $c->start_time === $time);
+        }
+        if ($ref) {
+            return null;
+        }
+
+        return $candidates->first(fn (TravelItem $c) => $c->reference === null && ! self::otherPerson($c->booked_for, $people)
+            && ($c->amount_minor === null || $c->amount_minor === ($data['amount_minor'] ?? null))
+            && ! self::differ($c->place, $place) && ! self::differ($c->destination, $destination) && ! ($c->start_time && $time && $c->start_time !== $time));
+    }
+
+    /**
+     * Another email about a journey you haven't decided. A copy that's as strong as the one behind the current details
+     * (booking data over an AI read; your own entry over both) and not older updates it, as before. A weaker or older
+     * one only fills what's missing (a reference, the price, who it's for), so a checked detail is never replaced by an
+     * unchecked one. Each detail keeps the evidence of the email it came from.
+     */
+    private static function mergeJourney(TravelItem $existing, array $data, Document $document, bool $older): void
+    {
+        $overrides = ! $older && self::strength($data['source']) >= self::strength($existing->source);
+        $changes = [];
+        foreach ($data as $field => $value) {
+            if ($value === null || in_array($field, ['evidence', 'unverified_count', 'source', 'kind', 'provider'], true)) {
+                continue;
+            }
+            $missing = $existing->{$field} === null || ($field === 'payment' && $existing->payment === 'unknown');
+            if (($overrides && ! ($field === 'payment' && $value === 'unknown')) || ($missing && $field !== 'status')) {
+                $changes[$field] = $value;
+            }
+        }
+        $evidence = (array) ($existing->evidence ?? []);
+        foreach ((array) ($data['evidence'] ?? []) as $key => $proof) {
+            if (array_key_exists(self::EVIDENCE_FIELD[$key] ?? $key, $changes)) {
+                $evidence[$key] = $proof;
+            }
+        }
+        if ($overrides) {
+            $changes += ['source' => $data['source'], 'document_id' => $document->id, 'source_sent_at' => $document->received_at];
+        }
+        if ($changes) {
+            $changes['evidence'] = $evidence;
+            $changes['unverified_count'] = count(array_filter($evidence, fn ($e) => is_array($e) && ! ($e['verified'] ?? false)));
+            $existing->update($changes);
+        }
+    }
+
+    /** How far a source's details can be trusted: your own entry, then booking data, then an AI read. */
+    public static function strength(?string $source): int
+    {
+        return match ($source) {
+            'manual' => 3, 'structured_data' => 2, 'ai' => 1, default => 0,
+        };
+    }
+
+    /** A station, stop or airport name for comparing: small letters, single spaces. */
+    public static function norm(?string $value): ?string
+    {
+        $value = $value === null ? null : trim((string) preg_replace('/\s+/u', ' ', mb_strtolower($value)));
+
+        return $value === '' ? null : $value;
+    }
+
+    private static function same(?string $a, ?string $b): bool
+    {
+        return self::norm($a) !== null && self::norm($a) === self::norm($b);
+    }
+
+    /** Both known and not the same. */
+    private static function differ(?string $a, ?string $b): bool
+    {
+        return self::norm($a) !== null && self::norm($b) !== null && self::norm($a) !== self::norm($b);
+    }
+
+    /** The same station, ignoring a code in brackets, punctuation and "station" ("Leeds (LDS)" is Leeds). */
+    private static function sameStation(?string $a, ?string $b): bool
+    {
+        $clean = fn (?string $v) => self::norm(preg_replace(['/\([^)]*\)/u', '/[^\p{L}\p{N} ]+/u', '/\b(rail|railway|train)? ?station\b/u'], ' ', (string) self::norm($v)));
+        [$a, $b] = [$clean($a), $clean($b)];
+
+        return $a !== null && $a === $b;
+    }
+
+    /**
+     * Tickets for two different people: both names known and not the same person (another surname, or the same
+     * surname with another first initial). Titles such as Mr or Ms are ignored.
+     */
+    public static function otherPerson(?string $a, ?string $b): bool
+    {
+        $parts = function (?string $name) {
+            $words = array_values(array_filter(explode(' ', (string) preg_replace('/[^\p{L} ]+/u', ' ', (string) self::norm($name))),
+                fn ($w) => $w !== '' && ! in_array($w, ['mr', 'mrs', 'ms', 'miss', 'mx', 'dr'], true)));
+
+            return $words ? [end($words), count($words) > 1 ? mb_substr($words[0], 0, 1) : null] : null;
+        };
+        [$x, $y] = [$parts($a), $parts($b)];
+        if (! $x || ! $y) {
+            return false;
+        }
+
+        return $x[0] !== $y[0] || ($x[1] !== null && $y[1] !== null && $x[1] !== $y[1]);
     }
 
     private static function system(): string
@@ -346,8 +514,11 @@ TXT;
         return (string) (is_array($type) ? ($type[0] ?? '') : preg_replace('#^https?://schema\.org/#', '', (string) $type));
     }
 
-    private static function isoDate(mixed $value): ?string
+    private static function isoDate(mixed $value, bool $zoned = false): ?string
     {
+        if ($zoned && ($local = self::londonTime($value))) {
+            return $local->format('Y-m-d');
+        }
         if (! is_string($value) || ! preg_match('/^\d{4}-\d{2}-\d{2}/', $value)) {
             return null;
         }
@@ -358,9 +529,26 @@ TXT;
         }
     }
 
-    private static function isoTime(mixed $value): ?string
+    private static function isoTime(mixed $value, bool $zoned = false): ?string
     {
+        if ($zoned && ($local = self::londonTime($value))) {
+            return $local->format('H:i');
+        }
+
         return is_string($value) && preg_match('/T(\d{2}:\d{2})/', $value, $m) ? $m[1] : null;
+    }
+
+    /** A date and time with a zone (Z or +01:00), in London time; null when it has no zone (already local) or isn't one. */
+    private static function londonTime(mixed $value): ?CarbonImmutable
+    {
+        if (! is_string($value) || ! preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})$/i', trim($value))) {
+            return null;
+        }
+        try {
+            return CarbonImmutable::parse(trim($value))->setTimezone('Europe/London');
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private static function minor(mixed $price): ?int

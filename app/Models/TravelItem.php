@@ -13,6 +13,9 @@ class TravelItem extends Model
         'coach' => 'Coach or bus', 'parking' => 'Parking', 'other' => 'Other travel',
     ];
 
+    /** Journeys from one place to another at a set time: one record per journey (TravelReader::save). */
+    public const JOURNEYS = ['rail', 'coach', 'flight'];
+
     /** The ledger category each kind of business travel goes to. */
     public const CATEGORY = [
         'hotel' => 'travel_accommodation', 'rail' => 'travel_rail', 'taxi' => 'travel_taxi', 'flight' => 'travel_flights',

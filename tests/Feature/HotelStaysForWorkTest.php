@@ -136,7 +136,7 @@ class HotelStaysForWorkTest extends TestCase
         $items = collect(TodoList::build()['items'])->keyBy('key');
         $this->assertSame(['stay_business', 'stay_personal'], array_column($items['stay:'.$stay->id]['actions'], 'code'));
         $this->assertSame('Business', $items['stay:'.$stay->id]['actions'][0]['label']);
-        $this->assertSame(['stay_personal'], array_column($items['stay:'.$journey->id]['actions'], 'code'), 'Only hotel stays');
+        $this->assertSame(['stay_business', 'stay_personal'], array_column($items['stay:'.$journey->id]['actions'], 'code'), 'A journey to check too');
 
         $fp = Fingerprints::of('stay_business', (string) $stay->id);
         $this->from('/todo')->post("/todo/stay_business/{$stay->id}", ['fp' => $fp])->assertSessionHas('success');
@@ -152,9 +152,9 @@ class HotelStaysForWorkTest extends TestCase
         // A second press (an old message) changes nothing.
         $this->from('/todo')->post("/todo/stay_business/{$stay->id}", ['fp' => $fp])->assertSessionHas('error', 'That’s already been dealt with.');
 
-        // And a journey can't be made business from here: it needs a look.
-        $this->from('/todo')->post("/todo/stay_business/{$journey->id}", ['fp' => Fingerprints::of('stay_business', (string) $journey->id)])->assertSessionHas('error');
-        $this->assertNull($journey->fresh()->decided_at);
+        // A journey to check can be made business from here too (it may have been for work with no job in Expend).
+        $this->from('/todo')->post("/todo/stay_business/{$journey->id}", ['fp' => Fingerprints::of('stay_business', (string) $journey->id)])->assertSessionHas('success');
+        $this->assertSame('business', $journey->fresh()->decision);
     }
 
     public function test_business_on_a_stay_with_a_personal_night_keeps_that_night_personal(): void
