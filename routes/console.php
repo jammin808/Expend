@@ -440,6 +440,9 @@ Schedule::job(new SyncGmailLabels)->hourly()->name('gmail-labels')->withoutOverl
 // The hourly Gmail check (Stage M): what's new since the last run, work mail kept, the rest only counted. Only queued
 // here: the worker runs it within 50 seconds. :11 is free (gmail-labels :00, invoice-emails-check :23, intel :37).
 Schedule::job(new CheckGmail('hourly'))->hourlyAt(11)->name('gmail-check')->withoutOverlapping();
+// Bank statements among your documents (by their words): filed as statements and read from their text, free and without
+// AI. Nothing is imported: they wait on the Imports page for your press. Safe to run again.
+Schedule::command('ledger:find-statements')->dailyAt('05:17')->timezone('Europe/London')->name('find-statements')->withoutOverlapping();
 // Failed background work is kept 90 days (the to-do list's health check looks at the last 7).
 Schedule::command('queue:prune-failed --hours=2160')->weeklyOn(0, '05:43')->timezone('Europe/London');
 // The cycle's tick, before the worker: it starts a run when one is due and queues its next step for the worker below.

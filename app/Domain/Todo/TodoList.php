@@ -44,6 +44,7 @@ use App\Domain\Ledger\RuleLearner;
 use App\Domain\Matching\OwnAccounts;
 use App\Domain\Matching\TransferPairer;
 use App\Domain\Mileage\JobTrips;
+use App\Domain\Statements\StatementReads;
 use App\Domain\Tax\FilingDates;
 use App\Domain\Tax\PenaltyEstimator;
 use App\Domain\Tax\Submissions;
@@ -168,6 +169,8 @@ final class TodoList
         'calendar_sources', 'calendar_event_versions', 'calendar_attachments', 'calendar_invites', 'calendar_events',
         // Stage T: your ticks to add late-payment charges to an invoice's next reminder.
         'invoice_late_claims',
+        // PDF bank statements read and waiting to import.
+        'statement_reads',
     ];
 
     /** Watched tables without the usual columns: what stands in for the newest row and for the latest change. */
@@ -256,6 +259,7 @@ final class TodoList
      */
     public static function scan(bool $withDetectors = true): array
     {
+        self::$counted = []; // no stamp was taken for this one
         $list = self::compute(self::KEEP_PER_GROUP, TodoDismissal::activeKeys(), true, $withDetectors, true);
 
         return ['items' => $list['items'], 'failed' => $list['failed'], 'capped' => $list['capped'], 'checked' => $list['checked']];
@@ -551,6 +555,29 @@ final class TodoList
         foreach ($held as $b) {
             $add('imports', 1, 'import:'.$b->id, 'Statement held: '.$b->original_filename, ($b->account?->name ?? '').': the running balance doesn’t add up. Accept it with a reason or discard it.', '/imports');
         }
+
+        // PDF bank statements read but not imported yet: one item for all of them. Nothing is imported without your press.
+        $try('statements:', function () use ($add) {
+            // Every statement Expend has found has a read; none at all (counted for the stamp just now): nothing waits.
+            // Taken once: a later list in a long-running worker counts afresh.
+            [$reads, self::$counted] = [self::$counted['statement_reads'] ?? null, []];
+            if ($reads === 0) {
+                return;
+            }
+            // One that can't be imported from PDF at all (a scan, a card statement) isn't waiting for anything you can do
+            // here: it's listed on the Imports page, with "Take it off this list".
+            $waiting = StatementReads::waiting()->reject(fn ($d) => StatementReads::needs($d->statementRead) === 'cannot')->values();
+            $n = $waiting->count();
+            if ($n === 0) {
+                return;
+            }
+            $periods = $waiting->map(fn ($d) => $d->statementRead?->period_start)->filter();
+            $ends = $waiting->map(fn ($d) => $d->statementRead?->period_end)->filter();
+            $range = $periods->isNotEmpty() ? $periods->min()->format('M Y').($ends->max()->format('M Y') !== $periods->min()->format('M Y') ? ' to '.$ends->max()->format('M Y') : '').'. ' : '';
+            $ai = $waiting->filter(fn ($d) => StatementReads::needs($d->statementRead) === 'ai_read')->count();
+            $add('imports', 2, 'statements:waiting', $n === 1 ? '1 bank statement waiting to import' : "{$n} bank statements waiting to import",
+                $range.'Check each one and press Import.'.($ai ? ' '.($ai === 1 ? '1 needs' : "{$ai} need").' an AI read first.' : ''), '/imports#statements');
+        });
 
         // Issued invoices past their due date or never emailed, with what has come in for each (see received()).
         $open = Invoice::query()->where('status', 'issued')
@@ -2062,8 +2089,16 @@ final class TodoList
         $parts[] = 'SELECT '.DB::getPdo()->quote('settings').', COUNT(*), NULL, MAX('.$grammar->wrap('updated_at').') FROM '.$grammar->wrapTable('settings')
             .' WHERE '.$grammar->wrap('key').' IN ('.implode(', ', array_fill(0, count($settings), '?')).')';
 
-        return DB::select(implode(' UNION ALL ', $parts), $settings);
+        $rows = DB::select(implode(' UNION ALL ', $parts), $settings);
+        foreach ($rows as $row) {
+            self::$counted[(string) $row->t] = (int) $row->n;
+        }
+
+        return $rows;
     }
+
+    /** Rows in each watched table when the list's stamp was last taken (this request), to skip a query for an empty one. */
+    private static array $counted = [];
 
     /** The table a query adds, changes or removes rows the list is made from in (null: none it's made from). */
     private static function writesTo(string $sql, array $bindings): ?string

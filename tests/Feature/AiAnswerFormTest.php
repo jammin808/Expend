@@ -74,7 +74,7 @@ class AiAnswerFormTest extends TestCase
     public function test_every_other_answer_form_in_the_app_is_small_enough_and_a_new_one_has_to_be_checked_here(): void
     {
         // The document reader gives its form in the instructions (too big for the API to enforce), so it's not here.
-        $checked = ['app/Domain/Travel/TravelReader.php'];
+        $checked = ['app/Domain/Travel/TravelReader.php', 'app/Domain/Statements/StatementAiReader.php'];
         // Forms written out where they're sent; each has a handful of fields that may be empty.
         $inline = ['app/Domain/Ai/TransactionAdvisor.php', 'app/Domain/Jobs/JobFinder.php', 'app/Domain/Verification/Verifier.php'];
 

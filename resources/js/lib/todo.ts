@@ -142,6 +142,7 @@ const OPEN_WORDS: [RegExp, string][] = [
     [/^\/intel/, 'Open the overnight report'],
     [/^\/years\//, 'Open the tax year'],
     [/^\/accounts/, 'Open Accounts'],
+    [/^\/imports\/statements\/\d+/, 'Open the statement'],
     [/^\/imports/, 'Open Import'],
     [/^\/connections/, 'Open Connections'],
     [/^\/assistant/, 'Open the Assistant'],

@@ -8,6 +8,8 @@ use App\Domain\Calendar\InviteReader;
 use App\Domain\Documents\NotRead;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Quick\QuickReadCheck;
+use App\Domain\Statements\StatementReads;
+use App\Domain\Statements\StatementSpotter;
 use App\Domain\Telegram\Telegram;
 use App\Domain\Verification\Verifier;
 use App\Models\CalendarInvite;
@@ -65,6 +67,25 @@ class ReadDocument implements ShouldQueue
             }
 
             return;
+        }
+
+        // A bank statement: its lines are read for importing (from its text, and with AI only if that's not enough),
+        // never by the per-page read, and nothing is imported until you press Import in the app.
+        if (StatementSpotter::looks($document)) {
+            try {
+                StatementSpotter::mark($document);
+                $read = app(StatementReads::class)->prepare($document->fresh(), true);
+                NotRead::mark($document->fresh(), NotRead::STATEMENT);
+            } catch (Throwable $e) {
+                report($e);
+                $read = null;
+            }
+            if ($this->telegramChatId && $read) {
+                Telegram::statementReply($document->fresh(), $read, $this->telegramChatId);
+            }
+            if ($read) {
+                return;
+            }
         }
 
         AiUsage::withPurpose('reading', function () use (&$document, $reader, $verifier) {

@@ -8,8 +8,9 @@ import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
 import { day, money, moneyMinor } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { needsWords, statementPeriod, type WaitingStatements } from '@/types/statements';
 import { Head, Link, router } from '@inertiajs/react';
-import { AlertTriangle, CheckCircle2, FileUp, Undo2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileText, FileUp, Sparkles, Undo2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 interface Profile {
@@ -39,6 +40,9 @@ interface Preview {
     profile: Profile;
     new?: number;
     duplicates?: number;
+    /** Lines like a line already imported from a PDF statement, a few days apart: skipped unless ticked. */
+    near_pdf?: number;
+    near_pdf_rows?: { date: string; description: string; amount_pence: number; pdf_date: string }[];
     rows?: number;
     errors?: string[];
     error_count?: number;
@@ -106,9 +110,107 @@ interface Props {
         review_note: string | null;
         held_rows: { date: string; description: string; amount_pence: number; balance_pence: number | null }[];
         at: string;
+        /** The PDF statement it came from, if it did. */
+        document_id: number | null;
     }[];
     preview: Preview | null;
     dateFormats: string[];
+    statements: WaitingStatements;
+    aiAllowed: boolean;
+}
+
+const isPdf = (file: File) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+/** "about 4p", or "about £1.20". */
+const about = (pence: number) => (pence < 100 ? `about ${Math.max(1, pence)}p` : `about ${money(pence)}`);
+
+/** PDF statements waiting to import (found among your documents, or uploaded here), and the months between them that are missing. */
+function WaitingList({ statements, aiAllowed }: { statements: WaitingStatements; aiAllowed: boolean }) {
+    const [busy, setBusy] = useState(false);
+    if (statements.list.length === 0 && statements.gaps.length === 0) return null;
+    return (
+        <section id="statements" className="scroll-mt-20 space-y-2">
+            <h2 className="font-semibold">Statements waiting to import ({statements.list.length})</h2>
+            <p className="text-muted-foreground text-sm">PDF bank statements among your documents. Open each one, check it and press Import.</p>
+            {statements.list.length > 0 && (
+                <ul className="divide-y rounded-xl border text-sm">
+                    {statements.list.map((w) => {
+                        const period = statementPeriod(w.period);
+                        return (
+                            <li key={w.document_id}>
+                                <Link
+                                    href={`/imports/statements/${w.document_id}`}
+                                    className="hover:bg-muted/40 flex min-h-12 items-center justify-between gap-3 p-3"
+                                >
+                                    <span className="min-w-0">
+                                        <span className="block font-medium [overflow-wrap:anywhere]">{period ?? w.name}</span>
+                                        <span className="text-muted-foreground block text-xs">
+                                            {[
+                                                w.account ?? w.bank,
+                                                w.last4 ? `ending ${w.last4}` : null,
+                                                w.lines ? `${w.lines} ${w.lines === 1 ? 'line' : 'lines'}` : null,
+                                                period ? w.name : null,
+                                            ]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                        </span>
+                                    </span>
+                                    <span
+                                        className={cn(
+                                            'shrink-0 text-xs',
+                                            w.needs === 'ready' && 'text-emerald-700 dark:text-emerald-300',
+                                            (w.needs === 'check' || w.needs === 'cannot') && 'text-rose-700 dark:text-rose-300',
+                                        )}
+                                    >
+                                        {needsWords[w.needs]}
+                                    </span>
+                                </Link>
+                                {w.needs === 'cannot' && (
+                                    <div className="px-3 pb-3">
+                                        {w.error && <p className="text-muted-foreground text-xs">{w.error}</p>}
+                                        <Button
+                                            variant="outline"
+                                            className="mt-1 h-10"
+                                            disabled={busy}
+                                            onClick={() => (
+                                                setBusy(true),
+                                                router.post(
+                                                    `/imports/statements/${w.document_id}/hide`,
+                                                    {},
+                                                    { preserveScroll: true, onFinish: () => setBusy(false) },
+                                                )
+                                            )}
+                                        >
+                                            Take it off this list
+                                        </Button>
+                                    </div>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+            {statements.gaps.length > 0 && (
+                <ul className="list-disc space-y-0.5 pl-5 text-sm text-amber-800 dark:text-amber-300">
+                    {statements.gaps.map((g) => (
+                        <li key={g}>{g}</li>
+                    ))}
+                </ul>
+            )}
+            {statements.ai_reads > 0 && aiAllowed && (
+                <Button
+                    variant="outline"
+                    className="h-10"
+                    disabled={busy}
+                    onClick={() => (
+                        setBusy(true), router.post('/imports/statements/read-all', {}, { preserveScroll: true, onFinish: () => setBusy(false) })
+                    )}
+                >
+                    <Sparkles /> {busy ? 'Reading…' : `Read all with AI (${about(statements.about_pence)})`}
+                </Button>
+            )}
+        </section>
+    );
 }
 
 /** Ask which of a Business statement's accounts is the main account itself, when that isn't clear. */
@@ -242,27 +344,25 @@ function ColumnSelect({
     );
 }
 
-export default function Imports({ accounts, batches, preview, dateFormats }: Props) {
+export default function Imports({ accounts, batches, preview, dateFormats, statements, aiAllowed }: Props) {
     const fileRef = useRef<HTMLInputElement>(null);
     const [accountId, setAccountId] = useState<number | ''>(preview?.account.id ?? accounts[0]?.id ?? '');
     const [profile, setProfile] = useState<Profile | null>(preview?.profile ?? null);
     const [busy, setBusy] = useState(false);
     const [dragging, setDragging] = useState(false);
     const revolut = String(preview?.profile.preset ?? '').startsWith('revolut');
+    const [includeNear, setIncludeNear] = useState(false);
 
     const upload = (file: File) => {
-        if (!accountId) return;
+        // A PDF statement finds its own account; a CSV needs one.
+        if (!accountId && !isPdf(file)) return;
         setBusy(true);
-        router.post(
-            '/imports/preview',
-            { file, account_id: accountId },
-            {
-                forceFormData: true,
-                onSuccess: (p) => setProfile(((p.props as unknown as Props).preview?.profile as Profile) ?? null),
-                onError: failed,
-                onFinish: () => setBusy(false),
-            },
-        );
+        router.post('/imports/preview', isPdf(file) ? { file } : { file, account_id: accountId }, {
+            forceFormData: true,
+            onSuccess: (p) => setProfile(((p.props as unknown as Props).preview?.profile as Profile) ?? null),
+            onError: failed,
+            onFinish: () => setBusy(false),
+        });
     };
 
     const remap = (patch: Partial<Profile>) => {
@@ -284,8 +384,9 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                 <div>
                     <h1 className="text-2xl font-semibold tracking-tight">Import a statement</h1>
                     <p className="text-muted-foreground text-sm">
-                        CSV exports from Starling, Amex and Capital One are recognised. Any other bank: map its columns once and it's remembered.
-                        Overlapping statements are safe; nothing is imported twice.
+                        CSV exports from Starling, Amex and Capital One are recognised. Any other bank: map its columns once and it's remembered. A
+                        PDF bank statement works too: you'll see its lines before anything is imported. Overlapping statements are safe; nothing is
+                        imported twice.
                     </p>
                 </div>
 
@@ -325,13 +426,13 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                             )}
                         >
                             <FileUp className="text-muted-foreground size-8" />
-                            <span className="font-medium">{busy ? 'Reading…' : 'Drop a CSV here, or click to choose'}</span>
+                            <span className="font-medium">{busy ? 'Reading…' : 'Drop a CSV or PDF statement here, or click to choose'}</span>
                             <span className="text-muted-foreground text-sm">You'll see exactly what will be imported before anything changes.</span>
                         </button>
                         <input
                             ref={fileRef}
                             type="file"
-                            accept=".csv,text/csv,.xlsx"
+                            accept=".csv,text/csv,.xlsx,.pdf,application/pdf"
                             className="hidden"
                             onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])}
                         />
@@ -594,22 +695,58 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                             </div>
                         )}
 
+                        {preview.ok && (preview.near_pdf ?? 0) > 0 && (
+                            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/30">
+                                <p>
+                                    {preview.near_pdf === 1 ? '1 line looks' : `${preview.near_pdf} lines look`} like a line already imported from a
+                                    PDF statement, a few days apart. It may be the same payment, so it’s skipped unless you tick below.
+                                </p>
+                                <ul className="space-y-1">
+                                    {(preview.near_pdf_rows ?? []).map((r, i) => (
+                                        <li key={i} className="flex justify-between gap-3">
+                                            <span className="min-w-0 [overflow-wrap:anywhere]">
+                                                {r.description}
+                                                <span className="text-muted-foreground block text-xs">
+                                                    {day(r.date)} here, {day(r.pdf_date)} on the PDF
+                                                </span>
+                                            </span>
+                                            <span className="shrink-0">{money(r.amount_pence)}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                                <label className="flex min-h-11 items-center gap-2">
+                                    <input
+                                        type="checkbox"
+                                        className="size-5"
+                                        checked={includeNear}
+                                        onChange={(e) => setIncludeNear(e.target.checked)}
+                                    />
+                                    They’re different payments: import them too
+                                </label>
+                            </div>
+                        )}
+
                         <div className="flex gap-2">
                             <Button
                                 disabled={
                                     !preview.ok ||
                                     (preview.error_count ?? 0) > 0 ||
-                                    preview.new === 0 ||
+                                    (preview.new ?? 0) + (includeNear ? (preview.near_pdf ?? 0) : 0) === 0 ||
                                     (preview.main != null && preview.main.chosen === null) ||
                                     busy
                                 }
-                                onClick={() => (setBusy(true), router.post('/imports/commit', {}, { onFinish: () => setBusy(false) }))}
+                                onClick={() => (
+                                    setBusy(true),
+                                    router.post('/imports/commit', includeNear ? { include_near_pdf: true } : {}, { onFinish: () => setBusy(false) })
+                                )}
                             >
-                                Import {preview.new} transactions
+                                Import {(preview.new ?? 0) + (includeNear ? (preview.near_pdf ?? 0) : 0)} transactions
                             </Button>
                         </div>
                     </div>
                 )}
+
+                <WaitingList statements={statements} aiAllowed={aiAllowed} />
 
                 <section className="space-y-2">
                     <h2 className="font-semibold">Previous imports</h2>
@@ -654,6 +791,14 @@ export default function Imports({ accounts, batches, preview, dateFormats }: Pro
                                                     {b.status === 'reverted' ? ' · undone (kept for the record)' : ''}
                                                     {b.status === 'discarded' ? ' · discarded (kept for the record)' : ''}
                                                 </span>
+                                                {b.document_id && (
+                                                    <Link
+                                                        href={`/documents/${b.document_id}`}
+                                                        className="text-muted-foreground inline-flex min-h-10 items-center gap-1 text-xs underline"
+                                                    >
+                                                        <FileText className="size-3.5" /> from a PDF statement
+                                                    </Link>
+                                                )}
                                             </span>
                                             <span className="flex flex-wrap items-center gap-2">
                                                 {b.balance_check === 'passed' && (

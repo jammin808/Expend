@@ -1535,6 +1535,48 @@ client was this cost for?" button; the price form with source chips, the PO
 prompts ("Ask for it", "Use its lines") and the "statements behind" warning on the check screen; and "Recharge to the
 client" on the quick add screen (§6.12).
 
+### 6.14 PDF bank statements (built Dec 2026)
+
+Bank lines can come from a PDF statement as well as a CSV. Nothing is imported until the owner presses **Import** on
+the statement's page; Telegram only says what it found.
+
+- **Finding them.** A PDF whose text reads like a bank statement (sort code, account number, period, opening and
+  closing balance, many dated lines with money) is filed as **Bank statement** by the rule (`StatementSpotter`; audited
+  `document.kind_changed`, actor `rule`). This happens as documents come in (upload, email, Telegram), and nightly for
+  documents already kept (`ledger:find-statements`, 05:17 London; `--dry` lists without changing anything). An opening
+  or closing balance (or balance brought or carried forward) is needed, and the words of an invoice, a statement of
+  account, an HMRC statement or a payslip rule it out. "Not a bank statement" takes one off for good.
+- **Reading them.** The text is read first, free (`StatementTextParser`): header facts, dated lines, page breaks,
+  descriptions over two lines, and which way the money went, worked out from the running balances. Only when the
+  text alone isn't enough is it read with AI (Sonnet 5.5, low effort, the text not the PDF, a small answer form), and
+  only where reading already happens on its own (Telegram, or a PDF uploaded on Imports with AI on); otherwise it
+  waits for **Read with AI** or **Read all with AI** (queued, one job per statement on the reads queue; a statement
+  whose AI read failed isn't read again by it), within the month's reading budget. Every line the AI gives must
+  be found in the text with its amount and date (`StatementGrounding`); a line that isn't is shown, never imported.
+  A date printed without a year takes the year the statement's period (or its file name) gives, whoever read it, and
+  a line dated more than 7 days outside the period isn't taken. The AI's bank and account number are kept only where
+  the text bears them out (a known bank named in it; the last four digits of a number printed by "account" or an
+  IBAN). A long statement is read in parts; an answer cut off for length is read again once, in halves. Scans, card
+  statements and statements in euros or dollars are refused in words, and can be taken off the waiting list.
+- **Checking them.** Opening plus the lines must reach the closing balance, and each printed running balance must
+  match (`StatementCheck`). A statement that doesn't add up, has no balances or has an unchecked line can still be
+  imported, but it is **held** like a CSV that doesn't add up: nothing counts until accepted with a reason or
+  discarded. Only a statement that adds up gives the account its opening and closing balances for reconciliation.
+- **The account.** Picked only when exactly one bank account's number ends like the statement's and its provider
+  isn't another bank than the statement's; otherwise the owner chooses (or adds one). "Remember" saves the last four digits on the account. The full sort code stays on the read.
+- **Lines already in Expend.** Each line is compared with the account's lines from any source (a CSV, the Starling
+  feed) by amount and day, whatever their words: the same → skipped; within 3 days or with a different balance →
+  "check these", skipped unless ticked. A later CSV counts lines from a PDF import as duplicates the same way (a line
+  1–3 days from a PDF line is skipped unless ticked on the CSV preview), and accepting or restoring an import of
+  either kind skips lines that arrived from the other kind meanwhile. Batches keep `source = 'pdf'`, so this holds
+  even if the document goes; an imported statement can't be deleted or given another kind until its import is undone.
+- **Undo.** As for a CSV (Imports › Undo import, Restore). Undo also removes the statement balances the import added
+  (`statement_balances.import_batch_id`, audited `account.balance_removed`); Restore adds them again. An undone
+  statement doesn't go back on the waiting list.
+- **Where.** Imports (upload a PDF with no account; **Statements waiting to import**, with gaps between months),
+  `/imports/statements/{document}`, the document's page (**Import as bank lines**), the to-do item
+  `statements:waiting`, and Telegram's reply to a statement it's sent.
+
 ## 7. Security
 
 ### 7.1 Threat model

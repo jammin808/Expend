@@ -1,0 +1,97 @@
+<?php
+
+namespace App\Domain\Statements;
+
+use App\Models\Account;
+use App\Models\BankTransaction;
+use Carbon\CarbonImmutable;
+
+/**
+ * Which of a PDF statement's lines are already in Expend from another source (a CSV, the Starling feed, Revolut, an
+ * earlier PDF), whatever words each source gives them. The same amount on the same day is the same payment (unless
+ * both sides show a running balance and the balances differ); the same amount within three days may be, and is left
+ * for you to tick. Each line in Expend stands for one statement line, so three £3.20 coffees on the statement against
+ * two in Expend leave one new.
+ */
+final class SourceOverlap
+{
+    public const NEAR_DAYS = 3;
+
+    /**
+     * @param  list<StatementLine>  $lines  the statement's lines (only grounded ones are matched; the indexes are theirs)
+     * @return array{new:list<int>, same:list<array{row:int, tx:int}>, maybe:list<array{row:int, tx:int, days:int}>, missing:list<int>, held:int}
+     */
+    public static function match(Account $a, array $lines, ?CarbonImmutable $start = null, ?CarbonImmutable $end = null): array
+    {
+        $out = ['new' => [], 'same' => [], 'maybe' => [], 'missing' => [], 'held' => 0];
+        $rows = array_filter($lines, fn (StatementLine $l) => $l->grounded);
+        $dates = array_map(fn (StatementLine $l) => $l->date, $rows);
+        $start ??= $dates ? min($dates) : null;
+        $end ??= $dates ? max($dates) : null;
+        if ($start === null || $end === null) {
+            return $out;
+        }
+        $from = $start->subDays(self::NEAR_DAYS)->format('Y-m-d');
+        $to = $end->addDays(self::NEAR_DAYS)->format('Y-m-d');
+        $window = fn ($q) => $q->whereBetween('posted_on', [$from, $to])->orWhereBetween('transaction_on', [$from, $to]);
+        $existing = BankTransaction::query()->where('account_id', $a->id)->where($window)->orderBy('id')
+            ->get(['id', 'posted_on', 'transaction_on', 'amount_pence', 'balance_after_pence']);
+        $out['held'] = BankTransaction::withoutGlobalScope('active')->where('account_id', $a->id)->where('state', 'quarantined')->where($window)->count();
+
+        $used = [];
+        $matched = [];
+        // Pass 1: the same payment on the same day.
+        foreach ($rows as $i => $l) {
+            $day = $l->date->format('Y-m-d');
+            foreach ($existing as $tx) {
+                if (isset($used[$tx->id]) || (int) $tx->amount_pence !== $l->amountPence) {
+                    continue;
+                }
+                if ($tx->posted_on?->format('Y-m-d') !== $day && $tx->transaction_on?->format('Y-m-d') !== $day) {
+                    continue;
+                }
+                $used[$tx->id] = true;
+                $matched[$i] = true;
+                if ($l->balancePence !== null && $tx->balance_after_pence !== null && (int) $tx->balance_after_pence !== $l->balancePence) {
+                    $out['maybe'][] = ['row' => $i, 'tx' => $tx->id, 'days' => 0];
+                } else {
+                    $out['same'][] = ['row' => $i, 'tx' => $tx->id];
+                }
+                break;
+            }
+        }
+        // Pass 2: the same amount within a few days, nearest first.
+        foreach ($rows as $i => $l) {
+            if (isset($matched[$i])) {
+                continue;
+            }
+            $best = null;
+            foreach ($existing as $tx) {
+                if (isset($used[$tx->id]) || (int) $tx->amount_pence !== $l->amountPence) {
+                    continue;
+                }
+                $days = min(array_map(fn ($d) => (int) abs($l->date->diffInDays(CarbonImmutable::parse($d->format('Y-m-d')))), array_filter([$tx->posted_on, $tx->transaction_on])));
+                if ($days <= self::NEAR_DAYS && ($best === null || $days < $best[1])) {
+                    $best = [$tx, $days];
+                }
+            }
+            if ($best) {
+                $used[$best[0]->id] = true;
+                $matched[$i] = true;
+                $out['maybe'][] = ['row' => $i, 'tx' => $best[0]->id, 'days' => $best[1]];
+            } else {
+                $out['new'][] = $i;
+            }
+        }
+        $period = [$start->format('Y-m-d'), $end->format('Y-m-d')];
+        foreach ($existing as $tx) {
+            $day = $tx->posted_on->format('Y-m-d');
+            if (! isset($used[$tx->id]) && $day >= $period[0] && $day <= $period[1]) {
+                $out['missing'][] = $tx->id;
+            }
+        }
+        sort($out['new']);
+
+        return $out;
+    }
+}

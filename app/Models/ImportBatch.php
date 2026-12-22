@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class ImportBatch extends Model
 {
     protected $fillable = [
-        'account_id', 'original_filename', 'file_sha256', 'stored_path', 'row_count', 'imported_count',
+        'account_id', 'document_id', 'source', 'original_filename', 'file_sha256', 'stored_path', 'row_count', 'imported_count',
         'duplicate_count', 'first_date', 'last_date', 'balance_check', 'balance_check_notes', 'status', 'review_note',
     ];
 
@@ -18,6 +18,12 @@ class ImportBatch extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class);
+    }
+
+    /** The PDF statement this import came from, if it came from one. */
+    public function document(): BelongsTo
+    {
+        return $this->belongsTo(Document::class);
     }
 
     public function transactions(): HasMany

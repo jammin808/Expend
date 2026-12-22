@@ -11,7 +11,9 @@ use App\Domain\Invoices\InvoiceService;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\PoStatus;
+use App\Domain\Statements\StatementReads;
 use App\Models\Document;
+use App\Models\ImportBatch;
 use App\Models\Invoice;
 use App\Models\MailEvent;
 use App\Models\Verification;
@@ -74,7 +76,25 @@ class DocumentController extends Controller
             'jobs' => WorkJob::query()->orderByDesc('starts_on')->limit(300)->get(['id', 'title', 'starts_on'])->map(fn ($j) => ['id' => $j->id, 'title' => $j->title, 'starts_on' => $j->starts_on->format('Y-m-d')]),
             'kinds' => Document::KINDS,
             'aiReady' => AiConfig::ready(),
+            'statement' => self::statement($document),
         ]);
+    }
+
+    /** A bank statement's import: how its read stands, and the import made from it, if any. */
+    private static function statement(Document $document): ?array
+    {
+        $read = $document->statementRead;
+        if ($document->kind !== 'bank_statement' && ! ($read && ! $read->dismissed_at)) {
+            return null;
+        }
+        $batch = ImportBatch::query()->with('account')->where('document_id', $document->id)->latest('id')->first();
+
+        return [
+            'status' => $read?->status, 'needs' => StatementReads::needs($read), 'lines' => count($read?->lines ?? []),
+            'period' => ['start' => $read?->period_start?->format('Y-m-d'), 'end' => $read?->period_end?->format('Y-m-d')],
+            'batch' => $batch ? ['id' => $batch->id, 'status' => $batch->status, 'account' => $batch->account?->name, 'imported' => $batch->imported_count,
+                'at' => $batch->created_at->format('Y-m-d')] : null,
+        ];
     }
 
     public function store(Request $request, DocumentIntake $intake): RedirectResponse
@@ -121,11 +141,23 @@ class DocumentController extends Controller
         $data = $request->validate(['work_job_id' => 'nullable|integer|exists:work_jobs,id', 'kind' => 'nullable|string', 'approve' => 'boolean']);
         // What it was, so the history shows the job a document was moved off (or onto), not only where it went.
         $before = ['work_job_id' => $document->work_job_id, 'job_linked_by' => $document->job_linked_by, 'kind' => $document->kind, 'status' => $document->status];
+        if (! empty($data['kind']) && ! in_array($data['kind'], ['bank_statement', $document->kind], true) && self::imported($document)) {
+            return back()->with('error', 'Lines from this statement are imported. Undo the import on the Imports page first.');
+        }
         if ($request->has('work_job_id')) {
             DocumentReader::relink($document, $data['work_job_id'], 'you');
         }
         if (! empty($data['kind']) && isset(Document::KINDS[$data['kind']])) {
+            $was = $document->kind;
             $document->update(['kind' => $data['kind']]);
+            if ($data['kind'] === 'bank_statement' && $was !== 'bank_statement') {
+                // You said it's a bank statement: its lines are read for importing (nothing is imported yet).
+                $document->statementRead?->update(['dismissed_at' => null]);
+                app(StatementReads::class)->prepare($document->fresh(), false);
+            } elseif ($was === 'bank_statement' && $data['kind'] !== 'bank_statement') {
+                // Not a statement after all: never spotted as one again.
+                StatementImportController::dismissRead($document->fresh(), 'You changed what kind of document it is');
+            }
         }
         if ($data['approve'] ?? false) {
             $document->update(['status' => 'new', 'error' => null]);
@@ -200,8 +232,19 @@ class DocumentController extends Controller
         return Storage::disk('local')->download($document->stored_path, $document->original_name);
     }
 
+    /** Whether a statement's lines (or an attachment's) count in Expend from an import, or are held for checking. */
+    private static function imported(Document $document): bool
+    {
+        return ImportBatch::query()->whereIn('document_id', [$document->id, ...$document->children()->pluck('id')->all()])
+            ->whereIn('status', ['committed', 'quarantined'])->exists();
+    }
+
     public function destroy(Document $document): RedirectResponse
     {
+        // The import keeps its lines' source either way, but the statement is the record of where they came from.
+        if (self::imported($document)) {
+            return back()->with('error', 'Lines from this statement are imported. Undo the import on the Imports page first, then delete it.');
+        }
         AuditLog::record('document.deleted', $document, $document->only(['original_name', 'sha256', 'source']));
         // A reply or remittance from this email is dealt with: its to-do item (keyed by the email) goes, and doesn't come
         // back under another key, and the Expend/Needs you label comes off at the next check.

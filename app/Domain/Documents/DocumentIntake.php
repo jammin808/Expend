@@ -7,6 +7,8 @@ use App\Domain\Calendar\InviteReader;
 use App\Domain\Gmail\AutoReads;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Jobs\OpportunityRules;
+use App\Domain\Statements\StatementReads;
+use App\Domain\Statements\StatementSpotter;
 use App\Jobs\ReadDocument;
 use App\Models\Document;
 use App\Models\Setting;
@@ -97,6 +99,7 @@ final class DocumentIntake
         } else {
             $extracted = TextExtractor::extract(Storage::disk('local')->path($path), $mime, $name);
             $document->update(['text' => $extracted['text'], 'text_status' => $extracted['status']]);
+            $statement = ! $invite && ! ($meta['held'] ?? false) && $this->spotStatement($document);
             if ($invite) {
                 try {
                     InviteReader::read($document);
@@ -126,12 +129,36 @@ final class DocumentIntake
         if (($meta['held'] ?? false) === false && ($meta['read'] ?? true) !== false && ! $invite && ! self::readByCaller($source, $parentId)) {
             if ($isEmail) {
                 $this->readOrSpot($document->fresh(), false, $auto);
+            } elseif ($statement ?? false) {
+                // A bank statement: its lines are read for importing (free, from its text), not by the per-page AI read.
             } elseif (self::aiReads($meta)) {
                 $this->queueRead($document, $auto);
             }
         }
 
         return $document->fresh();
+    }
+
+    /**
+     * A bank statement spotted by its words (Statements\StatementSpotter): filed as one, its lines read from its text
+     * (no AI, nothing imported), and labelled so the generic AI read passes it by. True when it was one.
+     */
+    private function spotStatement(Document $document): bool
+    {
+        try {
+            if (! StatementSpotter::looks($document)) {
+                return false;
+            }
+            StatementSpotter::mark($document);
+            app(StatementReads::class)->prepare($document->fresh(), false);
+            NotRead::mark($document->fresh(), NotRead::STATEMENT);
+
+            return true;
+        } catch (Throwable $e) {
+            report($e); // a statement that couldn't be read is still kept
+
+            return false;
+        }
     }
 
     /**

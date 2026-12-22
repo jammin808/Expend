@@ -3,21 +3,30 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Documents\DocumentIntake;
 use App\Domain\Fx\ExchangeRates;
 use App\Domain\Import\CsvReader;
 use App\Domain\Import\Importer;
 use App\Domain\Import\ImportProfile;
 use App\Domain\Import\ProfileDetector;
 use App\Domain\Import\RevolutImport;
-use App\Domain\Intel\Cycle\CycleRunner;
+use App\Domain\Statements\StatementAccount;
+use App\Domain\Statements\StatementAiReader;
+use App\Domain\Statements\StatementReads;
+use App\Domain\Statements\StatementSpotter;
 use App\Models\Account;
 use App\Models\BankTransaction;
+use App\Models\Document;
 use App\Models\ExchangeRate;
 use App\Models\ImportBatch;
+use App\Models\StatementRead;
+use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 use Throwable;
@@ -84,6 +93,8 @@ class ImportController extends Controller
                     'ok' => true, 'new' => $result['new'], 'duplicates' => $result['duplicates'], 'errors' => array_slice($result['errors'], 0, 20),
                     'error_count' => count($result['errors']), 'balance' => $result['balance'], 'first' => $result['first'], 'last' => $result['last'],
                     'sample' => $result['sample'], 'rows' => count($result['rows']),
+                    // Lines like a PDF statement's line a few days apart: skipped unless you tick them.
+                    'near_pdf' => $result['near_pdf'], 'near_pdf_rows' => $result['near_pdf_rows'],
                 ];
             } catch (Throwable $e) {
                 $preview = ['ok' => false, 'message' => $e->getMessage()];
@@ -98,6 +109,8 @@ class ImportController extends Controller
                 'duplicates' => $b->duplicate_count, 'first' => $b->first_date?->format('Y-m-d'), 'last' => $b->last_date?->format('Y-m-d'),
                 'balance_check' => $b->balance_check, 'balance_notes' => $b->balance_check_notes, 'status' => $b->status,
                 'review_note' => $b->review_note, 'at' => $b->created_at->format('Y-m-d H:i'),
+                // From a PDF statement: its document.
+                'document_id' => $b->document_id,
                 // The first rows of a held statement, so you can see what you'd be accepting.
                 'held_rows' => $b->status === 'quarantined'
                     ? BankTransaction::withoutGlobalScope('active')->where('import_batch_id', $b->id)->orderBy('id')->limit(15)
@@ -107,15 +120,19 @@ class ImportController extends Controller
             ]),
             'preview' => $preview,
             'dateFormats' => ImportProfile::DATE_FORMATS,
+            'statements' => self::statements(),
+            'aiAllowed' => StatementReads::aiAllowed(),
         ]);
     }
 
     /** Upload a file (or change how it's read) and show what importing would do. */
     public function preview(Request $request): RedirectResponse
     {
+        $pdf = $request->hasFile('file') && self::isPdf($request->file('file'));
         $data = $request->validate([
-            'file' => 'nullable|file|mimes:csv,txt,xlsx|max:20480',
-            'account_id' => 'required|integer|exists:accounts,id',
+            'file' => 'nullable|file|mimes:csv,txt,xlsx,pdf|max:20480',
+            // A PDF statement's account is chosen on its own page, where Expend may already know it.
+            'account_id' => [Rule::requiredIf(! $pdf), 'nullable', 'integer', 'exists:accounts,id'],
             'profile' => 'nullable|array',
             'rates' => 'nullable|array|max:24',
             'rates.*.currency' => 'required|string|size:3|alpha',
@@ -125,9 +142,13 @@ class ImportController extends Controller
         ], [
             'file.uploaded' => 'That file didn’t upload. Try again, or choose a smaller file.',
             'file.file' => 'That file didn’t upload. Try again, or choose a smaller file.',
-            'file.mimes' => 'Expend can’t read that kind of file. Choose a statement saved as CSV or Excel (.xlsx).',
+            'file.mimes' => 'Expend can’t read that kind of file. Choose a statement saved as CSV, Excel (.xlsx) or PDF.',
             'file.max' => 'That file is too big (20 MB at most).',
+            'account_id.required' => 'Choose the account this file is for.',
         ]);
+        if ($pdf) {
+            return $this->pdf($request);
+        }
         $account = Account::query()->findOrFail($data['account_id']);
         $pending = $request->session()->get('import');
         foreach ($data['rates'] ?? [] as $rate) {
@@ -168,6 +189,85 @@ class ImportController extends Controller
         return to_route('imports.index');
     }
 
+    private static function isPdf(UploadedFile $file): bool
+    {
+        return strtolower($file->getClientOriginalExtension()) === 'pdf' || $file->getMimeType() === 'application/pdf';
+    }
+
+    /**
+     * A PDF statement: kept in Documents, read (from its text, and with AI when reading isn't off), and shown on its
+     * own page to check and import. Nothing is imported until you press Import there.
+     */
+    private function pdf(Request $request): RedirectResponse
+    {
+        $file = $request->file('file');
+        try {
+            $doc = app(DocumentIntake::class)->store($file->get(), $file->getClientOriginalName(), 'application/pdf', 'upload', ['read' => false]);
+        } catch (Throwable $e) {
+            return back()->with('error', $file->getClientOriginalName().': '.$e->getMessage());
+        }
+        if ($doc->statementRead?->dismissed_at) {
+            return to_route('imports.statements.show', $doc)->with('error', 'You said this PDF isn’t a bank statement. Press Read it as a statement anyway if it is one.');
+        }
+        if (! StatementSpotter::looks($doc)) {
+            return to_route('imports.statements.show', $doc)->with('error', $doc->text_status !== 'extracted'
+                ? StatementReads::SCAN
+                : 'That PDF doesn’t look like a bank statement. It’s kept in Documents. Press Read it as a statement anyway if it is one.');
+        }
+        StatementSpotter::mark($doc);
+        $read = app(StatementReads::class)->prepare($doc->fresh(), StatementReads::aiAllowed());
+
+        return to_route('imports.statements.show', $doc)->with($read->status === 'read' ? 'success' : 'error', match ($read->status) {
+            'read', 'partial' => 'Read '.count($read->lines ?? []).' lines. Check them, then press Import.',
+            'waiting_budget' => StatementAiReader::BUDGET_WORDS,
+            default => $read->error ?: 'Expend couldn’t read its lines from the text.',
+        });
+    }
+
+    /**
+     * Statements waiting to import, each with what it needs next, and the gaps between the statements you have: a
+     * month missing, or a closing balance that isn't the next statement's opening.
+     *
+     * @return array{list:list<array>, gaps:list<string>, ai_reads:int, about_pence:int}
+     */
+    public static function statements(): array
+    {
+        $waiting = StatementReads::waiting();
+        $aiReads = 0;
+        $usd = 0.0;
+        $list = $waiting->map(function (Document $d) use (&$aiReads, &$usd) {
+            $r = $d->statementRead;
+            $needs = StatementReads::needs($r);
+            if (in_array($needs, ['ai_read', 'budget'], true) && ! StatementReads::aiFailed($r)) {
+                $aiReads++;
+                $usd += StatementAiReader::likelyCostUsd($d->text);
+            }
+            $chosen = $r ? StatementAccount::candidates($r) : null;
+
+            return ['document_id' => $d->id, 'name' => $d->original_name, 'period' => ['start' => $r?->period_start?->format('Y-m-d'), 'end' => $r?->period_end?->format('Y-m-d')],
+                'bank' => $r?->bank, 'last4' => $r?->account_last4,
+                'account' => $chosen && $chosen['chosen'] ? Account::query()->whereKey($chosen['chosen'])->value('name') : null,
+                'lines' => count($r->lines ?? []), 'check' => $r?->check_status, 'needs' => $needs, 'error' => $r?->error];
+        })->values()->all();
+
+        // Gaps, among every statement read (imported or not), account by account.
+        $gaps = [];
+        $reads = StatementRead::query()->whereNull('dismissed_at')->whereNotNull('period_start')->whereNotNull('period_end')->orderBy('period_start')->get();
+        foreach ($reads->groupBy(fn (StatementRead $r) => $r->account_last4 ?? '?') as $last4 => $group) {
+            $label = $last4 !== '?' ? " (account ending {$last4})" : '';
+            for ($i = 1; $i < $group->count(); $i++) {
+                [$a, $b] = [$group[$i - 1], $group[$i]];
+                if ($b->period_start->gt($a->period_end->copy()->addDays(5))) {
+                    $gaps[] = 'No statement from '.$a->period_end->copy()->addDay()->format('j M Y').' to '.$b->period_start->copy()->subDay()->format('j M Y').$label.'.';
+                } elseif ($a->closing_pence !== null && $b->opening_pence !== null && $a->closing_pence !== $b->opening_pence) {
+                    $gaps[] = 'The statement to '.$a->period_end->format('j M Y').' closes at '.Money::format($a->closing_pence).', but the next opens at '.Money::format($b->opening_pence).$label.'.';
+                }
+            }
+        }
+
+        return ['list' => $list, 'gaps' => $gaps, 'ai_reads' => $aiReads, 'about_pence' => $aiReads ? StatementAiReader::aboutPence($usd) : 0];
+    }
+
     /**
      * A rate you enter where HMRC has none (or couldn't be reached): used for every line in that currency and month
      * that has no sterling figure of its own, and recorded in the audit log.
@@ -206,7 +306,8 @@ class ImportController extends Controller
         }
 
         try {
-            $batch = $this->importer->commit(Account::query()->findOrFail($pending['account_id']), $pending['path'], $pending['filename'], ImportProfile::fromArray($pending['profile']));
+            $batch = $this->importer->commit(Account::query()->findOrFail($pending['account_id']), $pending['path'], $pending['filename'], ImportProfile::fromArray($pending['profile']),
+                $request->boolean('include_near_pdf'));
         } catch (Throwable $e) {
             return to_route('imports.index')->with('error', $e->getMessage());
         }
@@ -281,32 +382,15 @@ class ImportController extends Controller
         }
         self::check([$batch]);
 
-        return back()->with('success', $count === 1 ? 'Restored 1 transaction, with your decision on it.' : "Restored {$count} transactions, with your decisions on them.");
+        $left = $this->importer->leftOut;
+
+        return back()->with('success', ($count === 1 ? 'Restored 1 transaction, with your decision on it.' : "Restored {$count} transactions, with your decisions on them.")
+            .($left ? ' '.($left === 1 ? '1 was' : "{$left} were").' left out: '.($left === 1 ? 'it’s' : 'they’re').' in Expend from another import since.' : ''));
     }
 
-    /**
-     * After statements come in, the cycle looks at what they change (an import run: gaps, duplicates, held statements,
-     * findings dealt with by the import), in the worker, when it's on or in trial. Never in the way of the import itself.
-     *
-     * @param  list<ImportBatch>  $batches
-     */
+    /** The cycle's look at what these imports change (Importer::requestCheck). @param list<ImportBatch> $batches */
     private static function check(array $batches): void
     {
-        $batches = array_values(array_filter($batches, fn ($b) => $b instanceof ImportBatch && $b->id));
-        if ($batches === []) {
-            return;
-        }
-        try {
-            $scope = [];
-            foreach ($batches as $b) {
-                $scope[] = 'batch:'.$b->id;
-                if ($b->account_id) {
-                    $scope[] = 'acct:'.$b->account_id;
-                }
-            }
-            app(CycleRunner::class)->request('import', 'import:batch:'.$batches[0]->id.':'.now()->format('His'), array_values(array_unique($scope)));
-        } catch (Throwable $e) {
-            report($e);
-        }
+        Importer::requestCheck($batches);
     }
 }

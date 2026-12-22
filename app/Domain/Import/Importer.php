@@ -4,17 +4,22 @@ namespace App\Domain\Import;
 
 use App\Domain\Audit\AuditLog;
 use App\Domain\Intel\AuditContext;
+use App\Domain\Intel\Cycle\CycleRunner;
 use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Matching\MerchantKey;
 use App\Domain\Matching\Suggester;
 use App\Domain\Matching\TransferPairer;
 use App\Domain\Quick\ReceiptAttacher;
+use App\Domain\Statements\SourceOverlap;
+use App\Domain\Statements\StatementImport;
 use App\Models\Account;
 use App\Models\Allocation;
 use App\Models\BankTransaction;
 use App\Models\ImportBatch;
+use App\Models\StatementBalance;
 use App\Models\TaxYear;
 use App\Support\UkTaxYear;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -29,7 +34,7 @@ final class Importer
      *
      * @return array{rows:list<NormalizedRow>, errors:list<string>, new:int, duplicates:int, balance:array, first:?string, last:?string, sample:list<array>}
      */
-    public function preview(Account $account, string $path, ImportProfile $profile): array
+    public function preview(Account $account, string $path, ImportProfile $profile, bool $includeNearPdf = false): array
     {
         $csv = CsvReader::read($path);
         $problems = $profile->problems($csv['headers']);
@@ -38,7 +43,7 @@ final class Importer
         }
 
         ['rows' => $rows, 'errors' => $errors] = RowNormalizer::normalize($profile, $csv['rows']);
-        $plan = $this->plan($account, $rows);
+        $plan = $this->plan($account, $rows, skipNearPdf: ! $includeNearPdf);
         $dates = array_map(fn (NormalizedRow $r) => $r->effectiveDate()->format('Y-m-d'), $rows);
         $errors = array_merge($errors, $plan['locked'] ? ["{$plan['locked']} rows fall in a locked tax year (".implode(', ', $plan['locked_years']).'). Unlock it first, or import a file without those dates.'] : []);
         sort($dates);
@@ -49,6 +54,12 @@ final class Importer
             'new' => count($plan['new']),
             'duplicates' => $plan['duplicates'],
             'locked' => $plan['locked'],
+            // Lines like a line already imported from a PDF statement, a day or a few apart: skipped unless you tick them.
+            'near_pdf' => count($plan['near']),
+            'near_pdf_rows' => array_map(fn (array $n) => [
+                'date' => $n['row']->effectiveDate()->format('Y-m-d'), 'description' => $n['row']->description, 'amount_pence' => $n['row']->amountPence,
+                'pdf_date' => $n['day'],
+            ], array_slice($plan['near'], 0, 20)),
             'balance' => BalanceCheck::run($rows),
             'first' => $dates[0] ?? null,
             'last' => $dates ? end($dates) : null,
@@ -64,13 +75,18 @@ final class Importer
         ];
     }
 
-    public function commit(Account $account, string $path, string $originalName, ImportProfile $profile): ImportBatch
+    /**
+     * @param  bool  $includeNearPdf  import too the lines like a PDF statement's line a few days apart (your tick);
+     *                                otherwise they're skipped as the same payment
+     */
+    public function commit(Account $account, string $path, string $originalName, ImportProfile $profile, bool $includeNearPdf = false): ImportBatch
     {
-        $preview = $this->preview($account, $path, $profile);
+        $preview = $this->preview($account, $path, $profile, $includeNearPdf);
         if ($preview['errors']) {
             throw new RuntimeException('Fix these rows first: '.implode(' ', array_slice($preview['errors'], 0, 5)));
         }
-        $batch = $this->store($account, $preview['rows'], $path, $originalName, $profile->toArray(), $preview['balance'], $preview['first'], $preview['last']);
+        $batch = $this->store($account, $preview['rows'], $path, $originalName, $profile->toArray(), $preview['balance'], $preview['first'], $preview['last'],
+            skipNearPdf: ! $includeNearPdf);
         if ($batch->status !== 'quarantined') {
             $this->afterImport($batch);
         }
@@ -83,26 +99,36 @@ final class Importer
      * balance doesn't add up is held back: its rows are kept but count nowhere until you accept it (with a reason)
      * or discard it.
      *
+     * A PDF statement (StatementImport) passes no profile, so the account's saved CSV layout is left as it is, and its
+     * document: the lines it already matched in Expend from another source ($matchedElsewhere) count as duplicates.
+     *
+     * With $skipNearPdf (a CSV you previewed), a row like a PDF statement's line a few days apart is skipped too, as
+     * the preview said; a sync or other import without a preview imports it.
+     *
      * @param  list<NormalizedRow>  $rows
      */
-    public function store(Account $account, array $rows, string $path, string $originalName, array $profile, array $balance, ?string $first, ?string $last): ImportBatch
+    public function store(Account $account, array $rows, string $path, string $originalName, ?array $profile, array $balance, ?string $first, ?string $last, ?int $documentId = null, int $matchedElsewhere = 0, bool $skipNearPdf = false): ImportBatch
     {
         $sha = hash_file('sha256', $path);
-        $stored = 'imports/'.$sha.'.csv';
+        $stored = 'imports/'.$sha.(strtolower(pathinfo($originalName, PATHINFO_EXTENSION)) === 'pdf' ? '.pdf' : '.csv');
         Storage::disk('local')->put($stored, file_get_contents($path));
         $quarantine = $balance['status'] === 'failed';
 
-        return DB::transaction(function () use ($account, $rows, $sha, $stored, $originalName, $profile, $quarantine, $balance, $first, $last) {
-            $plan = $this->plan($account, $rows);
+        return DB::transaction(function () use ($account, $rows, $sha, $stored, $originalName, $profile, $quarantine, $balance, $first, $last, $documentId, $matchedElsewhere, $skipNearPdf) {
+            // A PDF's lines were matched against every source already (SourceOverlap); anything else is also checked
+            // against lines imported from a PDF statement.
+            $plan = $this->plan($account, $rows, againstPdf: $documentId === null, skipNearPdf: $skipNearPdf);
 
             $batch = ImportBatch::create([
                 'account_id' => $account->id,
+                'document_id' => $documentId,
+                'source' => $documentId !== null ? 'pdf' : null,
                 'original_filename' => $originalName,
                 'file_sha256' => $sha,
                 'stored_path' => $stored,
-                'row_count' => count($rows),
+                'row_count' => count($rows) + $matchedElsewhere,
                 'imported_count' => count($plan['new']),
-                'duplicate_count' => $plan['duplicates'],
+                'duplicate_count' => $plan['duplicates'] + count($plan['near']) + $matchedElsewhere,
                 'first_date' => $first,
                 'last_date' => $last,
                 'balance_check' => $balance['status'],
@@ -143,12 +169,14 @@ final class Importer
                 ]);
             }
 
-            $account->forceFill(['import_profile' => $profile])->save();
+            if ($profile !== null) {
+                $account->forceFill(['import_profile' => $profile])->save();
+            }
 
             AuditLog::record($quarantine ? 'import.quarantined' : 'import.committed', $batch, null, [
                 'account' => $account->name, 'file' => $originalName, 'imported' => count($plan['new']),
-                'duplicates' => $plan['duplicates'], 'balance_check' => $balance['status'],
-            ]);
+                'duplicates' => $plan['duplicates'] + count($plan['near']) + $matchedElsewhere, 'balance_check' => $balance['status'],
+            ] + ($plan['near'] ? ['like_pdf_lines_skipped' => count($plan['near'])] : []) + ($documentId !== null ? ['source' => 'pdf', 'document_id' => $documentId, 'matched_elsewhere' => $matchedElsewhere] : []));
 
             return $batch;
         });
@@ -187,8 +215,13 @@ final class Importer
 
         $activated = DB::transaction(function () use ($batch, $rows, $reason) {
             $activated = 0;
+            // A PDF statement's lines may have come in from another source while it was held (a Starling sync, a CSV),
+            // and a CSV's or sync's lines from a PDF statement: the same payments under other words, so they're left
+            // reversed rather than doubled.
+            $elsewhere = $this->otherSourcePartners($batch, $rows);
             foreach ($rows as $tx) {
-                $taken = BankTransaction::query()->where('account_id', $tx->account_id)->where('fingerprint', $tx->fingerprint)->where('occurrence', $tx->occurrence)->exists();
+                $taken = isset($elsewhere[$tx->id])
+                    || BankTransaction::query()->where('account_id', $tx->account_id)->where('fingerprint', $tx->fingerprint)->where('occurrence', $tx->occurrence)->exists();
                 $tx->forceFill($taken ? ['state' => 'reversed', 'live' => null] : ['state' => 'active', 'live' => true])->saveQuietly();
                 $activated += $taken ? 0 : 1;
             }
@@ -201,6 +234,67 @@ final class Importer
         $this->afterImport($batch);
 
         return $activated;
+    }
+
+    /**
+     * Lines of this import that are the same payment as a line now counting from the other kind of source: for a PDF
+     * statement's import, any other import's line (pdfPartners); for a CSV, sync or Revolut import, a PDF statement's
+     * line with the same amount on the same day. Each counting line pairs with one of these.
+     *
+     * @param  Collection<int, BankTransaction>  $rows
+     * @return array<int, true> the ids of this import's lines that are already counting from elsewhere
+     */
+    private function otherSourcePartners(ImportBatch $batch, $rows): array
+    {
+        if ($batch->source === 'pdf') {
+            return $this->pdfPartners($batch, $rows);
+        }
+        $account = Account::query()->find($batch->account_id);
+        $pdfLines = $account ? self::pdfLines($account) : [];
+        $paired = [];
+        foreach ($pdfLines ? $rows : [] as $tx) {
+            if (self::takePdf($pdfLines, (int) $tx->amount_pence, array_filter([$tx->posted_on?->format('Y-m-d'), $tx->transaction_on?->format('Y-m-d')]))) {
+                $paired[$tx->id] = true;
+            }
+        }
+
+        return $paired;
+    }
+
+    /**
+     * Held lines of a PDF statement that are the same payment as a line now counting from another import: the same
+     * account, amount and day (as posted, or as made). Each counting line pairs with one held line.
+     *
+     * @param  Collection<int, BankTransaction>  $rows
+     * @return array<int, true> the held lines' ids
+     */
+    private function pdfPartners(ImportBatch $batch, $rows): array
+    {
+        if ($rows->isEmpty()) {
+            return [];
+        }
+        $from = $rows->min('posted_on')->format('Y-m-d');
+        $to = $rows->max('posted_on')->format('Y-m-d');
+        $active = BankTransaction::query()->where('account_id', $batch->account_id)->where('import_batch_id', '!=', $batch->id)
+            ->where(fn ($q) => $q->whereBetween('posted_on', [$from, $to])->orWhereBetween('transaction_on', [$from, $to]))
+            ->orderBy('id')->get(['id', 'posted_on', 'transaction_on', 'amount_pence']);
+        $used = [];
+        $paired = [];
+        foreach ($rows as $tx) {
+            $day = $tx->posted_on->format('Y-m-d');
+            foreach ($active as $other) {
+                if (isset($used[$other->id]) || (int) $other->amount_pence !== (int) $tx->amount_pence) {
+                    continue;
+                }
+                if ($other->posted_on?->format('Y-m-d') === $day || $other->transaction_on?->format('Y-m-d') === $day) {
+                    $used[$other->id] = true;
+                    $paired[$tx->id] = true;
+                    break;
+                }
+            }
+        }
+
+        return $paired;
     }
 
     /**
@@ -272,10 +366,17 @@ final class Importer
         $rows = $this->rows($batch, 'reversed');
         $this->assertUnlocked($rows);
 
-        return DB::transaction(function () use ($batch, $rows, $reason) {
+        $this->leftOut = 0;
+        $restored = DB::transaction(function () use ($batch, $rows, $reason) {
             $restored = 0;
+            // Imported since from the other kind of source (a PDF statement for a CSV, a CSV or sync for a PDF), under
+            // other words: that copy stays, and this one stays undone.
+            $elsewhere = $this->otherSourcePartners($batch, $rows);
             foreach ($rows as $tx) {
-                if (BankTransaction::query()->where('account_id', $tx->account_id)->where('fingerprint', $tx->fingerprint)->where('occurrence', $tx->occurrence)->exists()) {
+                if (isset($elsewhere[$tx->id])
+                    || BankTransaction::query()->where('account_id', $tx->account_id)->where('fingerprint', $tx->fingerprint)->where('occurrence', $tx->occurrence)->exists()) {
+                    $this->leftOut++;
+
                     continue; // imported again from another statement since: that copy stays
                 }
                 // Re-pair a card bill or transfer with the same partner, if it's still free; otherwise the pairer looks
@@ -293,11 +394,20 @@ final class Importer
             }
             app(TransferPairer::class)->pairAll([$batch->id]);
             $batch->update(['status' => 'committed', 'review_note' => 'Restored: '.$reason]);
-            AuditLog::record('import.restored', $batch, ['status' => 'reverted'], ['status' => 'committed', 'restored' => $restored], $reason);
+            AuditLog::record('import.restored', $batch, ['status' => 'reverted'], ['status' => 'committed', 'restored' => $restored, 'left_out' => $this->leftOut], $reason);
 
             return $restored;
         });
+        // A PDF statement's balances, taken away when it was undone, are back with it.
+        if ($batch->source === 'pdf' && ($read = $batch->document?->statementRead) && ($account = Account::query()->find($batch->account_id))) {
+            StatementImport::balances($read, $account, $batch);
+        }
+
+        return $restored;
     }
+
+    /** How many lines the last restore left undone, because they're in Expend from another import since. */
+    public int $leftOut = 0;
 
     /** The two sides of one currency exchange: both exchanges, the same start time or Revolut ID, moving opposite ways. */
     private static function sameExchange(BankTransaction $a, BankTransaction $b): bool
@@ -369,6 +479,13 @@ final class Importer
             BankTransaction::withoutGlobalScope('active')->whereIn('id', $ids)->update(['state' => 'reversed', 'live' => null]);
             $batch->update(['status' => 'reverted', 'review_note' => $reason]);
             AuditLog::record('import.reverted', $batch, ['transactions' => $ids->count(), 'confirmed_decisions_voided' => $confirmed], null, $reason);
+            // The balances a PDF statement's import added go with it (they'd check the account against the wrong
+            // statement if it was the wrong account); a restore adds them again.
+            foreach (StatementBalance::query()->where('import_batch_id', $batch->id)->get() as $b) {
+                $b->delete();
+                AuditLog::record('account.balance_removed', 'Account', ['as_of' => $b->as_of->format('Y-m-d'), 'balance_pence' => (int) $b->balance_pence, 'note' => $b->note],
+                    null, 'Its statement’s import was undone: '.$reason, null, $b->account_id);
+            }
         });
     }
 
@@ -384,36 +501,148 @@ final class Importer
      * Decide which rows are new. Identical rows within one file are numbered (occurrence 1, 2, ...), so two genuine
      * £3.20 coffees on the same day both survive, but the same coffee in two overlapping statements is skipped.
      *
+     * A line already imported from a PDF statement has the bank's words as printed, which differ from a CSV's or the
+     * Starling feed's, so with $againstPdf a row is also a duplicate when a PDF line in the account has its amount and
+     * day (each PDF line standing for one row). Rows from another PDF never are: SourceOverlap matched those.
+     *
+     * A row with a PDF line's amount a few days from it (a card payment dated when it was made on one, and when it
+     * cleared on the other) may be the same payment: with $skipNearPdf it's left out as one ('near', which the preview
+     * shows for you to tick), otherwise it's new.
+     *
      * @param  list<NormalizedRow>  $rows
-     * @return array{new: list<NormalizedRow>, occurrences: list<int>, duplicates:int, locked:int, locked_years:list<string>}
+     * @return array{new: list<NormalizedRow>, occurrences: list<int>, duplicates:int, locked:int, locked_years:list<string>, near:list<array{row:NormalizedRow, day:string}>}
      */
-    private function plan(Account $account, array $rows): array
+    private function plan(Account $account, array $rows, bool $againstPdf = true, bool $skipNearPdf = false): array
     {
         $counts = [];
         $new = [];
         $occurrences = [];
         $duplicates = 0;
         $locked = 0;
+        $near = [];
         $lockedYears = TaxYear::query()->whereNotNull('locked_at')->pluck('label')->all();
         $hitYears = [];
+        $pdfLines = $againstPdf ? self::pdfLines($account) : [];
 
-        foreach ($rows as $row) {
+        // Pass 1: already in Expend (the same row, or a PDF line on the same day).
+        $seen = [];
+        foreach ($rows as $i => $row) {
             $fp = $row->fingerprint($account->id);
             $counts[$fp] = ($counts[$fp] ?? 0) + 1;
             $exists = BankTransaction::query()
                 ->where('account_id', $account->id)->where('fingerprint', $fp)->where('occurrence', $counts[$fp])->exists();
+            if (! $exists && $pdfLines) {
+                $exists = self::takePdfLine($pdfLines, $row);
+            }
+            $seen[$i] = [$exists, $counts[$fp]];
+        }
+        // Pass 2: like a PDF line left over, a few days apart.
+        $nearDays = [];
+        foreach ($rows as $i => $row) {
+            if (! $seen[$i][0] && $pdfLines && ($day = self::takeNearPdfLine($pdfLines, $row)) !== null) {
+                $nearDays[$i] = $day;
+            }
+        }
+
+        foreach ($rows as $i => $row) {
+            [$exists, $occurrence] = $seen[$i];
             if ($exists) {
                 $duplicates++;
+            } elseif (isset($nearDays[$i]) && $skipNearPdf) {
+                $near[] = ['row' => $row, 'day' => $nearDays[$i]];
             } elseif (in_array($year = UkTaxYear::fromDate($row->effectiveDate())->label(), $lockedYears, true)) {
                 $locked++;
                 $hitYears[$year] = true;
             } else {
                 $new[] = $row;
-                $occurrences[] = $counts[$fp];
+                $occurrences[] = $occurrence;
             }
         }
 
-        return ['new' => $new, 'occurrences' => $occurrences, 'duplicates' => $duplicates, 'locked' => $locked, 'locked_years' => array_keys($hitYears)];
+        return ['new' => $new, 'occurrences' => $occurrences, 'duplicates' => $duplicates, 'locked' => $locked, 'locked_years' => array_keys($hitYears), 'near' => $near];
+    }
+
+    /**
+     * The account's counting lines that came from a PDF statement, by amount: [amount => [[id, day], ...]].
+     *
+     * @return array<int, list<array{0:int, 1:string}>>
+     */
+    private static function pdfLines(Account $account): array
+    {
+        $out = [];
+        BankTransaction::query()->where('account_id', $account->id)
+            ->whereIn('import_batch_id', ImportBatch::query()->where('source', 'pdf')->select('id'))
+            ->orderBy('id')->get(['id', 'posted_on', 'amount_pence'])
+            ->each(function (BankTransaction $t) use (&$out) {
+                $out[(int) $t->amount_pence][] = [$t->id, $t->posted_on->format('Y-m-d')];
+            });
+
+        return $out;
+    }
+
+    /** Use up the first PDF line with this row's amount on its posted or made day; true when there was one. */
+    private static function takePdfLine(array &$pdfLines, NormalizedRow $row): bool
+    {
+        return self::takePdf($pdfLines, $row->amountPence, array_filter([$row->postedOn->format('Y-m-d'), $row->transactionOn?->format('Y-m-d')]));
+    }
+
+    /** @param list<string> $days */
+    private static function takePdf(array &$pdfLines, int $amount, array $days): bool
+    {
+        foreach ($pdfLines[$amount] ?? [] as $i => [$id, $day]) {
+            if (in_array($day, $days, true)) {
+                unset($pdfLines[$amount][$i]);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Use up the nearest PDF line with this row's amount within SourceOverlap::NEAR_DAYS days; its day, or null. */
+    private static function takeNearPdfLine(array &$pdfLines, NormalizedRow $row): ?string
+    {
+        $days = array_filter([$row->postedOn, $row->transactionOn]);
+        $best = null;
+        foreach ($pdfLines[$row->amountPence] ?? [] as $i => [$id, $day]) {
+            $apart = min(array_map(fn ($d) => (int) abs(CarbonImmutable::parse($d->format('Y-m-d'))->diffInDays(CarbonImmutable::parse($day))), $days));
+            if ($apart <= SourceOverlap::NEAR_DAYS && ($best === null || $apart < $best[1])) {
+                $best = [$i, $apart, $day];
+            }
+        }
+        if ($best === null) {
+            return null;
+        }
+        unset($pdfLines[$row->amountPence][$best[0]]);
+
+        return $best[2];
+    }
+
+    /**
+     * After statements come in, the cycle looks at what they change (an import run: gaps, duplicates, held statements,
+     * findings dealt with by the import), in the worker, when it's on or in trial. Never in the way of the import itself.
+     *
+     * @param  list<ImportBatch>  $batches
+     */
+    public static function requestCheck(array $batches): void
+    {
+        $batches = array_values(array_filter($batches, fn ($b) => $b instanceof ImportBatch && $b->id));
+        if ($batches === []) {
+            return;
+        }
+        try {
+            $scope = [];
+            foreach ($batches as $b) {
+                $scope[] = 'batch:'.$b->id;
+                if ($b->account_id) {
+                    $scope[] = 'acct:'.$b->account_id;
+                }
+            }
+            app(CycleRunner::class)->request('import', 'import:batch:'.$batches[0]->id.':'.now()->format('His'), array_values(array_unique($scope)));
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /** @return array{transacted_time:?string, place:?string, card_last4:?string, payment_type:?string} */

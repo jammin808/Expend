@@ -12,6 +12,10 @@ use App\Domain\Jobs\OpportunityRules;
 use App\Domain\Quick\QuickEntries;
 use App\Domain\Quick\QuickTelegram;
 use App\Domain\Quick\QuickText;
+use App\Domain\Statements\StatementAccount;
+use App\Domain\Statements\StatementAiReader;
+use App\Domain\Statements\StatementImport;
+use App\Domain\Statements\StatementReads;
 use App\Domain\Todo\ChangedSince;
 use App\Domain\Todo\Dismissals;
 use App\Domain\Todo\FindingsRegistry;
@@ -19,11 +23,13 @@ use App\Domain\Todo\Fingerprints;
 use App\Domain\Todo\TodoActions;
 use App\Domain\Todo\TodoList;
 use App\Jobs\ReadDocument;
+use App\Models\Account;
 use App\Models\AssistantLog;
 use App\Models\Document;
 use App\Models\Finding;
 use App\Models\Opportunity;
 use App\Models\Setting;
+use App\Models\StatementRead;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -722,6 +728,9 @@ final class Telegram
                 if (Setting::get('ai_extraction') !== 'off' && AiConfig::ready()) {
                     self::reply($chatId, "Got {$document->original_name}. Reading it now…");
                     ReadDocument::dispatch($document->id, $chatId);
+                } elseif ($document->kind === 'bank_statement' && $document->statementRead) {
+                    // Spotted as a bank statement as it came in, and its lines read from its text: no AI needed.
+                    self::reply($chatId, self::statementSummary($document->statementRead));
                 } else {
                     self::reply($chatId, 'Saved. If it’s a receipt, send the amount and what it was, for example £12.50 parking.');
                 }
@@ -862,6 +871,65 @@ final class Telegram
         } catch (Throwable $e) {
             report($e);
         }
+    }
+
+    /**
+     * What the bot says about a bank statement you sent: what it is, how many lines are new, whether it adds up, and
+     * the link to check and import it. Nothing is imported from Telegram: the press is in the app.
+     */
+    public static function statementReply(Document $document, StatementRead $read, string $chatId): void
+    {
+        self::reply($chatId, self::statementSummary($read));
+    }
+
+    public static function statementSummary(StatementRead $r): string
+    {
+        $url = url('/imports/statements/'.$r->document_id);
+        $candidates = StatementAccount::candidates($r);
+        $account = $candidates['chosen'] ? Account::query()->find($candidates['chosen']) : null;
+        $head = 'This looks like a bank statement'.($account ? ' for '.$account->name : ($r->bank ? ' from '.$r->bank : ''))
+            .($r->account_last4 ? ' (account ending '.$r->account_last4.')' : '').(($period = self::period($r)) ? ', '.$period : '').'.';
+        $needs = StatementReads::needs($r);
+        if ($needs === 'cannot') {
+            return $head.' '.$r->error;
+        }
+        if ($needs === 'budget') {
+            return $head.' '.StatementAiReader::BUDGET_WORDS.' Then press Read with AI in the app: '.$url;
+        }
+        if ($needs === 'ai_read' && ! StatementReads::aiAllowed()) {
+            return $head.' Expend couldn’t read its lines from the text, and AI reading is off. Import the CSV from your bank, or turn AI reading on in Settings: '.url('/settings/integrations');
+        }
+        if ($needs === 'ai_read') {
+            return $head.' Expend couldn’t read its lines from the text. Press Read with AI in the app: '.$url;
+        }
+        $n = count($r->lines ?? []);
+        $lines = $n.' '.($n === 1 ? 'line' : 'lines');
+        if (! $account) {
+            return $head.' '.$lines.'. Which account is it? Pick it in the app: '.$url;
+        }
+        $preview = app(StatementImport::class)->preview($r, $account);
+        $c = $preview['counts'];
+        $counts = $lines.', '.$c['same'].' already in Expend, '.$c['new'].' new.';
+        $check = $r->check_status === 'passed'
+            ? 'It adds up: opening '.Money::format($r->opening_pence).', closing '.Money::format($r->closing_pence).'.'
+            : 'It doesn’t add up'.($r->check_notes ? ': '.rtrim($r->check_notes, '.') : '').'. It would be held for you to check.';
+
+        return $head.' '.$counts.' '.$check.' Nothing is imported until you press Import: '.$url;
+    }
+
+    /** "1–30 Apr 2024", or "29 Mar – 28 Apr 2024". */
+    private static function period(StatementRead $r): ?string
+    {
+        [$a, $b] = [$r->period_start, $r->period_end];
+        if (! $a || ! $b) {
+            return null;
+        }
+
+        return match (true) {
+            $a->format('Y-m') === $b->format('Y-m') => $a->format('j').'–'.$b->format('j M Y'),
+            $a->format('Y') === $b->format('Y') => $a->format('j M').' – '.$b->format('j M Y'),
+            default => $a->format('j M Y').' – '.$b->format('j M Y'),
+        };
     }
 
     /** The bot's @username, kept for the phone's note on iPhone ("share it to @…"): from getMe, once. */

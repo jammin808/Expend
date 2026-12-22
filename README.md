@@ -20,6 +20,9 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   is never overwritten by automation. Every change is in a tamper-evident history.
 - **Imports**: Starling, Amex and Capital One CSVs recognised automatically; any other bank by mapping its
   columns once. Re-importing or overlapping statements never duplicates. Running balances are checked.
+  PDF bank statements (sterling current accounts, with selectable text) too: read from their text (AI only when the
+  text isn't enough, every line checked word for word), shown line by line with what's already in Expend, and
+  imported only when you press Import. PDFs already among your documents are found and listed under Imports.
   Card-bill payments are paired as transfers so nothing is counted twice; HMRC payments are suggested as
   tax payments, never expenses. A statement whose running balance doesn't add up is **held for review**: its
   rows are kept but count nowhere (no Inbox, totals or tax) until you accept it with a reason or discard it.
@@ -414,7 +417,7 @@ Export CSV files for each account and import them under **Import**. Menu names c
 - **Amex**: Statements & activity › Download › CSV (choose "include all additional transaction details").
 - **Capital One**: Transactions › Download › CSV.
 
-Overlapping date ranges are fine. Import whole tax years at a time, then use the coverage grid on the tax
+A PDF statement works too when there's no CSV: upload it under **Import**. Overlapping date ranges are fine. Import whole tax years at a time, then use the coverage grid on the tax
 year page to spot missing months.
 
 ## Restoring a backup

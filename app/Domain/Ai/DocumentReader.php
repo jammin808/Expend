@@ -9,6 +9,7 @@ use App\Domain\Gmail\GmailClient;
 use App\Domain\Invoices\InvoiceService;
 use App\Domain\Jobs\JobDays;
 use App\Domain\Jobs\Opportunities;
+use App\Domain\Statements\StatementReads;
 use App\Domain\Text\Addresses;
 use App\Domain\Verification\Verifier;
 use App\Models\Document;
@@ -193,6 +194,15 @@ final class DocumentReader
                 $document->facts()->create($fact + ['work_job_id' => $document->work_job_id]);
             }
         });
+
+        // Read as a bank statement: its lines are read for importing (from its text, free; nothing is imported).
+        if ($kind === 'bank_statement') {
+            try {
+                app(StatementReads::class)->prepare($document->fresh(), false);
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
 
         AuditLog::record('document.read', $document, null, [
             'kind' => $kind, 'facts' => count($facts), 'unverified' => $extraction['unverified_count'], 'model' => $model, 'job' => $document->work_job_id,

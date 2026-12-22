@@ -103,13 +103,21 @@ class AccountController extends Controller
 
     private function validated(Request $request): array
     {
-        return $request->validate([
+        return $request->validate(self::rules());
+    }
+
+    /** What an account needs: also used when you add one from a PDF statement (StatementImportController). */
+    public static function rules(): array
+    {
+        return [
             // Long enough for the names a bank's own connection gives ("Starling " and the account's name there).
             'name' => 'required|string|max:255',
             'kind' => 'required|in:bank,credit_card',
             'provider' => 'nullable|in:starling,amex,capital_one,revolut,monzo,wise,paypal,other',
             'last4' => 'nullable|digits:4',
             'is_active' => 'boolean',
-        ]);
+        ];
     }
+
+    public const PROVIDERS = ['starling', 'amex', 'capital_one', 'revolut', 'monzo', 'wise', 'paypal', 'other'];
 }

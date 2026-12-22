@@ -80,8 +80,8 @@ class LockAndImportReasonMessagesTest extends TestCase
 
     public function test_a_file_that_isnt_a_statement_or_is_too_big_is_refused_plainly(): void
     {
-        $this->upload(UploadedFile::fake()->create('receipt.pdf', 40, 'application/pdf'))->assertRedirect('/imports')
-            ->assertSessionHasErrors(['file' => 'Expend can’t read that kind of file. Choose a statement saved as CSV or Excel (.xlsx).']);
+        $this->upload(UploadedFile::fake()->create('notes.docx', 40, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))->assertRedirect('/imports')
+            ->assertSessionHasErrors(['file' => 'Expend can’t read that kind of file. Choose a statement saved as CSV, Excel (.xlsx) or PDF.']);
         $this->upload(UploadedFile::fake()->create('statement.csv', 20481, 'text/csv'))
             ->assertSessionHasErrors(['file' => 'That file is too big (20 MB at most).']);
 

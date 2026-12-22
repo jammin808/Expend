@@ -6,8 +6,9 @@ import { NativeSelect } from '@/components/native-select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import AppLayout from '@/layouts/app-layout';
-import { money } from '@/lib/format';
+import { day, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { needsWords, statementPeriod, type DocumentStatement } from '@/types/statements';
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { AlertTriangle, CheckCircle2, Download, Sparkles, Trash2 } from 'lucide-react';
 
@@ -76,6 +77,35 @@ interface Props {
     jobs: { id: number; title: string; starts_on: string }[];
     kinds: Record<string, string>;
     aiReady: boolean;
+    /** Set when it's a bank statement: how its read stands, and the import made from it. */
+    statement: DocumentStatement | null;
+}
+
+/** A bank statement: import its lines (on the statement's own page), or what was imported from it. */
+function StatementCard({ id, s }: { id: number; s: DocumentStatement }) {
+    const period = statementPeriod(s.period);
+    const done = s.batch && (s.batch.status === 'committed' || s.batch.status === 'quarantined');
+    return (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
+            <span className="min-w-0">
+                <strong>Bank statement{period ? `, ${period}` : ''}.</strong>{' '}
+                {done && s.batch
+                    ? s.batch.status === 'quarantined'
+                        ? `Held for checking in ${s.batch.account} on ${day(s.batch.at)}. Accept it or discard it on the Imports page.`
+                        : `Imported into ${s.batch.account} on ${day(s.batch.at)} (${s.batch.imported} ${s.batch.imported === 1 ? 'line' : 'lines'}). Undo it on the Imports page.`
+                    : `${s.lines ? `${s.lines} ${s.lines === 1 ? 'line' : 'lines'} read. ` : ''}${needsWords[s.needs]}.`}
+            </span>
+            {done ? (
+                <Button variant="outline" className="h-10" asChild>
+                    <Link href="/imports">Go to Imports</Link>
+                </Button>
+            ) : (
+                <Button className="h-10" asChild>
+                    <Link href={`/imports/statements/${id}`}>Import as bank lines</Link>
+                </Button>
+            )}
+        </div>
+    );
 }
 
 function Verified({ ok, note }: { ok: boolean; note?: string | null }) {
@@ -90,7 +120,7 @@ function Verified({ ok, note }: { ok: boolean; note?: string | null }) {
     );
 }
 
-export default function DocumentShow({ document: d, jobs, kinds, aiReady }: Props) {
+export default function DocumentShow({ document: d, jobs, kinds, aiReady, statement }: Props) {
     const x = d.extraction;
     const newJob = useForm({
         title: x?.new_job?.title ?? '',
@@ -167,6 +197,8 @@ export default function DocumentShow({ document: d, jobs, kinds, aiReady }: Prop
                         </Button>
                     </div>
                 </div>
+
+                {statement && <StatementCard id={d.id} s={statement} />}
 
                 {d.status === 'held' && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm dark:bg-amber-950/30">

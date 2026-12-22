@@ -21,6 +21,8 @@ final class NotRead
 
     public const INVITE = 'A calendar file: read exactly, without AI.';
 
+    public const STATEMENT = 'A bank statement: its lines are read for importing (Imports).';
+
     public const NOT_WORK = 'A newsletter or an offer, not work: not worth an AI read.';
 
     /** The statuses a label may replace: never a read, a failure, a hold or a read waiting for the AI budget. */

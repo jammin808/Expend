@@ -18,6 +18,12 @@ final class AiConfig
      */
     public const TRAVEL_MODEL = 'claude-sonnet-5-5';
 
+    /**
+     * The model that reads a bank statement's lines when its text can't be read without AI (Statements\StatementAiReader):
+     * cheaper than the main one, as every line it gives is checked against the statement's own words and balances.
+     */
+    public const STATEMENT_MODEL = 'claude-sonnet-5-5';
+
     public static function apiKey(): ?string
     {
         return config('services.anthropic.key') ?: Setting::get('anthropic_api_key');

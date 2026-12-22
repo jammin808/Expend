@@ -19,6 +19,7 @@ class Document extends Model
         'booking' => 'Travel or hotel booking',
         'receipt' => 'Receipt',
         'invoice' => 'Invoice',
+        'bank_statement' => 'Bank statement',
         'email' => 'Email',
         'other' => 'Other',
         'unknown' => 'Not read yet',
@@ -52,6 +53,18 @@ class Document extends Model
     public function quickEntry(): HasOne
     {
         return $this->hasOne(QuickEntry::class);
+    }
+
+    /** What Expend read from it as a bank statement, if it is one. */
+    public function statementRead(): HasOne
+    {
+        return $this->hasOne(StatementRead::class);
+    }
+
+    /** Bank lines imported from it (a PDF statement), however that import stands now. */
+    public function importBatches(): HasMany
+    {
+        return $this->hasMany(ImportBatch::class);
     }
 
     public function isPdf(): bool
