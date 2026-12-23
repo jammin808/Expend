@@ -32,6 +32,108 @@ final class StatementCheck
         return ['status' => 'failed', 'notes' => $first['notes'], 'mismatch_line' => $first['line']];
     }
 
+    /**
+     * The one way the unsure lines can go so the statement adds up (by index into $lines: +1 money in, −1 money out),
+     * or null when no way does, more than one does, or there are too many lines to try (more than
+     * StatementTextParser::MAX_UNSURE). Only ever a suggestion: you press to use it.
+     *
+     * @param  list<StatementLine>  $lines  the lines checked (as run() takes them)
+     * @param  list<int>  $unsure  indexes into $lines whose direction isn't known
+     * @return array<int, int>|null
+     */
+    public static function settle(?int $opening, ?int $closing, array $lines, array $unsure, ?int $totalIn = null, ?int $totalOut = null): ?array
+    {
+        $unsure = array_values(array_unique($unsure));
+        sort($unsure);
+        $n = count($unsure);
+        if ($opening === null || $closing === null || $n === 0 || $n > StatementTextParser::MAX_UNSURE) {
+            return null;
+        }
+        $position = array_flip($unsure);
+        // Each order the statement may list in becomes a few sums: after the first m unsure lines (in that order),
+        // their amounts must come to a given figure for every balance printed there (and the closing balance) to hold.
+        $orders = [];
+        foreach ([array_keys($lines), array_reverse(array_keys($lines))] as $order) {
+            [$fixed, $seen, $needs, $seq, $possible] = [0, 0, [], [], true];
+            foreach ($order as $k => $i) {
+                if (isset($position[$i])) {
+                    $seen++;
+                    $seq[] = $position[$i];
+                } else {
+                    $fixed += $lines[$i]->amountPence;
+                }
+                $target = $lines[$i]->balancePence;
+                foreach (array_filter([$target, $k === count($order) - 1 ? $closing : null], fn ($t) => $t !== null) as $t) {
+                    $need = $t - $opening - $fixed;
+                    if (isset($needs[$seen]) && $needs[$seen] !== $need) {
+                        $possible = false;
+                    }
+                    $needs[$seen] = $need;
+                }
+            }
+            if ($possible) {
+                $orders[] = [$seq, $needs];
+            }
+        }
+        if ($orders === []) {
+            return null;
+        }
+        [$fixedIn, $fixedOut] = [0, 0];
+        foreach ($lines as $i => $l) {
+            if (! isset($position[$i])) {
+                $fixedIn += max(0, $l->amountPence);
+                $fixedOut += max(0, -$l->amountPence);
+            }
+        }
+        $abs = array_map(fn (int $i) => abs($lines[$i]->amountPence), $unsure);
+        $found = null;
+        for ($mask = 0; $mask < (1 << $n); $mask++) {
+            $vals = [];
+            [$in, $out] = [$fixedIn, $fixedOut];
+            for ($b = 0; $b < $n; $b++) {
+                $vals[$b] = ($mask >> $b) & 1 ? $abs[$b] : -$abs[$b];
+                $in += max(0, $vals[$b]);
+                $out += max(0, -$vals[$b]);
+            }
+            if (($totalIn !== null && $totalIn !== $in) || ($totalOut !== null && $totalOut !== $out)) {
+                continue;
+            }
+            $adds = false;
+            foreach ($orders as [$seq, $needs]) {
+                $prefix = [0];
+                foreach ($seq as $k => $b) {
+                    $prefix[$k + 1] = $prefix[$k] + $vals[$b];
+                }
+                $pass = true;
+                foreach ($needs as $m => $need) {
+                    if ($prefix[$m] !== $need) {
+                        $pass = false;
+                        break;
+                    }
+                }
+                if ($pass) {
+                    $adds = true;
+                    break;
+                }
+            }
+            if ($adds) {
+                if ($found !== null) {
+                    return null;
+                }
+                $found = $mask;
+            }
+        }
+        if ($found === null) {
+            return null;
+        }
+        $signs = [];
+        foreach ($unsure as $b => $i) {
+            $signs[$i] = ($found >> $b) & 1 ? 1 : -1;
+        }
+
+        return $signs;
+    }
+
     /** @return array{notes:string, line:?int}|null null when it adds up */
     private static function walk(int $opening, int $closing, array $lines, array $order): ?array
     {

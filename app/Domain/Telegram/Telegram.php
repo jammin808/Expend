@@ -896,6 +896,15 @@ final class Telegram
         if ($needs === 'budget') {
             return $head.' '.StatementAiReader::BUDGET_WORDS.' Then press Read with AI in the app: '.$url;
         }
+        if ($needs === 'covered') {
+            return $head.' You marked it done: everything on it is already in Expend.';
+        }
+        if ($needs === 'direction') {
+            $n = StatementReads::unsure($r);
+
+            return $head.' '.($n === 1 ? 'One line needs' : self::number($n).' lines need').' you to say money in or out. Open it in the app and press Money in or Money out on '
+                .($n === 1 ? 'it' : 'each').(StatementReads::aiAllowed() ? ', or press Read with AI there' : '').': '.$url;
+        }
         if ($needs === 'ai_read' && ! StatementReads::aiAllowed()) {
             return $head.' Expend couldn’t read its lines from the text, and AI reading is off. Import the CSV from your bank, or turn AI reading on in Settings: '.url('/settings/integrations');
         }
@@ -915,6 +924,12 @@ final class Telegram
             : 'It doesn’t add up'.($r->check_notes ? ': '.rtrim($r->check_notes, '.') : '').'. It would be held for you to check.';
 
         return $head.' '.$counts.' '.$check.' Nothing is imported until you press Import: '.$url;
+    }
+
+    /** "Two", "Ten", "12": a small count in words at the start of a sentence. */
+    private static function number(int $n): string
+    {
+        return ['Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'][$n - 2] ?? (string) $n;
     }
 
     /** "1–30 Apr 2024", or "29 Mar – 28 Apr 2024". */

@@ -91,6 +91,7 @@ class DocumentController extends Controller
 
         return [
             'status' => $read?->status, 'needs' => StatementReads::needs($read), 'lines' => count($read?->lines ?? []),
+            'covered' => $read?->covered_at ? ['at' => $read->covered_at->format('Y-m-d'), 'account' => $read->coveredAccount?->name] : null,
             'period' => ['start' => $read?->period_start?->format('Y-m-d'), 'end' => $read?->period_end?->format('Y-m-d')],
             'batch' => $batch ? ['id' => $batch->id, 'status' => $batch->status, 'account' => $batch->account?->name, 'imported' => $batch->imported_count,
                 'at' => $batch->created_at->format('Y-m-d')] : null,

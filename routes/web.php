@@ -139,6 +139,12 @@ Route::middleware(['auth'])->group(function () {
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
     Route::post('imports/statements/{document}/import', [StatementImportController::class, 'import'])->name('imports.statements.import')
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
+    Route::post('imports/statements/{document}/direction', [StatementImportController::class, 'direction'])->name('imports.statements.direction')
+        ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
+    Route::post('imports/statements/{document}/done', [StatementImportController::class, 'cover'])->name('imports.statements.cover')
+        ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
+    Route::post('imports/statements/{document}/not-done', [StatementImportController::class, 'uncover'])->name('imports.statements.uncover')
+        ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
     Route::post('imports/statements/{document}/not-a-statement', [StatementImportController::class, 'dismiss'])->name('imports.statements.dismiss')
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
     Route::post('imports/statements/{document}/hide', [StatementImportController::class, 'hide'])->name('imports.statements.hide')

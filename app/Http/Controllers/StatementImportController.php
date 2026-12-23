@@ -56,6 +56,9 @@ class StatementImportController extends Controller
     /** Read its lines with AI (your press), or read a PDF you say is a statement. */
     public function read(Document $document): RedirectResponse
     {
+        if ($document->statementRead?->covered_at && ! $document->statementRead->dismissed_at) {
+            return back()->with('error', 'You marked this statement as already in Expend. Press Not done after all first.');
+        }
         if (! $document->statementRead || $document->statementRead->dismissed_at) {
             $document->statementRead?->update(['dismissed_at' => null]);
             if ($document->kind !== 'bank_statement') {
@@ -102,7 +105,7 @@ class StatementImportController extends Controller
         $available = AiUsage::available('reading');
         foreach (StatementReads::waiting() as $doc) {
             $r = $doc->statementRead;
-            if (! in_array(StatementReads::needs($r), ['ai_read', 'budget'], true) || StatementReads::aiFailed($r)) {
+            if (! in_array(StatementReads::needs($r), ['ai_read', 'budget', 'direction'], true) || StatementReads::aiFailed($r)) {
                 continue;
             }
             // Only as many as the month's reading budget is likely to cover; each read checks it again before sending.
@@ -140,11 +143,20 @@ class StatementImportController extends Controller
 
     public function newAccount(Request $request, Document $document): RedirectResponse
     {
-        $data = $request->validate(AccountController::rules());
+        $data = $request->validate(AccountController::rules() + ['confirm_same_bank' => 'boolean']);
+        $sure = (bool) ($data['confirm_same_bank'] ?? false);
+        unset($data['confirm_same_bank']);
         if ($data['kind'] !== 'bank') {
             return back()->with('error', StatementReads::CARD);
         }
         $read = $document->statementRead ?? $this->reads->prepare($document, false);
+        // Another account at the statement's bank already: a new one only when you say so (lines already in that one
+        // aren't checked against the new one).
+        $same = StatementAccount::sameBank($read);
+        if ($same->isNotEmpty() && ! $sure) {
+            return back()->with('error', 'You already have '.StatementAccount::names($same).' at '.$read->bank.'. Choose '.($same->count() === 1 ? 'it' : 'one of them')
+                .' above, or say you want a new account as well.');
+        }
         $account = Account::query()->create($data + ['is_active' => true]);
         AuditLog::record('account.created', $account, null, $account->toArray(), 'From statement '.$document->original_name);
         StatementAccount::choose($read, $account, false);
@@ -175,6 +187,57 @@ class StatementImportController extends Controller
 
         return to_route('imports.index')->with('success', "Imported {$n} ".($n === 1 ? 'line' : 'lines')." from {$name} into {$batch->account->name}."
             .($dup ? ' '.$dup.' '.($dup === 1 ? 'was' : 'were').' already in Expend.' : ''));
+    }
+
+    /** You said which way a line's money went (Money in or Money out), or used Expend's suggestion. */
+    public function direction(Request $request, Document $document): RedirectResponse
+    {
+        $data = $request->validate(['line' => 'required|string|max:64|regex:/^[0-9a-f]{40}-\d{1,4}$/', 'direction' => 'required|in:in,out', 'suggested' => 'boolean'],
+            ['line.*' => 'That line isn’t on the statement any more. Reload the page.', 'direction.*' => 'Choose Money in or Money out.']);
+        $read = $document->statementRead;
+        if (! $read) {
+            return back()->with('error', 'Expend hasn’t read this statement yet. Reload the page.');
+        }
+        try {
+            $read = $this->reads->setDirection($read, $data['line'], $data['direction'], (bool) ($data['suggested'] ?? false));
+        } catch (RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+        $left = StatementReads::unsure($read);
+
+        return back()->with('success', ($data['direction'] === 'in' ? 'Saved as money in.' : 'Saved as money out.')
+            .($left > 0 ? ' '.($left === 1 ? '1 line still needs' : "{$left} lines still need").' you to say.'
+                : ($read->check_status === 'passed' ? ' It adds up now.' : ' It doesn’t add up yet: check the lines you set.')));
+    }
+
+    /** "Everything's already in Expend – mark it done": nothing new to import, so it leaves the waiting list. */
+    public function cover(Request $request, Document $document): RedirectResponse
+    {
+        $data = $request->validate(['account_id' => 'required|integer|exists:accounts,id', 'plan_hash' => 'required|string|max:64'],
+            ['account_id.required' => 'Choose the account this statement is for first.', 'account_id.exists' => 'That account is no longer there. Reload the page.']);
+        $read = $document->statementRead;
+        if (! $read) {
+            return back()->with('error', 'Expend hasn’t read this statement yet. Reload the page.');
+        }
+        try {
+            $this->import->cover($read, Account::query()->findOrFail($data['account_id']), $data['plan_hash']);
+        } catch (RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', "Marked done: everything on {$document->original_name} is already in Expend.");
+    }
+
+    /** "Not done after all": back on the waiting list. */
+    public function uncover(Document $document): RedirectResponse
+    {
+        $read = $document->statementRead;
+        if (! $read?->covered_at) {
+            return back()->with('error', 'This statement isn’t marked as done. Reload the page.');
+        }
+        StatementImport::uncover($read);
+
+        return back()->with('success', "{$document->original_name} is back on the list of statements waiting to import.");
     }
 
     /** "Not a bank statement": off the waiting list for good, and never spotted again. */
@@ -210,6 +273,11 @@ class StatementImportController extends Controller
     public static function dismissRead(Document $document, string $reason): void
     {
         $read = $document->statementRead ?? new StatementRead(['document_id' => $document->id, 'method' => 'text', 'status' => 'failed', 'lines' => []]);
+        // Not a statement, so not one that's all in Expend either.
+        if ($read->covered_at) {
+            StatementImport::uncover($read, $reason);
+            $read->refresh();
+        }
         $read->fill(['dismissed_at' => now()])->save();
         if ($document->kind === 'bank_statement') {
             $document->update(['kind' => 'other']);

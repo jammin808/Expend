@@ -401,6 +401,10 @@ final class Importer
         // A PDF statement's balances, taken away when it was undone, are back with it.
         if ($batch->source === 'pdf' && ($read = $batch->document?->statementRead) && ($account = Account::query()->find($batch->account_id))) {
             StatementImport::balances($read, $account, $batch);
+            // Imported again, so no longer one you marked as already all in Expend (never both at once).
+            if ($read->covered_at !== null) {
+                StatementImport::uncover($read, 'The import was brought back');
+            }
         }
 
         return $restored;

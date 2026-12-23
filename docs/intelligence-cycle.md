@@ -1379,6 +1379,15 @@ text read, `ai` for an AI read the owner pressed for or that ran where reading a
 `statement.account_chosen` (actor `rule` when one account's number ends like the statement's, `you` otherwise).
 Importing writes the usual `import.committed`/`import.quarantined` with `source: pdf`, `document_id` and
 `matched_elsewhere`, and `account.balance_added` (actor `system`) for a statement that adds up.
+The owner's own choices are kept through every re-read and never made for them: `statement.direction_set` (actor
+`you`; money in or out on a line the text couldn't tell, before and after with the read's status and check, reason
+"Used Expend's suggestion: it makes the statement add up" when **Use this** was pressed), `statement.covered` and
+`statement.uncovered` (actor `you`; "Everything's already in Expend – mark it done" and Not done after all, or
+cleared by "Not a bank statement" or by restoring an undone import of it, reason "The import was brought back").
+Marking done is refused unless the statement adds up with every line found in its text. Every read saves against
+the read taken again under a lock: the owner's latest money in or out choices are applied, and nothing is saved
+once the statement is imported or marked done. On an AI read a choice keeps that read's balances and period. The stale re-read in `ledger:find-statements` passes by a statement marked
+done, as it does an imported one, and re-applies money in or out choices to the lines they're for.
 
 ### 6.2 Budgets
 
@@ -1500,8 +1509,9 @@ The footer says what was checked, so discovery is visible even when nothing is w
 payments, 41 finished jobs, 2 filed years."
 
 The `imports` group gains **`statements:waiting`** (priority 2): "3 bank statements waiting to import", detail "Apr 2024
-to Jun 2024. Check each one and press Import." (plus how many need an AI read first), linking to
-`/imports#statements`. It goes when every statement is imported or marked not a statement; Snooze works as for any
+to Jun 2024. Check each one and press Import." (plus how many need you to say whether some lines were money in or
+out, and how many need an AI read first), linking to `/imports#statements`. It goes when every statement is
+imported, marked not a statement or marked done ("Everything's already in Expend"); Snooze works as for any
 item. A statement that can't be imported from PDF (a scan, a card or non-sterling statement) isn't counted: it stays
 on the Imports page with **Take it off this list**. It isn't in the findings vocabulary (`TodoGroupsDetector::TABLE`), so it has no grade.
 

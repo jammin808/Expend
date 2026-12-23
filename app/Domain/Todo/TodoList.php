@@ -575,8 +575,10 @@ final class TodoList
             $ends = $waiting->map(fn ($d) => $d->statementRead?->period_end)->filter();
             $range = $periods->isNotEmpty() ? $periods->min()->format('M Y').($ends->max()->format('M Y') !== $periods->min()->format('M Y') ? ' to '.$ends->max()->format('M Y') : '').'. ' : '';
             $ai = $waiting->filter(fn ($d) => StatementReads::needs($d->statementRead) === 'ai_read')->count();
+            $say = $waiting->filter(fn ($d) => StatementReads::needs($d->statementRead) === 'direction')->count();
             $add('imports', 2, 'statements:waiting', $n === 1 ? '1 bank statement waiting to import' : "{$n} bank statements waiting to import",
-                $range.'Check each one and press Import.'.($ai ? ' '.($ai === 1 ? '1 needs' : "{$ai} need").' an AI read first.' : ''), '/imports#statements');
+                $range.'Check each one and press Import.'.($say ? ' '.($say === 1 ? '1 needs' : "{$say} need").' you to say whether some lines were money in or out.' : '')
+                .($ai ? ' '.($ai === 1 ? '1 needs' : "{$ai} need").' an AI read first.' : ''), '/imports#statements');
         });
 
         // Issued invoices past their due date or never emailed, with what has come in for each (see received()).

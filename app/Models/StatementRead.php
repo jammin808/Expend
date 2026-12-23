@@ -19,6 +19,8 @@ class StatementRead extends Model
     protected $casts = [
         'lines' => 'array', 'period_start' => 'date', 'period_end' => 'date', 'opening_pence' => 'integer', 'closing_pence' => 'integer',
         'dismissed_at' => 'datetime', 'hidden_at' => 'datetime', 'cost_usd' => 'float',
+        // Your choices of money in or out, by line key (StatementReads::lineKey): 'in' or 'out'. Kept through re-reads.
+        'directions' => 'array', 'covered_at' => 'datetime', 'covered_account_id' => 'integer',
     ];
 
     public function document(): BelongsTo
@@ -29,5 +31,11 @@ class StatementRead extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class);
+    }
+
+    /** The account you said already holds every line ("Everything's already in Expend"). */
+    public function coveredAccount(): BelongsTo
+    {
+        return $this->belongsTo(Account::class, 'covered_account_id');
     }
 }

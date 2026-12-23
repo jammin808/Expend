@@ -4,8 +4,14 @@
  * (refusals, check notes, reasons) come from the server.
  */
 
-/** What a statement needs next before it can be imported. */
-export type StatementNeeds = 'ai_read' | 'cannot' | 'budget' | 'account' | 'check' | 'ready';
+/**
+ * What a statement needs next before it can be imported. direction: you to say money in or out on lines the text
+ * couldn't tell; covered: nothing, you said it's all in Expend already.
+ */
+export type StatementNeeds = 'ai_read' | 'direction' | 'cannot' | 'budget' | 'account' | 'check' | 'ready' | 'covered';
+
+/** Which way a line's money went. */
+export type StatementDirection = 'in' | 'out';
 
 export interface StatementMatch {
     id: number;
@@ -29,6 +35,14 @@ export interface StatementLineRow {
     state: 'new' | 'same' | 'maybe' | 'ungrounded';
     note: string | null;
     match: StatementMatch | null;
+    /** The line's key (its date, words and amount), kept through a re-read: what a choice of money in or out is saved by. */
+    key: string;
+    /** The text couldn't tell whether this was money in or out, and you haven't said. */
+    unsure: boolean;
+    /** Your choice of money in or out, where you made one (it can be changed until the statement is imported). */
+    direction: StatementDirection | null;
+    /** Where the statement's balances settle it: the way that makes it add up. Only a suggestion. */
+    suggest: StatementDirection | null;
 }
 
 export interface StatementAccountChoice {
@@ -59,6 +73,16 @@ export interface StatementPreview {
     missing: StatementMatch[];
     plan_hash: string;
     cost_usd: number | null;
+    /** Is this the right account? Warnings in words (same bank, lines already in another account); Import stays allowed. */
+    warnings: string[];
+    /** Your other open accounts at the statement's bank: adding a new account asks first while there are any. */
+    same_bank: { id: number; name: string }[];
+    /** How many of its lines are already in each of your other accounts. */
+    elsewhere: { account_id: number; name: string; count: number }[];
+    /** How many lines still need you to say money in or out. */
+    unsure: number;
+    /** You said everything on it is already in Expend ("mark it done"). */
+    covered: { at: string; account: string | null } | null;
     needs: StatementNeeds;
     dismissed: boolean;
     /** Taken off the waiting list (it can't be imported from PDF). */
@@ -89,11 +113,21 @@ export interface WaitingStatement {
     error: string | null;
 }
 
+/** A statement you said is already all in Expend. */
+export interface DoneStatement {
+    document_id: number;
+    name: string;
+    period: { start: string | null; end: string | null };
+    account: string | null;
+    at: string;
+}
+
 export interface WaitingStatements {
     list: WaitingStatement[];
     gaps: string[];
     ai_reads: number;
     about_pence: number;
+    done: DoneStatement[];
 }
 
 /** A statement as the document page shows it. */
@@ -102,6 +136,8 @@ export interface DocumentStatement {
     needs: StatementNeeds;
     lines: number;
     period: { start: string | null; end: string | null };
+    /** You said everything on it is already in Expend. */
+    covered: { at: string; account: string | null } | null;
     batch: { id: number; status: string; account: string | null; imported: number; at: string } | null;
 }
 
@@ -123,9 +159,11 @@ export function statementPeriod(p: { start: string | null; end: string | null })
 /** What a statement needs next, in words. */
 export const needsWords: Record<StatementNeeds, string> = {
     ai_read: 'Needs an AI read',
+    direction: 'Say money in or out',
     cannot: 'Can’t be imported',
     budget: 'Waiting for AI budget',
     account: 'Choose its account',
     check: 'Doesn’t add up',
     ready: 'Ready to import',
+    covered: 'Already in Expend',
 };

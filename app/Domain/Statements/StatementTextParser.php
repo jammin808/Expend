@@ -471,7 +471,7 @@ final class StatementTextParser
                     $item->note = null;
                 } else {
                     $item->amountPence = -abs($item->amountPence); // shown as money out until it's worked out
-                    $item->note = 'Expend couldn’t tell whether this was money in or out.';
+                    $item->note = StatementReads::UNSURE;
                 }
             }
         }

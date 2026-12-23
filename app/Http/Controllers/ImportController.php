@@ -238,7 +238,7 @@ class ImportController extends Controller
         $list = $waiting->map(function (Document $d) use (&$aiReads, &$usd) {
             $r = $d->statementRead;
             $needs = StatementReads::needs($r);
-            if (in_array($needs, ['ai_read', 'budget'], true) && ! StatementReads::aiFailed($r)) {
+            if (in_array($needs, ['ai_read', 'budget', 'direction'], true) && ! StatementReads::aiFailed($r)) {
                 $aiReads++;
                 $usd += StatementAiReader::likelyCostUsd($d->text);
             }
@@ -265,7 +265,15 @@ class ImportController extends Controller
             }
         }
 
-        return ['list' => $list, 'gaps' => $gaps, 'ai_reads' => $aiReads, 'about_pence' => $aiReads ? StatementAiReader::aboutPence($usd) : 0];
+        // Statements you said are already all in Expend: off the waiting list, still shown as done.
+        $done = StatementRead::query()->whereNotNull('covered_at')->whereNull('dismissed_at')
+            ->whereDoesntHave('document.importBatches', fn ($q) => $q->whereIn('status', StatementReads::LIVE_IMPORT))->with(['document', 'coveredAccount'])->orderByDesc('covered_at')->get()
+            ->filter(fn (StatementRead $r) => $r->document !== null)
+            ->map(fn (StatementRead $r) => ['document_id' => $r->document_id, 'name' => $r->document->original_name,
+                'period' => ['start' => $r->period_start?->format('Y-m-d'), 'end' => $r->period_end?->format('Y-m-d')],
+                'account' => $r->coveredAccount?->name, 'at' => $r->covered_at->format('Y-m-d')])->values()->all();
+
+        return ['list' => $list, 'gaps' => $gaps, 'ai_reads' => $aiReads, 'about_pence' => $aiReads ? StatementAiReader::aboutPence($usd) : 0, 'done' => $done];
     }
 
     /**

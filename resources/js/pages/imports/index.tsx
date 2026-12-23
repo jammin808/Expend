@@ -127,7 +127,7 @@ const about = (pence: number) => (pence < 100 ? `about ${Math.max(1, pence)}p` :
 /** PDF statements waiting to import (found among your documents, or uploaded here), and the months between them that are missing. */
 function WaitingList({ statements, aiAllowed }: { statements: WaitingStatements; aiAllowed: boolean }) {
     const [busy, setBusy] = useState(false);
-    if (statements.list.length === 0 && statements.gaps.length === 0) return null;
+    if (statements.list.length === 0 && statements.gaps.length === 0 && statements.done.length === 0) return null;
     return (
         <section id="statements" className="scroll-mt-20 space-y-2">
             <h2 className="font-semibold">Statements waiting to import ({statements.list.length})</h2>
@@ -189,6 +189,32 @@ function WaitingList({ statements, aiAllowed }: { statements: WaitingStatements;
                         );
                     })}
                 </ul>
+            )}
+            {statements.done.length > 0 && (
+                <details className="rounded-xl border px-3 py-1 text-sm">
+                    <summary className="flex min-h-11 cursor-pointer items-center font-medium">Already in Expend ({statements.done.length})</summary>
+                    <p className="text-muted-foreground pb-2 text-xs">
+                        You marked these done: every line was already in Expend. Open one to undo it.
+                    </p>
+                    <ul className="divide-y">
+                        {statements.done.map((d) => (
+                            <li key={d.document_id}>
+                                <Link
+                                    href={`/imports/statements/${d.document_id}`}
+                                    className="hover:bg-muted/40 flex min-h-12 items-center justify-between gap-3 py-2"
+                                >
+                                    <span className="min-w-0">
+                                        <span className="block [overflow-wrap:anywhere]">{statementPeriod(d.period) ?? d.name}</span>
+                                        <span className="text-muted-foreground block text-xs">
+                                            {[d.account, `done ${day(d.at)}`].filter(Boolean).join(' · ')}
+                                        </span>
+                                    </span>
+                                    <span className="shrink-0 text-xs text-emerald-700 dark:text-emerald-300">{needsWords.covered}</span>
+                                </Link>
+                            </li>
+                        ))}
+                    </ul>
+                </details>
             )}
             {statements.gaps.length > 0 && (
                 <ul className="list-disc space-y-0.5 pl-5 text-sm text-amber-800 dark:text-amber-300">

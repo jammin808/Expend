@@ -54,9 +54,10 @@ class FindStatements extends Command
                 $this->warn("{$doc->original_name}: {$e->getMessage()}");
             }
         }
-        // Statements read from their text by an older reader are read again (never one you've imported or put aside).
+        // Statements read from their text by an older reader are read again (never one you've imported, put aside or
+        // said is already all in Expend). Your choices of money in or out are kept, and used again on the new read.
         $again = 0;
-        $stale = StatementRead::query()->where('method', 'text')->whereNull('dismissed_at')->whereNull('hidden_at')
+        $stale = StatementRead::query()->where('method', 'text')->whereNull('dismissed_at')->whereNull('hidden_at')->whereNull('covered_at')
             ->whereHas('document', fn ($q) => $q->whereDoesntHave('importBatches', fn ($b) => $b->whereIn('status', StatementReads::LIVE_IMPORT)))->with('document')->orderBy('id')->get()
             ->filter(fn (StatementRead $r) => $r->document !== null && StatementReads::stale($r));
         foreach ($stale as $r) {

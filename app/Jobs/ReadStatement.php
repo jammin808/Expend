@@ -42,7 +42,7 @@ class ReadStatement implements ShouldBeUnique, ShouldQueue
         }
         if (! $read) {
             $reads->prepare($document, true);
-        } elseif (in_array(StatementReads::needs($read), ['ai_read', 'budget'], true)) {
+        } elseif (in_array(StatementReads::needs($read), ['ai_read', 'budget', 'direction'], true)) {
             $reads->readWithAi($read);
         }
     }

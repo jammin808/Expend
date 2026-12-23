@@ -41,24 +41,9 @@ final class SourceOverlap
         $used = [];
         $matched = [];
         // Pass 1: the same payment on the same day.
-        foreach ($rows as $i => $l) {
-            $day = $l->date->format('Y-m-d');
-            foreach ($existing as $tx) {
-                if (isset($used[$tx->id]) || (int) $tx->amount_pence !== $l->amountPence) {
-                    continue;
-                }
-                if ($tx->posted_on?->format('Y-m-d') !== $day && $tx->transaction_on?->format('Y-m-d') !== $day) {
-                    continue;
-                }
-                $used[$tx->id] = true;
-                $matched[$i] = true;
-                if ($l->balancePence !== null && $tx->balance_after_pence !== null && (int) $tx->balance_after_pence !== $l->balancePence) {
-                    $out['maybe'][] = ['row' => $i, 'tx' => $tx->id, 'days' => 0];
-                } else {
-                    $out['same'][] = ['row' => $i, 'tx' => $tx->id];
-                }
-                break;
-            }
+        foreach (self::sameDay($rows, $existing, $used) as $i => $m) {
+            $matched[$i] = true;
+            $out[$m['same'] ? 'same' : 'maybe'][] = $m['same'] ? ['row' => $i, 'tx' => $m['tx']] : ['row' => $i, 'tx' => $m['tx'], 'days' => 0];
         }
         // Pass 2: the same amount within a few days, nearest first.
         foreach ($rows as $i => $l) {
@@ -91,6 +76,71 @@ final class SourceOverlap
             }
         }
         sort($out['new']);
+
+        return $out;
+    }
+
+    /**
+     * How many of the statement's lines are already in each of these other accounts, as the same payment on the same
+     * day (pass 1 of match(), "same" only): one query for them all. Account id => count, only those with any.
+     *
+     * @param  list<int>  $accountIds
+     * @param  list<StatementLine>  $lines
+     * @return array<int, int>
+     */
+    public static function sameIn(array $accountIds, array $lines, ?CarbonImmutable $start = null, ?CarbonImmutable $end = null): array
+    {
+        $rows = array_filter($lines, fn (StatementLine $l) => $l->grounded);
+        $dates = array_map(fn (StatementLine $l) => $l->date, $rows);
+        $start ??= $dates ? min($dates) : null;
+        $end ??= $dates ? max($dates) : null;
+        if ($accountIds === [] || $rows === [] || $start === null || $end === null) {
+            return [];
+        }
+        [$from, $to] = [$start->format('Y-m-d'), $end->format('Y-m-d')];
+        $found = BankTransaction::query()->whereIn('account_id', $accountIds)
+            ->where(fn ($q) => $q->whereBetween('posted_on', [$from, $to])->orWhereBetween('transaction_on', [$from, $to]))
+            ->whereIn('amount_pence', array_values(array_unique(array_map(fn (StatementLine $l) => $l->amountPence, $rows))))
+            ->orderBy('id')->get(['id', 'account_id', 'posted_on', 'transaction_on', 'amount_pence', 'balance_after_pence']);
+        $counts = [];
+        foreach ($found->groupBy('account_id') as $accountId => $existing) {
+            $used = [];
+            $n = count(array_filter(self::sameDay($rows, $existing, $used), fn (array $m) => $m['same']));
+            if ($n > 0) {
+                $counts[(int) $accountId] = $n;
+            }
+        }
+        arsort($counts);
+
+        return $counts;
+    }
+
+    /**
+     * The same payment on the same day: each statement line against the first unused line in Expend of its amount
+     * dated that day; "same" unless both show a running balance and the balances differ.
+     *
+     * @param  array<int, StatementLine>  $rows
+     * @param  iterable<BankTransaction>  $existing
+     * @param  array<int, bool>  $used  the lines in Expend already matched (added to)
+     * @return array<int, array{tx:int, same:bool}>
+     */
+    private static function sameDay(array $rows, iterable $existing, array &$used): array
+    {
+        $out = [];
+        foreach ($rows as $i => $l) {
+            $day = $l->date->format('Y-m-d');
+            foreach ($existing as $tx) {
+                if (isset($used[$tx->id]) || (int) $tx->amount_pence !== $l->amountPence) {
+                    continue;
+                }
+                if ($tx->posted_on?->format('Y-m-d') !== $day && $tx->transaction_on?->format('Y-m-d') !== $day) {
+                    continue;
+                }
+                $used[$tx->id] = true;
+                $out[$i] = ['tx' => $tx->id, 'same' => $l->balancePence === null || $tx->balance_after_pence === null || (int) $tx->balance_after_pence === $l->balancePence];
+                break;
+            }
+        }
 
         return $out;
     }

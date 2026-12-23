@@ -10,6 +10,8 @@ use App\Models\Setting;
 use App\Models\StatementRead;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -32,6 +34,11 @@ final class StatementReads
     public const PERIOD_SLACK_DAYS = 7;
 
     public const OUTSIDE = 'Its date is outside the statement’s period.';
+
+    /** A line whose direction the text alone couldn't give: you say which (Money in or Money out), or AI reads it. */
+    public const UNSURE = 'Expend couldn’t tell whether this was money in or out.';
+
+    public const DIRECTIONS = ['in' => 1, 'out' => -1];
 
     /** Why a statement can't be imported from PDF at all (its read's error). */
     public const CANNOT = [self::SCAN, self::CARD, StatementAccount::STERLING];
@@ -56,8 +63,9 @@ final class StatementReads
         }
         $sha = self::textKey($d);
         $plain = hash('sha256', (string) $d->text);
-        // An imported statement keeps the lines it was imported with; undo the import to read it again.
-        if ($existing && $d->importBatches()->whereIn('status', self::LIVE_IMPORT)->exists()) {
+        // An imported statement keeps the lines it was imported with; undo the import to read it again. So does one you
+        // said is already all in Expend: press Not done after all to have it read again.
+        if ($existing && ($existing->covered_at !== null || $d->importBatches()->whereIn('status', self::LIVE_IMPORT)->exists())) {
             return $existing;
         }
         // Same text: keep the read. A read from the text alone is also redone when the reader has changed since, but
@@ -68,6 +76,9 @@ final class StatementReads
 
         $parsed = StatementTextParser::parse((string) $d->text, StatementTextParser::hintFromName($d->original_name));
         $read = $this->store($d, $existing, $parsed, $sha);
+        if ($read === null) {
+            return $existing->fresh(); // imported, or marked as all in Expend, while it was being read
+        }
         AuditLog::record('statement.read', $read, null, self::audited($read), 'Read from the statement’s text', 'rule');
         if ($allowAi && $read->status === 'needs_ai' && self::aiAllowed()) {
             return $this->readWithAi($read);
@@ -113,14 +124,39 @@ final class StatementReads
 
             return $r->fresh();
         }
+        // Saved against the read as it is now (your money in or out choices made while the AI was reading included).
         $read = $this->store($d, $r, $parsed, hash('sha256', (string) $d->text));
+        if ($read === null) {
+            return $r->fresh(); // imported, or marked as all in Expend, while the AI was reading
+        }
         AuditLog::record('statement.read', $read, null, self::audited($read), 'Read with AI, checked against the statement’s text', 'ai');
 
         return $read;
     }
 
-    /** Ground the lines, check the balances, and keep the read. */
-    private function store(Document $d, ?StatementRead $existing, ParsedStatement $p, ?string $sha): StatementRead
+    /**
+     * Ground the lines, check the balances, and keep the read. The read is taken again under a lock first, so your
+     * latest choices (money in or out, made while it was being read) are the ones applied; null, with nothing saved,
+     * when it was imported or marked as all in Expend meanwhile. With $balancesChecked, the opening and closing
+     * balances were checked against the statement's words when they were first read, so aren't looked for again.
+     */
+    private function store(Document $d, ?StatementRead $existing, ParsedStatement $p, ?string $sha, bool $balancesChecked = false): ?StatementRead
+    {
+        if ($existing === null || ! $existing->exists) {
+            return $this->build($d, null, $p, $sha, $balancesChecked);
+        }
+
+        return DB::transaction(function () use ($d, $existing, $p, $sha, $balancesChecked) {
+            $fresh = StatementRead::query()->whereKey($existing->id)->lockForUpdate()->first();
+            if ($fresh !== null && ($fresh->covered_at !== null || $d->importBatches()->whereIn('status', self::LIVE_IMPORT)->exists())) {
+                return null;
+            }
+
+            return $this->build($d, $fresh, $p, $sha, $balancesChecked);
+        });
+    }
+
+    private function build(Document $d, ?StatementRead $existing, ParsedStatement $p, ?string $sha, bool $balancesChecked): StatementRead
     {
         $text = (string) $d->text;
         $hint = StatementTextParser::hintFromName($d->original_name);
@@ -134,11 +170,16 @@ final class StatementReads
                 [$l->grounded, $l->note] = [false, self::OUTSIDE];
             }
         }
+        // Your own choices of money in or out, on whichever lines they're for: kept through every read, and they win
+        // over what the text or an AI read gave. A choice whose line isn't there any more is kept but does nothing.
+        $chosen = self::applyDirections($p->lines, (array) ($existing?->directions ?? []));
         $problems = $p->problems;
-        if ($p->openingPence !== null && ! StatementGrounding::balance($text, $p->openingQuote, $p->openingPence)) {
+        if ($balancesChecked) {
+            // Checked against the statement's words when first read.
+        } elseif ($p->openingPence !== null && ! StatementGrounding::balance($text, $p->openingQuote, $p->openingPence)) {
             [$p->openingPence, $problems[]] = [null, 'The opening balance wasn’t found in the statement’s words.'];
         }
-        if ($p->closingPence !== null && ! StatementGrounding::balance($text, $p->closingQuote, $p->closingPence)) {
+        if (! $balancesChecked && $p->closingPence !== null && ! StatementGrounding::balance($text, $p->closingQuote, $p->closingPence)) {
             [$p->closingPence, $problems[]] = [null, 'The closing balance wasn’t found in the statement’s words.'];
         }
         $grounded = array_values(array_filter($p->lines, fn (StatementLine $l) => $l->grounded));
@@ -149,11 +190,14 @@ final class StatementReads
             $notes = trim(($ungrounded === 1 ? '1 line wasn’t' : "{$ungrounded} lines weren’t").' found in the statement’s text, so '.($ungrounded === 1 ? 'it' : 'they').' can’t be imported. '.($check['status'] === 'passed' ? '' : (string) $notes));
         }
         $checkStatus = $check['status'] === 'passed' && $ungrounded === 0 ? 'passed' : 'failed';
-        $unsure = count(array_filter($p->lines, fn (StatementLine $l) => $l->note === 'Expend couldn’t tell whether this was money in or out.'));
+        $unsure = count(array_filter($p->lines, fn (StatementLine $l) => $l->note === self::UNSURE));
 
         $status = match (true) {
             $p->card, $p->foreign => 'failed',
             $p->method === 'text' && $p->lines !== [] && $checkStatus === 'passed' && $unsure === 0 && $p->openingPence !== null && $p->closingPence !== null => 'read',
+            // You said money in or out on every line the text couldn't tell, and it still doesn't add up: yours to look
+            // at (and held if you import it), not sent off for an AI read you didn't ask for.
+            $p->method === 'text' && $chosen > 0 && $grounded !== [] && $unsure === 0 && $p->openingPence !== null && $p->closingPence !== null => 'partial',
             $p->method === 'text' => 'needs_ai',
             $grounded !== [] && $checkStatus === 'passed' => 'read',
             $grounded !== [] => 'partial',
@@ -219,8 +263,8 @@ final class StatementReads
     }
 
     /**
-     * Statements waiting to import: bank statements not imported (in any state: one you undid stays undone) and not
-     * dismissed, oldest period first.
+     * Statements waiting to import: bank statements not imported (in any state: one you undid stays undone), not
+     * dismissed and not marked as already all in Expend, oldest period first.
      *
      * @return Collection<int, Document>
      */
@@ -228,7 +272,7 @@ final class StatementReads
     {
         return Document::query()
             ->where(fn ($q) => $q->where('kind', 'bank_statement')->orWhereHas('statementRead'))
-            ->whereDoesntHave('statementRead', fn ($q) => $q->whereNotNull('dismissed_at')->orWhereNotNull('hidden_at'))
+            ->whereDoesntHave('statementRead', fn ($q) => $q->whereNotNull('dismissed_at')->orWhereNotNull('hidden_at')->orWhereNotNull('covered_at'))
             ->whereDoesntHave('importBatches')
             ->with('statementRead.account')
             ->get()
@@ -243,19 +287,182 @@ final class StatementReads
     }
 
     /**
-     * What a waiting statement needs from you next: an AI read (or budget for one), the account it's for, a look at why
-     * it doesn't add up, or nothing (ready to import). 'cannot' when it can't be imported from PDF at all.
+     * What a waiting statement needs from you next: to say money in or out on lines the text couldn't tell, an AI read
+     * (or budget for one), the account it's for, a look at why it doesn't add up, or nothing (ready to import).
+     * 'cannot' when it can't be imported from PDF at all; 'covered' when you said it's all in Expend already.
      */
     public static function needs(?StatementRead $r): string
     {
         return match (true) {
             $r === null => 'ai_read',
+            $r->covered_at !== null && $r->dismissed_at === null => 'covered',
             in_array($r->error, self::CANNOT, true) => 'cannot',
             $r->status === 'waiting_budget' => 'budget',
+            $r->status === 'needs_ai' && self::unsure($r) > 0 => 'direction',
             in_array($r->status, ['needs_ai', 'failed'], true) => 'ai_read',
             StatementAccount::candidates($r)['chosen'] === null => 'account',
             $r->check_status !== 'passed' => 'check',
             default => 'ready',
         };
+    }
+
+    /** How many of its lines still need you to say money in or out. */
+    public static function unsure(?StatementRead $r): int
+    {
+        return count(array_filter($r?->lines ?? [], fn (array $l) => ($l['note'] ?? null) === self::UNSURE && ($l['grounded'] ?? false)));
+    }
+
+    /**
+     * Each line's key, for keeping your choices through a re-read: its date, its own words and its amount (either way
+     * round), and which of the lines alike it is (two £3.20 coffees on one day are #1 and #2), never its place in the
+     * list.
+     *
+     * @param  list<StatementLine>  $lines
+     * @return array<int, string>
+     */
+    public static function keys(array $lines): array
+    {
+        $keys = [];
+        $seen = [];
+        foreach ($lines as $i => $l) {
+            $words = mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $l->text)));
+            $base = sha1($l->date->format('Y-m-d')."\n".$words."\n".abs($l->amountPence));
+            $seen[$base] = ($seen[$base] ?? 0) + 1;
+            $keys[$i] = $base.'-'.$seen[$base];
+        }
+
+        return $keys;
+    }
+
+    /**
+     * @param  list<StatementLine>  $lines
+     * @param  array<string, string>  $directions
+     * @return int how many lines a choice was applied to
+     */
+    private static function applyDirections(array $lines, array $directions): int
+    {
+        if ($directions === []) {
+            return 0;
+        }
+        $applied = 0;
+        foreach (self::keys($lines) as $i => $key) {
+            $sign = self::DIRECTIONS[$directions[$key] ?? ''] ?? null;
+            if ($sign !== null) {
+                $applied++;
+                $lines[$i]->amountPence = $sign * abs($lines[$i]->amountPence);
+                if ($lines[$i]->note === self::UNSURE) {
+                    $lines[$i]->note = null;
+                }
+            }
+        }
+
+        return $applied;
+    }
+
+    /**
+     * You said which way a line's money went (Money in or Money out), or pressed Use this on Expend's suggestion. Kept
+     * on the read through every re-read, and the statement checked again with it. Refused once the statement is
+     * imported (undo the import first), or marked as all in Expend already.
+     *
+     * @param  'in'|'out'  $direction
+     */
+    public function setDirection(StatementRead $r, string $key, string $direction, bool $suggested = false): StatementRead
+    {
+        if (! isset(self::DIRECTIONS[$direction])) {
+            throw new RuntimeException('Choose Money in or Money out.');
+        }
+
+        return DB::transaction(function () use ($r, $key, $direction, $suggested) {
+            $r = StatementRead::query()->whereKey($r->id)->lockForUpdate()->firstOrFail();
+            $d = $r->document;
+            if ($d->importBatches()->whereIn('status', self::LIVE_IMPORT)->exists()) {
+                throw new RuntimeException('Lines from this statement are imported. Undo the import on the Imports page first, then change it.');
+            }
+            if ($r->covered_at !== null) {
+                throw new RuntimeException('You marked this statement as already in Expend. Press Not done after all first.');
+            }
+            if ($r->dismissed_at !== null) {
+                throw new RuntimeException('You said this isn’t a bank statement. Read it as one first.');
+            }
+            $lines = StatementImport::lines($r);
+            $keys = self::keys($lines);
+            $i = array_search($key, $keys, true);
+            $directions = (array) ($r->directions ?? []);
+            if ($i === false) {
+                throw new RuntimeException('That line isn’t on the statement any more. Reload the page.');
+            }
+            if (! $lines[$i]->grounded || ($lines[$i]->note !== self::UNSURE && ! isset($directions[$key]))) {
+                throw new RuntimeException('Expend already knows which way that line went. Reload the page.');
+            }
+            $old = $directions[$key] ?? null;
+            if ($old === $direction) {
+                return $r;
+            }
+            $before = ['line' => $key, 'direction' => $old, 'status' => $r->status, 'check' => $r->check_status];
+            $r->update(['directions' => [$key => $direction] + $directions]);
+            $read = $this->reapply($r->fresh());
+            AuditLog::record('statement.direction_set', $read, $before, ['line' => $key, 'direction' => $direction, 'description' => $lines[$i]->description(),
+                'date' => $lines[$i]->date->format('Y-m-d'), 'amount_pence' => abs($lines[$i]->amountPence), 'status' => $read->status, 'check' => $read->check_status],
+                $suggested ? 'Used Expend’s suggestion: it makes the statement add up' : null, 'you');
+
+            return $read;
+        });
+    }
+
+    /**
+     * Check the statement again with your choices of money in or out: from its text again (free) for a read from the
+     * text, or for one read with AI, with everything that read gave as it is (its lines, balances, period and account
+     * details; no new AI read).
+     */
+    private function reapply(StatementRead $r): StatementRead
+    {
+        $d = $r->document;
+        $p = StatementTextParser::parse((string) $d->text, StatementTextParser::hintFromName($d->original_name));
+        if ($r->method !== 'ai') {
+            return $this->store($d, $r, $p, self::textKey($d)) ?? $r->fresh();
+        }
+        // The text's own totals (an AI read never gives them); everything else from the AI read as it was kept.
+        $ai = new ParsedStatement(
+            bank: $r->bank, last4: $r->account_last4, sortCode: $r->sort_code,
+            periodStart: $r->period_start?->toImmutable()->startOfDay(), periodEnd: $r->period_end?->toImmutable()->startOfDay(),
+            openingPence: $r->opening_pence, closingPence: $r->closing_pence,
+            lines: StatementImport::lines($r), method: 'ai',
+            problems: $r->error !== null && ! in_array($r->error, self::CANNOT, true) ? [$r->error] : [],
+            totalInPence: $p->totalInPence, totalOutPence: $p->totalOutPence,
+            card: $r->error === self::CARD, foreign: $r->error === StatementAccount::STERLING,
+            model: $r->model, costUsd: 0.0,
+        );
+
+        return $this->store($d, $r, $ai, $r->text_sha, balancesChecked: true) ?? $r->fresh();
+    }
+
+    /**
+     * Where the statement's balances settle it, the one way each unsure line can go so it adds up: line index => 'in'
+     * or 'out'. Only ever shown as a suggestion, with a press to use it.
+     *
+     * @return array<int, string>
+     */
+    public static function suggestions(StatementRead $r): array
+    {
+        $lines = StatementImport::lines($r);
+        $grounded = array_filter($lines, fn (StatementLine $l) => $l->grounded);
+        $unsure = array_keys(array_filter($grounded, fn (StatementLine $l) => $l->note === self::UNSURE));
+        if ($unsure === [] || count($unsure) > StatementTextParser::MAX_UNSURE || $r->opening_pence === null || $r->closing_pence === null) {
+            return [];
+        }
+        $index = array_keys($grounded);
+        $at = array_flip($index);
+        $p = StatementTextParser::parse((string) $r->document?->text, StatementTextParser::hintFromName($r->document?->original_name));
+        $signs = StatementCheck::settle($r->opening_pence, $r->closing_pence, array_values($grounded), array_map(fn (int $i) => $at[$i], $unsure),
+            $p->totalInPence, $p->totalOutPence);
+        if ($signs === null) {
+            return [];
+        }
+        $out = [];
+        foreach ($signs as $k => $sign) {
+            $out[$index[$k]] = $sign > 0 ? 'in' : 'out';
+        }
+
+        return $out;
     }
 }

@@ -1562,8 +1562,43 @@ the statement's page; Telegram only says what it found.
   match (`StatementCheck`). A statement that doesn't add up, has no balances or has an unchecked line can still be
   imported, but it is **held** like a CSV that doesn't add up: nothing counts until accepted with a reason or
   discarded. Only a statement that adds up gives the account its opening and closing balances for reconciliation.
+- **Money in or out, said by the owner.** Where the balances don't settle which way a line went, the line says so
+  and shows **Money in** and **Money out**. The choice is kept on the read (`statement_reads.directions`, keyed by
+  the line's date, its own words and its amount, and which of identical lines it is, never its place in the list), so
+  every re-read keeps it and uses it again: a newer reader (`ledger:find-statements`), a changed text, or an AI read.
+  The owner's choice wins over the AI's for that line; a choice whose line isn't on the statement any more is kept
+  and does nothing. Each choice checks the statement again (`StatementCheck`), so a text read with no unsure lines
+  left that adds up becomes ready to import; one where every unsure line has the owner's answer but it still doesn't
+  add up becomes `partial` (needs `check`, "It doesn't add up yet: check the lines you set"), not sent for an AI read,
+  and is held on import as usual. On an AI read a choice checks the AI's lines again with everything that read found
+  (its balances, period and account details; no new AI read). A read that finishes while the owner is choosing (an
+  AI read, a re-read) takes the read again under a lock and applies the latest choices; one that finishes after the
+  statement was imported or marked done saves nothing. Where exactly
+  one way of the unsure lines makes the statement add up (at most 16 lines are tried), the line says "Money out
+  makes it add up" with **Use this**, which makes the same choice; nothing is chosen for the owner. Choices can be
+  changed until the statement has a live import. Audited `statement.direction_set` (before and after, with the
+  read's status and check). The waiting list, the to-do item and Telegram say "Say money in or out" (needs
+  `direction`), with Read with AI only as the other way where AI is on.
 - **The account.** Picked only when exactly one bank account's number ends like the statement's and its provider
   isn't another bank than the statement's; otherwise the owner chooses (or adds one). "Remember" saves the last four digits on the account. The full sort code stays on the read.
+- **Is this the right account?** Lines are only checked against the chosen account, so the page warns (a warning:
+  Import stays the owner's to press) when another open sterling bank account is at the statement's bank ("You
+  already have Starling Alex. Lines already there won't be checked against this account."; not one whose number
+  plainly ends differently; the bank's name must appear as whole words, and not only inside a longer bank's name, so
+  Royal Bank of Scotland isn't Bank of Scotland), and when lines of the statement are already in another of the owner's accounts, as the
+  same payment on the same day ("2 of these lines are already in Starling Alex. Is this the right account?"; one
+  query for all the other accounts). Adding a new account while one at the same bank exists asks first in the app's
+  own sheet, and the server refuses without that yes, naming the existing account. The preview returns these as
+  `warnings`, `same_bank` and `elsewhere`.
+- **Already all in Expend.** When the account is chosen, the statement adds up with every line found in its text,
+  and every line is already there (or is a "check these" line left unticked), Import gives way to **Everything's
+  already in Expend – mark it done**. The server works out the lines again and refuses if any are new now, if it
+  doesn't add up or a line wasn't found in its text, or if the page is out of date. It's kept as `covered_at` and
+  `covered_account_id` (audited `statement.covered`); the statement leaves the waiting list, the to-do item and
+  Telegram's count, but shows as **Already in Expend** on Imports, its own page and the document's page, with
+  **Not done after all** (audited `statement.uncovered`). A statement marked done isn't read again on its own, can't
+  be imported or read with AI until it's put back, and "Not a bank statement" clears it, as does restoring an undone
+  import of it (audited `statement.uncovered`, "The import was brought back"), so it is never both.
 - **Lines already in Expend.** Each line is compared with the account's lines from any source (a CSV, the Starling
   feed) by amount and day, whatever their words: the same → skipped; within 3 days or with a different balance →
   "check these", skipped unless ticked. A later CSV counts lines from a PDF import as duplicates the same way (a line

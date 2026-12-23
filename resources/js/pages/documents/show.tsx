@@ -93,15 +93,17 @@ function StatementCard({ id, s }: { id: number; s: DocumentStatement }) {
                     ? s.batch.status === 'quarantined'
                         ? `Held for checking in ${s.batch.account} on ${day(s.batch.at)}. Accept it or discard it on the Imports page.`
                         : `Imported into ${s.batch.account} on ${day(s.batch.at)} (${s.batch.imported} ${s.batch.imported === 1 ? 'line' : 'lines'}). Undo it on the Imports page.`
-                    : `${s.lines ? `${s.lines} ${s.lines === 1 ? 'line' : 'lines'} read. ` : ''}${needsWords[s.needs]}.`}
+                    : s.covered
+                      ? `Already in Expend: you marked it done on ${day(s.covered.at)}${s.covered.account ? `, checked against ${s.covered.account}` : ''}.`
+                      : `${s.lines ? `${s.lines} ${s.lines === 1 ? 'line' : 'lines'} read. ` : ''}${needsWords[s.needs]}.`}
             </span>
             {done ? (
                 <Button variant="outline" className="h-10" asChild>
                     <Link href="/imports">Go to Imports</Link>
                 </Button>
             ) : (
-                <Button className="h-10" asChild>
-                    <Link href={`/imports/statements/${id}`}>Import as bank lines</Link>
+                <Button className="h-10" variant={s.covered ? 'outline' : 'default'} asChild>
+                    <Link href={`/imports/statements/${id}`}>{s.covered ? 'Open the statement' : 'Import as bank lines'}</Link>
                 </Button>
             )}
         </div>

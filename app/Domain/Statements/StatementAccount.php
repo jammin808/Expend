@@ -5,6 +5,7 @@ namespace App\Domain\Statements;
 use App\Domain\Audit\AuditLog;
 use App\Models\Account;
 use App\Models\StatementRead;
+use Illuminate\Support\Collection;
 use RuntimeException;
 
 /**
@@ -21,15 +22,12 @@ final class StatementAccount
      */
     public static function candidates(StatementRead $r): array
     {
-        $accounts = Account::query()->where('is_active', true)->where('kind', 'bank')->whereNull('parent_account_id')->orderBy('name')->get()
-            ->filter(fn (Account $a) => ! $a->isForeign())->values();
+        $accounts = self::eligible();
         $last4 = $r->account_last4;
-        $bank = $r->bank ? mb_strtolower($r->bank) : null;
         // Picked for you only on its last four digits and when the bank doesn't say otherwise (a Barclays statement is
         // never put in a Starling account because both end 4321).
         $strong = $last4 ? $accounts->filter(fn (Account $a) => $a->last4 === $last4 && ! self::otherBank($a, $r->bank))->values() : collect();
-        $weak = fn (Account $a) => $bank !== null && (str_contains(mb_strtolower((string) $a->provider), $bank) || str_contains(mb_strtolower($a->name), $bank)
-            || ($a->provider && str_contains($bank, mb_strtolower((string) $a->provider))));
+        $weak = fn (Account $a) => self::fromBank($a, $r->bank);
 
         $list = $accounts->sortBy(fn (Account $a) => ($a->last4 !== null && $a->last4 === $last4 ? 0 : ($weak($a) ? 1 : 2)).'|'.$a->name)->values()
             ->map(fn (Account $a) => ['id' => $a->id, 'name' => $a->name, 'provider' => $a->provider, 'last4' => $a->last4,
@@ -50,6 +48,68 @@ final class StatementAccount
         }
 
         return ['chosen' => $chosen, 'reason' => $reason, 'by' => $by, 'list' => $list];
+    }
+
+    /**
+     * Your open sterling bank accounts (not a currency pocket): the ones a PDF statement can go into.
+     *
+     * @return Collection<int, Account>
+     */
+    public static function eligible(): Collection
+    {
+        return Account::query()->where('is_active', true)->where('kind', 'bank')->whereNull('parent_account_id')->orderBy('name')->get()
+            ->filter(fn (Account $a) => ! $a->isForeign())->values();
+    }
+
+    /** The account is at the bank the statement names: by its provider or its name. */
+    public static function fromBank(Account $a, ?string $bank): bool
+    {
+        if ($bank === null || trim($bank) === '') {
+            return false;
+        }
+        $provider = $a->provider ? str_replace('_', ' ', mb_strtolower((string) $a->provider)) : null;
+
+        return self::namesBank($a->name, $bank) || ($provider !== null && $provider !== 'other' && (self::namesBank($provider, $bank) || self::namesBank($bank, $provider)));
+    }
+
+    /**
+     * $words name $bank as whole words, and not only as part of a longer bank's name: "Royal Bank of Scotland
+     * Business" isn't at Bank of Scotland, and "Joanna savings" isn't at ANNA.
+     */
+    private static function namesBank(string $words, string $bank): bool
+    {
+        $word = fn (string $w) => '/(?<![\p{L}\p{N}])'.preg_quote($w, '/').'(?![\p{L}\p{N}])/iu';
+        if (! preg_match($word($bank), $words)) {
+            return false;
+        }
+        foreach (StatementTextParser::BANKS as $longer) {
+            if (mb_strlen($longer) > mb_strlen($bank) && preg_match($word($bank), $longer) && preg_match($word($longer), $words)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Your other accounts at the statement's bank (open, sterling) that could hold its lines: not one whose number
+     * ends differently from the statement's, which is plainly another account.
+     *
+     * @return Collection<int, Account>
+     */
+    public static function sameBank(StatementRead $r, ?int $except = null): Collection
+    {
+        return self::eligible()->filter(fn (Account $a) => $a->id !== $except && self::fromBank($a, $r->bank)
+            && ! ($a->last4 !== null && $r->account_last4 !== null && $a->last4 !== $r->account_last4))->values();
+    }
+
+    /** "Starling Alex", "Starling Alex and Starling Joint", "A, B and C". */
+    public static function names(Collection $accounts): string
+    {
+        $names = $accounts->pluck('name')->all();
+        $last = array_pop($names);
+
+        return $names ? implode(', ', $names).' and '.$last : (string) $last;
     }
 
     /** The statement names its bank, the account says its provider, and they aren't the same bank. */

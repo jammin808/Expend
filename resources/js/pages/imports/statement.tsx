@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
 import { day, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { statementPeriod, type StatementLineRow, type StatementPageProps, type StatementPreview } from '@/types/statements';
+import { statementPeriod, type StatementDirection, type StatementLineRow, type StatementPageProps, type StatementPreview } from '@/types/statements';
 import { Head, Link, router } from '@inertiajs/react';
 import { AlertTriangle, CheckCircle2, FileText, Sparkles } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -37,16 +37,74 @@ function Box({ tone, children }: { tone: 'ok' | 'warn' | 'bad' | 'plain'; childr
     );
 }
 
-function Line({ l, tick, onTick }: { l: StatementLineRow; tick?: boolean; onTick?: (v: boolean) => void }) {
+/** Where you say which way a line's money went: set by the page, or null when it can't be changed now. */
+type Choose = ((l: StatementLineRow, d: StatementDirection, suggested: boolean) => void) | null;
+
+function Line({
+    l,
+    tick,
+    onTick,
+    choose,
+    busy,
+}: {
+    l: StatementLineRow;
+    tick?: boolean;
+    onTick?: (v: boolean) => void;
+    choose: Choose;
+    busy: boolean;
+}) {
     // A line you can tick: the whole row is the tap target, not only the box.
     const Row = onTick ? 'label' : 'div';
     return (
-        <li>
-            <Row className={cn('flex items-start gap-3 py-2', onTick && 'min-h-11 cursor-pointer')}>
+        <li className="py-2">
+            <Row className={cn('flex items-start gap-3', onTick && 'min-h-11 cursor-pointer')}>
                 {onTick && <input type="checkbox" className="mt-1 size-5 shrink-0" checked={tick} onChange={(e) => onTick(e.target.checked)} />}
                 <LineText l={l} />
             </Row>
+            {(l.unsure || l.direction !== null) && <Direction l={l} choose={choose} busy={busy} />}
         </li>
+    );
+}
+
+const directionWords: Record<StatementDirection, string> = { in: 'Money in', out: 'Money out' };
+
+/**
+ * Money in or money out, for a line the statement's text didn't settle: two buttons, your choice shown, and Expend's
+ * suggestion where the balances settle it (pressing Use this makes the same choice; nothing is chosen for you).
+ */
+function Direction({ l, choose, busy }: { l: StatementLineRow; choose: Choose; busy: boolean }) {
+    return (
+        <div className="mt-2 space-y-2 rounded-lg bg-amber-50 p-2 text-sm dark:bg-amber-950/30">
+            <p className="text-xs">
+                {l.direction
+                    ? `You said ${directionWords[l.direction].toLowerCase()}.${choose ? ' You can change it until you import.' : ''}`
+                    : 'Was this money in or money out?'}
+            </p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Money in or out">
+                {(['in', 'out'] as const).map((d) => (
+                    <Button
+                        key={d}
+                        variant={l.direction === d ? 'default' : 'outline'}
+                        aria-pressed={l.direction === d}
+                        className="h-11"
+                        disabled={!choose || busy || l.direction === d}
+                        onClick={() => choose?.(l, d, false)}
+                    >
+                        {directionWords[d]}
+                    </Button>
+                ))}
+            </div>
+            {l.suggest && l.direction === null && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs">{directionWords[l.suggest]} makes it add up.</span>
+                    {choose && (
+                        <Button variant="outline" className="h-10" disabled={busy} onClick={() => choose(l, l.suggest!, true)}>
+                            Use this
+                        </Button>
+                    )}
+                </div>
+            )}
+        </div>
     );
 }
 
@@ -95,16 +153,60 @@ function Group({ title, rows, open, children }: { title: string; rows: number; o
     );
 }
 
-function NewAccount({ documentId, last4, providers, onDone }: { documentId: number; last4: string | null; providers: string[]; onDone: () => void }) {
+/** "Starling Alex", "Starling Alex and Starling Joint". */
+const names = (list: { name: string }[]) =>
+    list.length < 2
+        ? (list[0]?.name ?? '')
+        : `${list
+              .slice(0, -1)
+              .map((a) => a.name)
+              .join(', ')} and ${list[list.length - 1].name}`;
+
+function NewAccount({
+    documentId,
+    last4,
+    providers,
+    sameBank,
+    bank,
+    onDone,
+}: {
+    documentId: number;
+    last4: string | null;
+    providers: string[];
+    sameBank: { id: number; name: string }[];
+    bank: string | null;
+    onDone: () => void;
+}) {
     const [form, setForm] = useState({ name: '', provider: 'other', last4: last4 ?? '' });
     const [busy, setBusy] = useState(false);
+    const url = `/imports/statements/${documentId}/account/new`;
+    const data = { name: form.name, kind: 'bank', provider: form.provider, last4: form.last4 || null };
     const save = () => {
+        // Another account at the statement's bank already: ask first (its lines aren't checked against a new one).
+        if (sameBank.length > 0) {
+            askFirst({
+                title: bank ? `Add another ${bank} account?` : 'Add another account?',
+                description: `You already have ${names(sameBank)}. Lines already there won’t be checked against the new account, so a line could end up in both.`,
+                confirm: 'Add it anyway',
+                cancel: 'Go back',
+                send: (_v, on) =>
+                    router.post(
+                        url,
+                        { ...data, confirm_same_bank: true },
+                        {
+                            preserveScroll: true,
+                            ...on,
+                            onSuccess: (page) => {
+                                on.onSuccess(page);
+                                onDone();
+                            },
+                        },
+                    ),
+            });
+            return;
+        }
         setBusy(true);
-        router.post(
-            `/imports/statements/${documentId}/account/new`,
-            { name: form.name, kind: 'bank', provider: form.provider, last4: form.last4 || null },
-            { preserveScroll: true, onSuccess: onDone, onError: failed, onFinish: () => setBusy(false) },
-        );
+        router.post(url, data, { preserveScroll: true, onSuccess: onDone, onError: failed, onFinish: () => setBusy(false) });
     };
     return (
         <div className="bg-muted/40 space-y-3 rounded-lg p-3">
@@ -184,6 +286,15 @@ function AccountPicker({ s, documentId, providers }: { s: StatementPreview; docu
                     </li>
                 ))}
             </ul>
+            {s.warnings.length > 0 && (
+                <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/30">
+                    {s.warnings.map((w) => (
+                        <p key={w} className="flex items-start gap-2">
+                            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" /> {w}
+                        </p>
+                    ))}
+                </div>
+            )}
             {s.last4 && (
                 <label className="flex min-h-10 items-center gap-2 text-sm">
                     <input type="checkbox" className="size-5" checked={remember} onChange={(e) => tickRemember(e.target.checked)} />
@@ -191,7 +302,14 @@ function AccountPicker({ s, documentId, providers }: { s: StatementPreview; docu
                 </label>
             )}
             {adding ? (
-                <NewAccount documentId={documentId} last4={s.last4} providers={providers} onDone={() => setAdding(false)} />
+                <NewAccount
+                    documentId={documentId}
+                    last4={s.last4}
+                    providers={providers}
+                    sameBank={s.same_bank}
+                    bank={s.bank}
+                    onDone={() => setAdding(false)}
+                />
             ) : (
                 <Button variant="ghost" className="h-10 px-2" onClick={() => setAdding(true)}>
                     Add a new account
@@ -208,6 +326,33 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
     const imported = batch && (batch.status === 'committed' || batch.status === 'quarantined');
     const held = s ? s.check.status !== 'passed' || s.counts.ungrounded > 0 : false;
     const toImport = s ? s.counts.new + ticked.length : 0;
+    const covered = s?.covered ?? null;
+
+    // Money in or out on a line: yours to say until the statement is imported (or marked done).
+    const choose: Choose =
+        imported || covered || !s
+            ? null
+            : (l, direction, suggested) => {
+                  setBusy(true);
+                  router.post(
+                      `/imports/statements/${doc.id}/direction`,
+                      { line: l.key, direction, suggested },
+                      { preserveScroll: true, onError: failed, onFinish: () => setBusy(false) },
+                  );
+              };
+    const cover = () => {
+        if (!s || s.account.selected === null) return;
+        setBusy(true);
+        router.post(
+            `/imports/statements/${doc.id}/done`,
+            { account_id: s.account.selected, plan_hash: s.plan_hash },
+            { preserveScroll: true, onError: failed, onFinish: () => setBusy(false) },
+        );
+    };
+    const uncover = () => {
+        setBusy(true);
+        router.post(`/imports/statements/${doc.id}/not-done`, {}, { preserveScroll: true, onError: failed, onFinish: () => setBusy(false) });
+    };
 
     const readIt = () => {
         setBusy(true);
@@ -295,12 +440,45 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                         )}
                         {s.refusal && <Box tone="bad">{s.refusal}</Box>}
 
-                        {(s.needs === 'ai_read' || s.needs === 'budget' || s.status === 'partial') && !imported && (
+                        {covered && !imported && (
+                            <Box tone="ok">
+                                <p className="flex items-center gap-2 font-medium">
+                                    <CheckCircle2 className="size-4 text-emerald-600" /> Already in Expend
+                                </p>
+                                <p className="mt-1">
+                                    You marked it done on {day(covered.at)}
+                                    {covered.account ? `, checked against ${covered.account}` : ''}. Every line was already there, so nothing was
+                                    imported.
+                                </p>
+                                <Button variant="outline" className="mt-3 h-10" disabled={busy} onClick={uncover}>
+                                    Not done after all
+                                </Button>
+                            </Box>
+                        )}
+
+                        {s.needs === 'direction' && !imported && (
                             <Box tone="warn">
                                 <p>
-                                    {s.status === 'partial'
-                                        ? 'Some lines couldn’t be checked against the statement’s text. Reading it again may help.'
-                                        : 'Expend couldn’t read every line from the text alone. AI can read it; each line it finds is checked word for word against the statement.'}
+                                    Expend couldn’t tell whether {s.unsure === 1 ? '1 line was' : `${s.unsure} lines were`} money in or out. Press
+                                    Money in or Money out on {s.unsure === 1 ? 'it' : 'each one'} below.
+                                    {ai.allowed ? ' Or AI can read the statement instead.' : ''}
+                                </p>
+                                {ai.allowed && (
+                                    <Button variant="outline" className="mt-3 h-10" disabled={busy} onClick={readIt}>
+                                        <Sparkles /> {busy ? 'Reading…' : `Read with AI (${about(ai.about_pence)})`}
+                                    </Button>
+                                )}
+                            </Box>
+                        )}
+
+                        {(s.needs === 'ai_read' || s.needs === 'budget' || s.status === 'partial') && !imported && !covered && (
+                            <Box tone="warn">
+                                <p>
+                                    {s.status === 'partial' && s.method === 'text'
+                                        ? 'It doesn’t add up with the money in or out you chose. Check the lines you set, or AI can read it instead.'
+                                        : s.status === 'partial'
+                                          ? 'Some lines couldn’t be checked against the statement’s text. Reading it again may help.'
+                                          : 'Expend couldn’t read every line from the text alone. AI can read it; each line it finds is checked word for word against the statement.'}
                                 </p>
                                 {ai.allowed ? (
                                     <Button className="mt-3 h-10" disabled={busy} onClick={readIt}>
@@ -342,7 +520,7 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                             </Box>
                         )}
 
-                        {s.status !== 'failed' && !imported && <AccountPicker s={s} documentId={doc.id} providers={providers} />}
+                        {s.status !== 'failed' && !imported && !covered && <AccountPicker s={s} documentId={doc.id} providers={providers} />}
 
                         {s.lines.length > 0 && (
                             <>
@@ -363,7 +541,7 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                     {s.lines
                                         .filter((l) => l.state === 'new')
                                         .map((l) => (
-                                            <Line key={l.index} l={l} />
+                                            <Line key={l.index} l={l} choose={choose} busy={busy} />
                                         ))}
                                 </Group>
                                 <Group title="Check these: tick to import them too" rows={s.counts.maybe} open>
@@ -374,22 +552,24 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                                 key={l.index}
                                                 l={l}
                                                 tick={ticked.includes(l.index)}
+                                                choose={choose}
+                                                busy={busy}
                                                 onTick={(v) => setTicked(v ? [...ticked, l.index] : ticked.filter((i) => i !== l.index))}
                                             />
                                         ))}
                                 </Group>
-                                <Group title="Already in Expend" rows={s.counts.same}>
+                                <Group title="Already in Expend" rows={s.counts.same} open={s.lines.some((l) => l.state === 'same' && l.unsure)}>
                                     {s.lines
                                         .filter((l) => l.state === 'same')
                                         .map((l) => (
-                                            <Line key={l.index} l={l} />
+                                            <Line key={l.index} l={l} choose={choose} busy={busy} />
                                         ))}
                                 </Group>
                                 <Group title="Not found in the statement’s text" rows={s.counts.ungrounded} open>
                                     {s.lines
                                         .filter((l) => l.state === 'ungrounded')
                                         .map((l) => (
-                                            <Line key={l.index} l={l} />
+                                            <Line key={l.index} l={l} choose={choose} busy={busy} />
                                         ))}
                                 </Group>
                                 <Group title="In Expend but not on this statement" rows={s.missing.length}>
@@ -414,25 +594,38 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                             </Button>
                         )}
 
-                        {s.ok && !imported && (
+                        {s.ok && !imported && !covered && (
                             <div className="bg-background/95 fixed inset-x-0 bottom-0 z-20 border-t p-3 backdrop-blur md:static md:border-0 md:bg-transparent md:p-0">
                                 <div className="mx-auto max-w-3xl space-y-1">
-                                    <Button
-                                        className={cn('h-11 w-full md:w-auto', held && 'bg-rose-700 text-white hover:bg-rose-800')}
-                                        disabled={busy || s.account.selected === null || toImport === 0}
-                                        onClick={importIt}
-                                    >
-                                        {s.account.selected === null
-                                            ? 'Choose the account first'
-                                            : toImport === 0
-                                              ? 'Nothing new to import'
-                                              : held
-                                                ? 'Import and hold for checking'
-                                                : `Import ${toImport} ${toImport === 1 ? 'line' : 'lines'}`}
-                                    </Button>
+                                    {s.account.selected !== null && toImport === 0 && !held ? (
+                                        // Nothing new: every line is in the account already (or a "maybe" left unticked).
+                                        <Button className="h-auto min-h-11 w-full whitespace-normal md:w-auto" disabled={busy} onClick={cover}>
+                                            Everything’s already in Expend – mark it done
+                                        </Button>
+                                    ) : (
+                                        <Button
+                                            className={cn('h-11 w-full md:w-auto', held && 'bg-rose-700 text-white hover:bg-rose-800')}
+                                            disabled={busy || s.account.selected === null || toImport === 0}
+                                            onClick={importIt}
+                                        >
+                                            {s.account.selected === null
+                                                ? 'Choose the account first'
+                                                : toImport === 0
+                                                  ? 'Nothing new to import'
+                                                  : held
+                                                    ? 'Import and hold for checking'
+                                                    : `Import ${toImport} ${toImport === 1 ? 'line' : 'lines'}`}
+                                        </Button>
+                                    )}
                                     {held && toImport > 0 && (
                                         <p className="text-muted-foreground text-xs">
                                             Nothing from it counts until you accept it with a reason or discard it.
+                                        </p>
+                                    )}
+                                    {held && toImport === 0 && s.account.selected !== null && (
+                                        <p className="text-muted-foreground text-xs">
+                                            Every line Expend could check is already in Expend, but the statement doesn’t all check out, so it can’t
+                                            be marked done yet.
                                         </p>
                                     )}
                                 </div>
