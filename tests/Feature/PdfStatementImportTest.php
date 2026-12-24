@@ -96,7 +96,7 @@ class PdfStatementImportTest extends TestCase
         $euro = $this->bank(['name' => 'Euro', 'currency' => 'EUR']);
         $pocket = $this->bank(['name' => 'Pocket', 'parent_account_id' => $euro->id]);
         $card = $this->bank(['name' => 'Card', 'kind' => 'credit_card']);
-        foreach ([[$euro, StatementAccount::STERLING], [$pocket, StatementAccount::STERLING], [$card, StatementReads::CARD]] as [$account, $words]) {
+        foreach ([[$euro, StatementAccount::STERLING], [$pocket, StatementAccount::STERLING], [$card, StatementAccount::NOT_BANK]] as [$account, $words]) {
             try {
                 StatementAccount::choose($r, $account, false);
                 $this->fail('refused');

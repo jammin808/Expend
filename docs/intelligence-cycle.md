@@ -1371,9 +1371,14 @@ of the same mode is still to record its findings is covered by that run instead 
 - `ledger:cycle status` shows the mode and the last five runs with their steps; `ledger:cycle run [nightly|morning|
   manual] [--force]` runs one now in the foreground (a trial while the flag is off).
 
-**PDF bank statements** (Dec 2026). `ledger:find-statements` runs daily at 05:17 London (`withoutOverlapping`,
-outside the cycle): it files documents already kept whose text reads like a bank statement as **Bank statement**
-and reads their lines from the text, free; it never calls AI and never imports. Its audit events are
+**PDF bank and credit card statements** (Dec 2026). `ledger:find-statements` runs daily at 05:17 London
+(`withoutOverlapping`, outside the cycle): it files documents already kept whose text reads like a bank or credit card
+statement as **Bank statement** and reads their lines from the text, free; it never calls AI and never imports. A card
+statement (`statement_reads.kind = credit_card`) is signed as a card's CSV is (spending negative), its balances are
+what's owed, it goes only into a credit card account, and the balances it adds for reconciliation are owed, as
+`Reconciler` checks a card. Card statements read before Dec 2026 were refused; the parser's version (3) reads them
+again from their text (not with AI). The owner can say a statement is a card's or a bank's (`statement.kind_set`,
+actor `you`), kept through later reads. Its audit events are
 `document.kind_changed` (actor `rule`, "Its text reads like a bank statement"), `statement.read` (actor `rule` for a
 text read, `ai` for an AI read the owner pressed for or that ran where reading already runs on its own) and
 `statement.account_chosen` (actor `rule` when one account's number ends like the statement's, `you` otherwise).
@@ -1508,11 +1513,12 @@ audited (today `TodoController::dismiss` audits a dismissal but not its undo, an
 The footer says what was checked, so discovery is visible even when nothing is wrong: "Checked overnight: 312 HMRC
 payments, 41 finished jobs, 2 filed years."
 
-The `imports` group gains **`statements:waiting`** (priority 2): "3 bank statements waiting to import", detail "Apr 2024
+The `imports` group gains **`statements:waiting`** (priority 2): "3 bank statements waiting to import" ("card
+statements" when all are a card's, "statements" when some are), detail "Apr 2024
 to Jun 2024. Check each one and press Import." (plus how many need you to say whether some lines were money in or
 out, and how many need an AI read first), linking to `/imports#statements`. It goes when every statement is
 imported, marked not a statement or marked done ("Everything's already in Expend"); Snooze works as for any
-item. A statement that can't be imported from PDF (a scan, a card or non-sterling statement) isn't counted: it stays
+item. A statement that can't be imported from PDF (a scan or a non-sterling statement) isn't counted: it stays
 on the Imports page with **Take it off this list**. It isn't in the findings vocabulary (`TodoGroupsDetector::TABLE`), so it has no grade.
 
 ### 7.3 Proposals with evidence

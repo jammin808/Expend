@@ -273,7 +273,7 @@ final class Importer
         if ($rows->isEmpty()) {
             return [];
         }
-        $from = $rows->min('posted_on')->format('Y-m-d');
+        $from = min($rows->min('posted_on'), $rows->min(fn ($tx) => $tx->transaction_on ?? $tx->posted_on))->format('Y-m-d');
         $to = $rows->max('posted_on')->format('Y-m-d');
         $active = BankTransaction::query()->where('account_id', $batch->account_id)->where('import_batch_id', '!=', $batch->id)
             ->where(fn ($q) => $q->whereBetween('posted_on', [$from, $to])->orWhereBetween('transaction_on', [$from, $to]))
@@ -281,12 +281,13 @@ final class Importer
         $used = [];
         $paired = [];
         foreach ($rows as $tx) {
-            $day = $tx->posted_on->format('Y-m-d');
+            // A card line from a statement printing two dates is matched on either.
+            $days = array_filter([$tx->posted_on->format('Y-m-d'), $tx->transaction_on?->format('Y-m-d')]);
             foreach ($active as $other) {
                 if (isset($used[$other->id]) || (int) $other->amount_pence !== (int) $tx->amount_pence) {
                     continue;
                 }
-                if ($other->posted_on?->format('Y-m-d') === $day || $other->transaction_on?->format('Y-m-d') === $day) {
+                if (in_array($other->posted_on?->format('Y-m-d'), $days, true) || in_array($other->transaction_on?->format('Y-m-d'), $days, true)) {
                     $used[$other->id] = true;
                     $paired[$tx->id] = true;
                     break;
@@ -567,18 +568,19 @@ final class Importer
     }
 
     /**
-     * The account's counting lines that came from a PDF statement, by amount: [amount => [[id, day], ...]].
+     * The account's counting lines that came from a PDF statement, by amount: [amount => [[id, day, made day], ...]]
+     * (the made day is a card line's first date, where its statement printed two; otherwise its day).
      *
-     * @return array<int, list<array{0:int, 1:string}>>
+     * @return array<int, list<array{0:int, 1:string, 2:string}>>
      */
     private static function pdfLines(Account $account): array
     {
         $out = [];
         BankTransaction::query()->where('account_id', $account->id)
             ->whereIn('import_batch_id', ImportBatch::query()->where('source', 'pdf')->select('id'))
-            ->orderBy('id')->get(['id', 'posted_on', 'amount_pence'])
+            ->orderBy('id')->get(['id', 'posted_on', 'transaction_on', 'amount_pence'])
             ->each(function (BankTransaction $t) use (&$out) {
-                $out[(int) $t->amount_pence][] = [$t->id, $t->posted_on->format('Y-m-d')];
+                $out[(int) $t->amount_pence][] = [$t->id, $t->posted_on->format('Y-m-d'), ($t->transaction_on ?? $t->posted_on)->format('Y-m-d')];
             });
 
         return $out;
@@ -593,8 +595,8 @@ final class Importer
     /** @param list<string> $days */
     private static function takePdf(array &$pdfLines, int $amount, array $days): bool
     {
-        foreach ($pdfLines[$amount] ?? [] as $i => [$id, $day]) {
-            if (in_array($day, $days, true)) {
+        foreach ($pdfLines[$amount] ?? [] as $i => [$id, $day, $made]) {
+            if (in_array($day, $days, true) || in_array($made, $days, true)) {
                 unset($pdfLines[$amount][$i]);
 
                 return true;
@@ -609,8 +611,9 @@ final class Importer
     {
         $days = array_filter([$row->postedOn, $row->transactionOn]);
         $best = null;
-        foreach ($pdfLines[$row->amountPence] ?? [] as $i => [$id, $day]) {
-            $apart = min(array_map(fn ($d) => (int) abs(CarbonImmutable::parse($d->format('Y-m-d'))->diffInDays(CarbonImmutable::parse($day))), $days));
+        foreach ($pdfLines[$row->amountPence] ?? [] as $i => [$id, $day, $made]) {
+            $apart = min(array_map(fn ($d) => min((int) abs(CarbonImmutable::parse($d->format('Y-m-d'))->diffInDays(CarbonImmutable::parse($day))),
+                (int) abs(CarbonImmutable::parse($d->format('Y-m-d'))->diffInDays(CarbonImmutable::parse($made)))), $days));
             if ($apart <= SourceOverlap::NEAR_DAYS && ($best === null || $apart < $best[1])) {
                 $best = [$i, $apart, $day];
             }

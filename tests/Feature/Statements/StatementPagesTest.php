@@ -6,6 +6,7 @@ use App\Domain\Ai\AiClient;
 use App\Domain\Ai\Assistant;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Quick\QuickEntries;
+use App\Domain\Statements\StatementAccount;
 use App\Domain\Statements\StatementAiReader;
 use App\Domain\Statements\StatementImport;
 use App\Domain\Statements\StatementReads;
@@ -14,6 +15,7 @@ use App\Domain\Todo\Dismissals;
 use App\Domain\Todo\TodoList;
 use App\Http\Controllers\ImportController;
 use App\Jobs\ReadStatement;
+use App\Models\Account;
 use App\Models\BankTransaction;
 use App\Models\Document;
 use App\Models\ImportBatch;
@@ -153,7 +155,11 @@ class StatementPagesTest extends TestCase
         $this->get('/imports/statements/'.$doc->id)->assertInertia(fn (AssertableInertia $p) => $p->where('statement.needs', 'ready')
             ->where('statement.account.list.0.name', 'Acme Current'));
         $card = $this->bank(['name' => 'Card', 'kind' => 'credit_card']);
-        $this->post('/imports/statements/'.$doc->id.'/account', ['account_id' => $card->id])->assertSessionHas('error', StatementReads::CARD);
+        // A bank statement goes only into a bank account: a card account is refused in words, and so is a new card.
+        $this->post('/imports/statements/'.$doc->id.'/account', ['account_id' => $card->id])->assertSessionHas('error', StatementAccount::NOT_BANK);
+        $this->post('/imports/statements/'.$doc->id.'/account/new', ['name' => 'Acme Card', 'kind' => 'credit_card', 'provider' => 'other'])
+            ->assertSessionHas('error', 'This is a bank statement, so the new account must be a bank account.');
+        $this->assertSame(0, Account::query()->where('name', 'Acme Card')->count());
         $this->get('/imports/statements/999')->assertRedirect('/imports');
     }
 

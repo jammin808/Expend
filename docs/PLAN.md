@@ -488,8 +488,8 @@ the columns once, check a preview, save the profile.
   closing balance and every running balance. Otherwise the import is held for review. This makes parsing
   errors visible instead of silent.
 - Overlapping statements are expected and safe (see the dedupe fingerprint in §4).
-- **PDF statements (phase 9):** per-bank parsers in pure PHP, or AI extraction (§6.8). Both must pass the
-  balance check.
+- **PDF statements (phase 9, built Dec 2026, §6.14):** bank and credit card statements, read from their text in
+  pure PHP, or with AI extraction (§6.8). Both must pass the balance check.
 - **Open Banking aggregators:** later, if a provider with acceptable cost and terms exists. Consents need
   periodic renewal.
 
@@ -1535,10 +1535,45 @@ client was this cost for?" button; the price form with source chips, the PO
 prompts ("Ask for it", "Use its lines") and the "statements behind" warning on the check screen; and "Recharge to the
 client" on the quick add screen (§6.12).
 
-### 6.14 PDF bank statements (built Dec 2026)
+### 6.14 PDF bank and credit card statements (built Dec 2026)
 
-Bank lines can come from a PDF statement as well as a CSV. Nothing is imported until the owner presses **Import** on
-the statement's page; Telegram only says what it found.
+Bank lines can come from a PDF statement as well as a CSV, a bank's or a credit card's. Nothing is imported until the
+owner presses **Import** on the statement's page; Telegram only says what it found.
+
+- **Credit card statements** (Dec 2026; until then refused in words, so a card had to come in as a CSV). A statement
+  is a card's where its words outside its dated lines say so (it names a card, a card provider or a masked card
+  number, with a credit limit, a minimum payment, "credit card statement" or available credit; a charge card with
+  neither a limit nor a minimum by its previous and new balances) and it has no sort code of its own (one on a
+  "pay by bank transfer" slip doesn't count; a payment to a card on a bank's line doesn't make it a card's); it's kept on the read as `statement_reads.kind = credit_card` (`bank` otherwise; the
+  document's kind stays **Bank statement**). Its lines are signed as a card's CSV is imported: spending, fees and
+  interest negative, a payment to the card or a refund positive. A line marked CR or with a minus is a credit; when
+  any line carries such a mark, an unmarked line is spending. When none does (a credits column the text lost), the
+  words (payment, refund, credit… against fee, interest, cash…) give a guess that is used only if it adds up from
+  the previous balance to the new one, or the balances decide where exactly one way adds up and the statement's
+  printed totals agree; otherwise the lines are left for the owner to say (money in is a payment or refund, money out
+  is spending), with the way the balances suggest shown as a suggestion, never used on its own. Its opening
+  and closing are the **previous balance** and **new balance** as owed (positive owed, negative in credit; CR or a
+  minus means in credit), and the check is previous owed − the lines = new owed (`StatementCheck::asBalances` turns
+  them into a running balance). A line printed with two dates (made, and went through) is posted on the later of the
+  two, whichever is printed first, and keeps the earlier as its transaction date, so a later card CSV dated when each was made still finds it, and so does a
+  PDF after a CSV. A foreign amount before the sterling one stays in the line's words, and so does a foreign amount
+  printed on the line under it ("US DOLLAR 25.00"), rather than becoming a line of its own; a fee printed under a line
+  is a line with that line's dates. A column of what's owed after each line, where every step matches, signs the
+  lines by it. The summary and payment slip (minimum
+  payment, payment due, credit limit) aren't lines. A card statement goes only into an active credit card account and
+  a bank statement only into a bank account, refused in words either way (`StatementAccount::NOT_CARD`, `NOT_BANK`);
+  the account list offers only the right kind, the card is picked by its provider (American Express or Amex, Capital
+  One, or another named card provider) and last four digits ("Card ending 4242", "xxxx-xxxxxx-x1005"), and **Add a
+  new card** makes a credit card account. The page, the waiting list and Telegram say "Previous balance £512.30 owed,
+  new balance £591.10 owed" (or "in credit"). The parser's version went to 3, so a card statement read before is
+  read again. An AI read is told the card's signs and that its balances are owed, and every line must still be found
+  in the text; it says `kind`, kept only where the text names a card and has no sort code.
+  A statement whose words say card and that has a bank's sort code too is read as a bank statement, no account is
+  picked for it, and the page says so; on the page the owner can press **This is a card statement** (or **This is a
+  bank statement**), which reads it again as that kind and keeps the choice through later reads, AI ones included
+  (`statement_reads.kind_chosen`; audited `statement.kind_set`, actor `you`; refused once its lines are imported).
+  Card statements refused before as "can't be imported from PDF yet" are put back on the list to read again from
+  their text by the migration that added `kind` (never sent for an AI read for that alone), un-hidden.
 
 - **Finding them.** A PDF whose text reads like a bank statement (sort code, account number, period, opening and
   closing balance, many dated lines with money) is filed as **Bank statement** by the rule (`StatementSpotter`; audited
@@ -1555,13 +1590,16 @@ the statement's page; Telegram only says what it found.
   be found in the text with its amount and date (`StatementGrounding`); a line that isn't is shown, never imported.
   A date printed without a year takes the year the statement's period (or its file name) gives, whoever read it, and
   a line dated more than 7 days outside the period isn't taken. The AI's bank and account number are kept only where
-  the text bears them out (a known bank named in it; the last four digits of a number printed by "account" or an
-  IBAN). A long statement is read in parts; an answer cut off for length is read again once, in halves. Scans, card
-  statements and statements in euros or dollars are refused in words, and can be taken off the waiting list.
+  the text bears them out (a known bank or card provider named in it; the last four digits of a number printed by
+  "account" or "card", or an IBAN). A long statement is read in parts; an answer cut off for length is read again
+  once, in halves. Scans and statements in euros or dollars are refused in words, and can be taken off the waiting
+  list.
 - **Checking them.** Opening plus the lines must reach the closing balance, and each printed running balance must
   match (`StatementCheck`). A statement that doesn't add up, has no balances or has an unchecked line can still be
   imported, but it is **held** like a CSV that doesn't add up: nothing counts until accepted with a reason or
-  discarded. Only a statement that adds up gives the account its opening and closing balances for reconciliation.
+  discarded. Only a statement that adds up gives the account its opening and closing balances for reconciliation
+  (a card's as owed, the way `Reconciler` checks a card: the change between two is what was spent less what was
+  paid).
 - **Money in or out, said by the owner.** Where the balances don't settle which way a line went, the line says so
   and shows **Money in** and **Money out**. The choice is kept on the read (`statement_reads.directions`, keyed by
   the line's date, its own words and its amount, and which of identical lines it is, never its place in the list), so
@@ -1579,8 +1617,8 @@ the statement's page; Telegram only says what it found.
   changed until the statement has a live import. Audited `statement.direction_set` (before and after, with the
   read's status and check). The waiting list, the to-do item and Telegram say "Say money in or out" (needs
   `direction`), with Read with AI only as the other way where AI is on.
-- **The account.** Picked only when exactly one bank account's number ends like the statement's and its provider
-  isn't another bank than the statement's; otherwise the owner chooses (or adds one). "Remember" saves the last four digits on the account. The full sort code stays on the read.
+- **The account.** Picked only when exactly one account of the statement's kind (bank or credit card) has a number
+  ending like the statement's and its provider isn't another bank or card provider than the statement's; otherwise the owner chooses (or adds one). "Remember" saves the last four digits on the account. The full sort code stays on the read.
 - **Is this the right account?** Lines are only checked against the chosen account, so the page warns (a warning:
   Import stays the owner's to press) when another open sterling bank account is at the statement's bank ("You
   already have Starling Alex. Lines already there won't be checked against this account."; not one whose number

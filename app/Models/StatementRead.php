@@ -6,8 +6,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * What Expend read from a PDF bank statement: its account details, period, opening and closing balances and lines,
- * each line checked against the statement's own text. Nothing here counts anywhere: lines are only imported (as an
+ * What Expend read from a PDF bank or credit card statement: its account details, period, opening and closing balances
+ * and lines, each line checked against the statement's own text. A card statement's balances are what you owe
+ * (positive owed, negative in credit), as a card's StatementBalance is kept; its lines are signed as Expend signs every
+ * line (spending negative, a payment or refund positive). Nothing here counts anywhere: lines are only imported (as an
  * ImportBatch) when you press Import on the statement's page.
  */
 class StatementRead extends Model
@@ -22,6 +24,12 @@ class StatementRead extends Model
         // Your choices of money in or out, by line key (StatementReads::lineKey): 'in' or 'out'. Kept through re-reads.
         'directions' => 'array', 'covered_at' => 'datetime', 'covered_account_id' => 'integer',
     ];
+
+    /** A credit card statement (kind credit_card), not a bank's. */
+    public function isCard(): bool
+    {
+        return $this->kind === 'credit_card';
+    }
 
     public function document(): BelongsTo
     {

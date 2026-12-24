@@ -20,7 +20,7 @@ in [`docs/PLAN.md`](docs/PLAN.md).
   is never overwritten by automation. Every change is in a tamper-evident history.
 - **Imports**: Starling, Amex and Capital One CSVs recognised automatically; any other bank by mapping its
   columns once. Re-importing or overlapping statements never duplicates. Running balances are checked.
-  PDF bank statements (sterling current accounts, with selectable text) too: read from their text (AI only when the
+  PDF bank and credit card statements (sterling, with selectable text) too: read from their text (AI only when the
   text isn't enough, every line checked word for word), shown line by line with what's already in Expend, and
   imported only when you press Import. PDFs already among your documents are found and listed under Imports.
   Card-bill payments are paired as transfers so nothing is counted twice; HMRC payments are suggested as

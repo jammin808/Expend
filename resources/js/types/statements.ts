@@ -1,5 +1,5 @@
 /**
- * PDF bank statements, as StatementImportController and ImportController send them: what was read from a statement,
+ * PDF bank and credit card statements, as StatementImportController and ImportController send them: what was read from a statement,
  * which account it's for, what's already in Expend, and the waiting list on the Imports page. Words the owner reads
  * (refusals, check notes, reasons) come from the server.
  */
@@ -10,8 +10,11 @@
  */
 export type StatementNeeds = 'ai_read' | 'direction' | 'cannot' | 'budget' | 'account' | 'check' | 'ready' | 'covered';
 
-/** Which way a line's money went. */
+/** Which way a line's money went. On a card, money in is a payment or refund and money out is spending. */
 export type StatementDirection = 'in' | 'out';
+
+/** A bank's statement, or a credit card's (its balances are what you owe: positive owed, negative in credit). */
+export type StatementKind = 'bank' | 'credit_card';
 
 export interface StatementMatch {
     id: number;
@@ -31,6 +34,8 @@ export interface StatementLineRow {
     amount_pence: number;
     balance_pence: number | null;
     page: number | null;
+    /** A card line's second date (the day it went through), where its statement prints two. */
+    posted: string | null;
     /** new: imported on the press; same: already in Expend; maybe: skipped unless ticked; ungrounded: not in the text. */
     state: 'new' | 'same' | 'maybe' | 'ungrounded';
     note: string | null;
@@ -58,11 +63,13 @@ export interface StatementPreview {
     status: 'read' | 'partial' | 'needs_ai' | 'waiting_budget' | 'failed';
     error: string | null;
     refusal: string | null;
+    kind: StatementKind;
     bank: string | null;
     last4: string | null;
     sort_code: string | null;
     period: { start: string | null; end: string | null };
     method: 'text' | 'ai';
+    /** For a card, the previous and new balance owed (positive owed). */
     opening: number | null;
     closing: number | null;
     check: { status: 'passed' | 'failed' | 'not_available'; notes: string | null };
@@ -106,6 +113,7 @@ export interface WaitingStatement {
     period: { start: string | null; end: string | null };
     bank: string | null;
     last4: string | null;
+    kind: StatementKind;
     account: string | null;
     lines: number;
     check: string | null;
@@ -133,6 +141,7 @@ export interface WaitingStatements {
 /** A statement as the document page shows it. */
 export interface DocumentStatement {
     status: string | null;
+    kind: StatementKind;
     needs: StatementNeeds;
     lines: number;
     period: { start: string | null; end: string | null };

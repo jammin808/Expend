@@ -8,7 +8,14 @@ import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
 import { day, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { statementPeriod, type StatementDirection, type StatementLineRow, type StatementPageProps, type StatementPreview } from '@/types/statements';
+import {
+    statementPeriod,
+    type StatementDirection,
+    type StatementKind,
+    type StatementLineRow,
+    type StatementPageProps,
+    type StatementPreview,
+} from '@/types/statements';
 import { Head, Link, router } from '@inertiajs/react';
 import { AlertTriangle, CheckCircle2, FileText, Sparkles } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -46,12 +53,14 @@ function Line({
     onTick,
     choose,
     busy,
+    card,
 }: {
     l: StatementLineRow;
     tick?: boolean;
     onTick?: (v: boolean) => void;
     choose: Choose;
     busy: boolean;
+    card: boolean;
 }) {
     // A line you can tick: the whole row is the tap target, not only the box.
     const Row = onTick ? 'label' : 'div';
@@ -61,7 +70,7 @@ function Line({
                 {onTick && <input type="checkbox" className="mt-1 size-5 shrink-0" checked={tick} onChange={(e) => onTick(e.target.checked)} />}
                 <LineText l={l} />
             </Row>
-            {(l.unsure || l.direction !== null) && <Direction l={l} choose={choose} busy={busy} />}
+            {(l.unsure || l.direction !== null) && <Direction l={l} choose={choose} busy={busy} card={card} />}
         </li>
     );
 }
@@ -72,13 +81,15 @@ const directionWords: Record<StatementDirection, string> = { in: 'Money in', out
  * Money in or money out, for a line the statement's text didn't settle: two buttons, your choice shown, and Expend's
  * suggestion where the balances settle it (pressing Use this makes the same choice; nothing is chosen for you).
  */
-function Direction({ l, choose, busy }: { l: StatementLineRow; choose: Choose; busy: boolean }) {
+function Direction({ l, choose, busy, card }: { l: StatementLineRow; choose: Choose; busy: boolean; card: boolean }) {
     return (
         <div className="mt-2 space-y-2 rounded-lg bg-amber-50 p-2 text-sm dark:bg-amber-950/30">
             <p className="text-xs">
                 {l.direction
                     ? `You said ${directionWords[l.direction].toLowerCase()}.${choose ? ' You can change it until you import.' : ''}`
-                    : 'Was this money in or money out?'}
+                    : card
+                      ? 'Was this money in (a payment or refund) or money out (spending)?'
+                      : 'Was this money in or money out?'}
             </p>
             <div className="grid grid-cols-2 gap-2" role="group" aria-label="Money in or out">
                 {(['in', 'out'] as const).map((d) => (
@@ -115,6 +126,7 @@ function LineText({ l }: { l: StatementLineRow }) {
                 <span className="block [overflow-wrap:anywhere]">{l.description}</span>
                 <span className="text-muted-foreground block text-xs">
                     {day(l.date)}
+                    {l.posted && l.posted !== l.date ? ` · went through ${day(l.posted)}` : ''}
                     {l.page ? ` · page ${l.page}` : ''}
                     {l.balance_pence !== null ? ` · balance ${money(l.balance_pence)}` : ''}
                 </span>
@@ -131,15 +143,28 @@ function LineText({ l }: { l: StatementLineRow }) {
     );
 }
 
-/** The banks a new account can be at here: card providers are left out (a card statement can't be imported from PDF). */
-const bankNames: Record<string, string> = {
-    starling: 'Starling',
-    revolut: 'Revolut',
-    monzo: 'Monzo',
-    wise: 'Wise',
-    paypal: 'PayPal',
-    other: 'Another bank',
+/** Who a new account can be with here: banks for a bank statement, card providers for a card statement. */
+const providerNames: Record<StatementKind, Record<string, string>> = {
+    bank: {
+        starling: 'Starling',
+        revolut: 'Revolut',
+        monzo: 'Monzo',
+        wise: 'Wise',
+        paypal: 'PayPal',
+        other: 'Another bank',
+    },
+    credit_card: {
+        amex: 'American Express',
+        capital_one: 'Capital One',
+        other: 'Another card provider',
+    },
 };
+
+/** "bank statement" or "card statement". */
+const noun = (kind: StatementKind) => (kind === 'credit_card' ? 'card statement' : 'bank statement');
+
+/** A card's balance as its statement says it: "£512.30 owed", "£12.50 in credit" or "nothing owed" (owed above zero). */
+const owedText = (pence: number) => (pence > 0 ? `${money(pence)} owed` : pence < 0 ? `${money(-pence)} in credit` : 'nothing owed');
 
 function Group({ title, rows, open, children }: { title: string; rows: number; open?: boolean; children: ReactNode }) {
     if (rows === 0) return null;
@@ -154,7 +179,7 @@ function Group({ title, rows, open, children }: { title: string; rows: number; o
 }
 
 /** "Starling Alex", "Starling Alex and Starling Joint". */
-const names = (list: { name: string }[]) =>
+const accountNames = (list: { name: string }[]) =>
     list.length < 2
         ? (list[0]?.name ?? '')
         : `${list
@@ -168,6 +193,7 @@ function NewAccount({
     providers,
     sameBank,
     bank,
+    kind,
     onDone,
 }: {
     documentId: number;
@@ -175,18 +201,24 @@ function NewAccount({
     providers: string[];
     sameBank: { id: number; name: string }[];
     bank: string | null;
+    kind: StatementKind;
     onDone: () => void;
 }) {
-    const [form, setForm] = useState({ name: '', provider: 'other', last4: last4 ?? '' });
+    const card = kind === 'credit_card';
+    const names = providerNames[kind];
+    // The card provider the statement names, where Expend knows it.
+    const guess = card && bank ? (/american express|amex/i.test(bank) ? 'amex' : /capital one/i.test(bank) ? 'capital_one' : 'other') : 'other';
+    const [form, setForm] = useState({ name: '', provider: guess, last4: last4 ?? '' });
     const [busy, setBusy] = useState(false);
     const url = `/imports/statements/${documentId}/account/new`;
-    const data = { name: form.name, kind: 'bank', provider: form.provider, last4: form.last4 || null };
+    // A card statement's new account is a credit card; a bank statement's is a bank account.
+    const data = { name: form.name, kind, provider: form.provider, last4: form.last4 || null };
     const save = () => {
         // Another account at the statement's bank already: ask first (its lines aren't checked against a new one).
         if (sameBank.length > 0) {
             askFirst({
-                title: bank ? `Add another ${bank} account?` : 'Add another account?',
-                description: `You already have ${names(sameBank)}. Lines already there won’t be checked against the new account, so a line could end up in both.`,
+                title: bank ? `Add another ${bank} ${card ? 'card' : 'account'}?` : `Add another ${card ? 'card' : 'account'}?`,
+                description: `You already have ${accountNames(sameBank)}. Lines already there won’t be checked against the new ${card ? 'card' : 'account'}, so a line could end up in both.`,
                 confirm: 'Add it anyway',
                 cancel: 'Go back',
                 send: (_v, on) =>
@@ -215,25 +247,25 @@ function NewAccount({
                 <Input
                     id="new-name"
                     value={form.name}
-                    placeholder="Business current account"
+                    placeholder={card ? 'Business credit card' : 'Business current account'}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                 />
             </div>
             <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                    <Label htmlFor="new-provider">Bank</Label>
+                    <Label htmlFor="new-provider">{card ? 'Card provider' : 'Bank'}</Label>
                     <NativeSelect id="new-provider" value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })}>
                         {providers
-                            .filter((p) => p in bankNames)
+                            .filter((p) => p in names)
                             .map((p) => (
                                 <option key={p} value={p}>
-                                    {bankNames[p]}
+                                    {names[p]}
                                 </option>
                             ))}
                     </NativeSelect>
                 </div>
                 <div className="space-y-1">
-                    <Label htmlFor="new-last4">Account number ends</Label>
+                    <Label htmlFor="new-last4">{card ? 'Card number ends' : 'Account number ends'}</Label>
                     <Input
                         id="new-last4"
                         inputMode="numeric"
@@ -244,7 +276,7 @@ function NewAccount({
                 </div>
             </div>
             <Button className="h-10" disabled={busy || form.name.trim() === ''} onClick={save}>
-                {busy ? 'Adding…' : 'Add account'}
+                {busy ? 'Adding…' : card ? 'Add card' : 'Add account'}
             </Button>
         </div>
     );
@@ -262,7 +294,7 @@ function AccountPicker({ s, documentId, providers }: { s: StatementPreview; docu
     };
     return (
         <section className="space-y-2 rounded-xl border p-4">
-            <h2 className="font-semibold">Which account is it?</h2>
+            <h2 className="font-semibold">{s.kind === 'credit_card' ? 'Which card is it?' : 'Which account is it?'}</h2>
             {s.account.reason && <p className="text-muted-foreground text-sm">{s.account.reason}</p>}
             <ul className="space-y-1">
                 {s.account.list.map((a) => (
@@ -298,7 +330,7 @@ function AccountPicker({ s, documentId, providers }: { s: StatementPreview; docu
             {s.last4 && (
                 <label className="flex min-h-10 items-center gap-2 text-sm">
                     <input type="checkbox" className="size-5" checked={remember} onChange={(e) => tickRemember(e.target.checked)} />
-                    Remember that this account’s number ends {s.last4}
+                    Remember that this {s.kind === 'credit_card' ? 'card' : 'account'}’s number ends {s.last4}
                 </label>
             )}
             {adding ? (
@@ -308,11 +340,12 @@ function AccountPicker({ s, documentId, providers }: { s: StatementPreview; docu
                     providers={providers}
                     sameBank={s.same_bank}
                     bank={s.bank}
+                    kind={s.kind}
                     onDone={() => setAdding(false)}
                 />
             ) : (
                 <Button variant="ghost" className="h-10 px-2" onClick={() => setAdding(true)}>
-                    Add a new account
+                    {s.kind === 'credit_card' ? 'Add a new card' : 'Add a new account'}
                 </Button>
             )}
         </section>
@@ -327,6 +360,11 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
     const held = s ? s.check.status !== 'passed' || s.counts.ungrounded > 0 : false;
     const toImport = s ? s.counts.new + ticked.length : 0;
     const covered = s?.covered ?? null;
+    const card = s?.kind === 'credit_card';
+    const kind: StatementKind = s?.kind ?? 'bank';
+    // Lines still waiting for you to say money in or out: the statement isn't checked yet, not "doesn't add up".
+    const unsureLeft = s ? s.unsure > 0 && s.check.status !== 'passed' : false;
+    const other: StatementKind = card ? 'bank' : 'credit_card';
 
     // Money in or out on a line: yours to say until the statement is imported (or marked done).
     const choose: Choose =
@@ -364,10 +402,21 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
     };
     const notStatement = () =>
         askFirst({
-            title: 'Not a bank statement?',
+            title: `Not a ${noun(kind)}?`,
             description: 'It leaves the list of statements waiting to import, and Expend won’t treat it as one again.',
-            confirm: 'Not a bank statement',
+            confirm: `Not a ${noun(kind)}`,
             send: (_v, on) => router.post(`/imports/statements/${doc.id}/not-a-statement`, {}, on),
+        });
+    // You say it's the other kind (a card statement read as a bank's, or the other way round): read again as that.
+    const switchKind = () =>
+        askFirst({
+            title: `Read it as a ${noun(other)}?`,
+            description:
+                other === 'credit_card'
+                    ? 'Expend reads it again as a card statement: spending as money out, payments and refunds as money in, its balances as what you owe. Nothing is imported.'
+                    : 'Expend reads it again as a bank statement: its own money in and out and its running balance. Nothing is imported.',
+            confirm: `It’s a ${noun(other)}`,
+            send: (_v, on) => router.post(`/imports/statements/${doc.id}/kind`, { kind: other }, on),
         });
     const importIt = () => {
         if (!s || s.account.selected === null) return;
@@ -390,8 +439,8 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
             <div className="mx-auto w-full max-w-3xl space-y-4 p-4 pb-28 md:p-6 md:pb-28">
                 <div className="min-w-0">
                     <h1 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-                        {s?.bank ?? 'Bank statement'}
-                        {s?.last4 ? ` · account ending ${s.last4}` : ''}
+                        {s?.bank ?? (card ? 'Card statement' : 'Bank statement')}
+                        {s?.last4 ? ` · ${card ? 'card' : 'account'} ending ${s.last4}` : ''}
                     </h1>
                     <p className="text-muted-foreground text-sm">
                         {[period, s ? methodWords[s.method] : null, s?.sort_code ? `sort code ${s.sort_code}` : null].filter(Boolean).join(' · ')}
@@ -416,10 +465,10 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                     <Box tone="plain">
                         <p>
                             {s?.dismissed
-                                ? 'You said this isn’t a bank statement.'
+                                ? 'You said this isn’t a statement.'
                                 : looks
                                   ? 'Expend hasn’t read this statement yet.'
-                                  : 'This PDF doesn’t read like a bank statement.'}
+                                  : 'This PDF doesn’t read like a bank or card statement.'}
                         </p>
                         <Button className="mt-3 h-10" disabled={busy} onClick={readIt}>
                             Read it as a statement anyway
@@ -427,7 +476,8 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                     </Box>
                 ) : (
                     <>
-                        {s.error && s.status !== 'read' && (
+                        {/* While lines wait for you to say money in or out, the box below says so: no second message. */}
+                        {s.error && s.status !== 'read' && s.needs !== 'direction' && (
                             <Box tone={s.needs === 'cannot' ? 'bad' : 'warn'}>
                                 <p>{s.error}</p>
                                 {s.needs === 'cannot' && !imported && !s.hidden && (
@@ -486,18 +536,22 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                     </Button>
                                 ) : (
                                     <p className="text-muted-foreground mt-2">
-                                        AI reading is off. Turn it on in Settings › AI, or import the CSV from your bank.
+                                        AI reading is off. Turn it on in Settings › AI, or import the CSV from your {card ? 'card provider' : 'bank'}.
                                     </p>
                                 )}
                             </Box>
                         )}
 
                         {s.lines.length > 0 && (
-                            <Box tone={s.check.status === 'passed' ? 'ok' : 'bad'}>
+                            <Box tone={s.check.status === 'passed' ? 'ok' : unsureLeft ? 'warn' : 'bad'}>
                                 <p className="flex items-center gap-2 font-medium">
                                     {s.check.status === 'passed' ? (
                                         <>
                                             <CheckCircle2 className="size-4 text-emerald-600" /> It adds up
+                                        </>
+                                    ) : unsureLeft ? (
+                                        <>
+                                            <AlertTriangle className="size-4 text-amber-600" /> Not checked yet
                                         </>
                                     ) : (
                                         <>
@@ -506,10 +560,17 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                     )}
                                 </p>
                                 <p className="mt-1">
-                                    {s.opening !== null && s.closing !== null
-                                        ? `Opening ${money(s.opening)}, closing ${money(s.closing)}.`
-                                        : 'No opening and closing balance found.'}{' '}
-                                    {s.check.status !== 'passed' && (s.check.notes ?? '')}
+                                    {/* The check's own words already give the balances when it doesn't add up. */}
+                                    {s.check.status !== 'passed' && !unsureLeft && s.check.notes
+                                        ? s.check.notes
+                                        : s.opening !== null && s.closing !== null
+                                          ? card
+                                              ? `Previous balance ${owedText(s.opening)}, new balance ${owedText(s.closing)}.`
+                                              : `Opening ${money(s.opening)}, closing ${money(s.closing)}.`
+                                          : card
+                                            ? 'No previous and new balance found.'
+                                            : 'No opening and closing balance found.'}
+                                    {unsureLeft ? ' Say money in or out on each line Expend couldn’t tell, then it checks again.' : ''}
                                 </p>
                                 {held && !imported && (
                                     <p className="mt-1">
@@ -541,7 +602,7 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                     {s.lines
                                         .filter((l) => l.state === 'new')
                                         .map((l) => (
-                                            <Line key={l.index} l={l} choose={choose} busy={busy} />
+                                            <Line key={l.index} l={l} choose={choose} busy={busy} card={card} />
                                         ))}
                                 </Group>
                                 <Group title="Check these: tick to import them too" rows={s.counts.maybe} open>
@@ -554,6 +615,7 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                                 tick={ticked.includes(l.index)}
                                                 choose={choose}
                                                 busy={busy}
+                                                card={card}
                                                 onTick={(v) => setTicked(v ? [...ticked, l.index] : ticked.filter((i) => i !== l.index))}
                                             />
                                         ))}
@@ -562,14 +624,14 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                                     {s.lines
                                         .filter((l) => l.state === 'same')
                                         .map((l) => (
-                                            <Line key={l.index} l={l} choose={choose} busy={busy} />
+                                            <Line key={l.index} l={l} choose={choose} busy={busy} card={card} />
                                         ))}
                                 </Group>
                                 <Group title="Not found in the statement’s text" rows={s.counts.ungrounded} open>
                                     {s.lines
                                         .filter((l) => l.state === 'ungrounded')
                                         .map((l) => (
-                                            <Line key={l.index} l={l} choose={choose} busy={busy} />
+                                            <Line key={l.index} l={l} choose={choose} busy={busy} card={card} />
                                         ))}
                                 </Group>
                                 <Group title="In Expend but not on this statement" rows={s.missing.length}>
@@ -589,9 +651,16 @@ export default function StatementPage({ document: doc, statement: s, looks, batc
                         )}
 
                         {!imported && (
-                            <Button variant="link" className="text-muted-foreground h-10 px-0" onClick={notStatement}>
-                                Not a bank statement
-                            </Button>
+                            <div className="flex flex-wrap gap-x-6">
+                                {!covered && (
+                                    <Button variant="link" className="text-muted-foreground h-10 px-0" disabled={busy} onClick={switchKind}>
+                                        This is a {noun(other)}
+                                    </Button>
+                                )}
+                                <Button variant="link" className="text-muted-foreground h-10 px-0" onClick={notStatement}>
+                                    Not a {noun(kind)}
+                                </Button>
+                            </div>
                         )}
 
                         {s.ok && !imported && !covered && (

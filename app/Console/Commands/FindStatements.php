@@ -23,7 +23,7 @@ class FindStatements extends Command
 {
     protected $signature = 'ledger:find-statements {--dry : Only show what would be found and read, changing nothing}';
 
-    protected $description = 'Find bank statements among your documents and read their lines from the text (no AI, nothing imported)';
+    protected $description = 'Find bank and card statements among your documents and read their lines from the text (no AI, nothing imported)';
 
     public function handle(StatementReads $reads): int
     {
@@ -63,7 +63,7 @@ class FindStatements extends Command
         foreach ($stale as $r) {
             $again++;
             if ($dry) {
-                $p = StatementTextParser::parse((string) $r->document->text, StatementTextParser::hintFromName($r->document->original_name));
+                $p = StatementTextParser::parse((string) $r->document->text, StatementTextParser::hintFromName($r->document->original_name), $r->kind_chosen);
                 $this->line("{$r->document->original_name}: would read again, ".count($p->lines).' lines');
 
                 continue;
@@ -79,7 +79,7 @@ class FindStatements extends Command
         if ($again > 0) {
             $this->info($dry ? "Would read {$again} statements again with the newer reader." : "Read {$again} statements again with the newer reader.");
         }
-        $this->info($found === 0 ? 'No new bank statements found.' : ($dry ? "Would read {$found} bank statements." : "Found {$found} bank statements. Check them on the Imports page."));
+        $this->info($found === 0 ? 'No new statements found.' : ($dry ? "Would read {$found} statements." : "Found {$found} statements. Check them on the Imports page."));
 
         return self::SUCCESS;
     }

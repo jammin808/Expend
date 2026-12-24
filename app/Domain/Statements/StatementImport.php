@@ -42,7 +42,7 @@ final class StatementImport
         $lines = self::lines($r);
         $account = StatementAccount::candidates($r);
         $a ??= $account['chosen'] ? Account::query()->find($account['chosen']) : null;
-        $refusal = $a ? StatementAccount::refusal($a) : null;
+        $refusal = $a ? StatementAccount::refusal($a, $r) : null;
         $overlap = $a && ! $refusal ? SourceOverlap::match($a, $lines, $r->period_start?->toImmutable(), $r->period_end?->toImmutable())
             : ['new' => array_keys(array_filter($lines, fn ($l) => $l->grounded)), 'same' => [], 'maybe' => [], 'missing' => [], 'held' => 0];
         $txs = BankTransaction::query()->with('batch')->whereIn('id', array_merge(array_column($overlap['same'], 'tx'), array_column($overlap['maybe'], 'tx'), $overlap['missing']) ?: [0])->get()->keyBy('id');
@@ -67,7 +67,7 @@ final class StatementImport
 
         return [
             'ok' => in_array($r->status, ['read', 'partial'], true) && $lines !== [] && ! $refusal,
-            'status' => $r->status, 'error' => $r->error, 'refusal' => $refusal,
+            'status' => $r->status, 'error' => $r->error, 'refusal' => $refusal, 'kind' => StatementAccount::kind($r),
             'bank' => $r->bank, 'last4' => $r->account_last4, 'sort_code' => $r->sort_code,
             'period' => ['start' => $r->period_start?->format('Y-m-d'), 'end' => $r->period_end?->format('Y-m-d')],
             'method' => $r->method, 'opening' => $r->opening_pence, 'closing' => $r->closing_pence, 'check' => $check,
@@ -75,7 +75,7 @@ final class StatementImport
             'counts' => ['new' => count($overlap['new']), 'same' => count($overlap['same']), 'maybe' => count($overlap['maybe']),
                 'ungrounded' => count(array_filter($lines, fn ($l) => ! $l->grounded)), 'missing' => count($overlap['missing']), 'locked' => $locked, 'held' => $overlap['held']],
             'lines' => array_map(fn (StatementLine $l, int $i) => ['index' => $i, 'date' => $l->date->format('Y-m-d'), 'description' => $l->description(),
-                'amount_pence' => $l->amountPence, 'balance_pence' => $l->balancePence, 'page' => $l->page,
+                'amount_pence' => $l->amountPence, 'balance_pence' => $l->balancePence, 'page' => $l->page, 'posted' => $l->postedDate?->format('Y-m-d'),
                 'state' => $l->grounded ? ($state[$i]['state'] ?? 'new') : 'ungrounded', 'note' => $l->note, 'match' => $state[$i]['match'] ?? null,
                 // Money in or out, where the text couldn't tell: your choice (kept through re-reads), and Expend's
                 // suggestion where the balances settle it.
@@ -102,6 +102,11 @@ final class StatementImport
     private static function warnings(StatementRead $r, ?Account $a, array $lines, array $list): array
     {
         $words = [];
+        if (StatementAccount::kindInDoubt($r)) {
+            $words[] = $r->isCard()
+                ? 'It has a bank’s sort code, but reads like a card statement. Check it’s a card statement before you import it.'
+                : 'It reads like a card statement, but has a bank’s sort code. Check it’s a bank statement, or press This is a card statement.';
+        }
         $same = StatementAccount::sameBank($r);
         $others = $same->reject(fn (Account $o) => $o->id === $a?->id)->values();
         if ($a && $others->isNotEmpty()) {
@@ -129,7 +134,7 @@ final class StatementImport
      */
     public function cover(StatementRead $r, Account $a, string $planHash): StatementRead
     {
-        if ($refusal = StatementAccount::refusal($a)) {
+        if ($refusal = StatementAccount::refusal($a, $r)) {
             throw new RuntimeException($refusal);
         }
 
@@ -220,7 +225,7 @@ final class StatementImport
      */
     public function commit(StatementRead $r, Account $a, array $include, string $planHash): ImportBatch
     {
-        if ($refusal = StatementAccount::refusal($a)) {
+        if ($refusal = StatementAccount::refusal($a, $r)) {
             throw new RuntimeException($refusal);
         }
         $batch = DB::transaction(function () use ($r, $a, $include, $planHash) {
@@ -252,15 +257,16 @@ final class StatementImport
             }
 
             $read = $r->method === 'ai' ? 'ai' : 'text';
+            // A card line printed with two dates went through on the second: posted then, made on the first.
             $rows = array_map(fn (int $i) => new NormalizedRow(
-                postedOn: $lines[$i]->date, transactionOn: null, description: $lines[$i]->description(), counterparty: null, reference: null,
+                postedOn: $lines[$i]->postedOn(), transactionOn: $lines[$i]->postedOn()->isSameDay($lines[$i]->date) ? null : $lines[$i]->date, description: $lines[$i]->description(), counterparty: null, reference: null,
                 amountPence: $lines[$i]->amountPence, balanceAfterPence: $lines[$i]->balancePence, originalAmountMinor: null, originalCurrency: null, bankCategory: null,
                 raw: ['source' => 'pdf', 'document_id' => $doc->id, 'page' => $lines[$i]->page, 'text' => $lines[$i]->text, 'read_by' => $read],
                 line: $i + 1,
             ), $take);
             $check = ['status' => $r->check_status === 'passed' ? 'passed' : 'failed',
                 'notes' => $r->check_status === 'passed' ? null : ($r->check_notes ?: 'Expend couldn’t check this statement adds up.')];
-            $first = $r->period_start?->format('Y-m-d') ?? ($rows ? min(array_map(fn ($row) => $row->postedOn->format('Y-m-d'), $rows)) : null);
+            $first = $r->period_start?->format('Y-m-d') ?? ($rows ? min(array_map(fn ($row) => ($row->transactionOn ?? $row->postedOn)->format('Y-m-d'), $rows)) : null);
             $last = $r->period_end?->format('Y-m-d') ?? ($rows ? max(array_map(fn ($row) => $row->postedOn->format('Y-m-d'), $rows)) : null);
             $skipped = count($overlap['same']) + count($maybe) - count($chosen);
 
@@ -279,10 +285,14 @@ final class StatementImport
     /**
      * The statement's opening and closing balances, for checking the account (Reconciler), where it added up. Each is
      * kept with its import, so undoing the import takes them away (Importer::revert) and restoring it adds them again.
+     *
+     * A card's are what you owe (positive owed, negative in credit), the convention Reconciler checks a card's
+     * statement balances in (the change between two is what was spent less what was paid in between) and the one a
+     * card statement's read keeps them in, so they're stored as read. A bank's are its balance, as read.
      */
     public static function balances(StatementRead $r, Account $a, ImportBatch $batch): void
     {
-        if ($r->check_status !== 'passed' || ! $r->period_start || ! $r->period_end) {
+        if ($r->check_status !== 'passed' || ! $r->period_start || ! $r->period_end || $r->isCard() !== $a->isCard()) {
             return;
         }
         $name = $r->document?->original_name;

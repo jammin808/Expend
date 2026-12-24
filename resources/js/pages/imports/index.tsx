@@ -131,7 +131,9 @@ function WaitingList({ statements, aiAllowed }: { statements: WaitingStatements;
     return (
         <section id="statements" className="scroll-mt-20 space-y-2">
             <h2 className="font-semibold">Statements waiting to import ({statements.list.length})</h2>
-            <p className="text-muted-foreground text-sm">PDF bank statements among your documents. Open each one, check it and press Import.</p>
+            <p className="text-muted-foreground text-sm">
+                PDF bank and card statements among your documents. Open each one, check it and press Import.
+            </p>
             {statements.list.length > 0 && (
                 <ul className="divide-y rounded-xl border text-sm">
                     {statements.list.map((w) => {
@@ -147,6 +149,7 @@ function WaitingList({ statements, aiAllowed }: { statements: WaitingStatements;
                                         <span className="text-muted-foreground block text-xs">
                                             {[
                                                 w.account ?? w.bank,
+                                                w.kind === 'credit_card' && !w.account ? 'card' : null,
                                                 w.last4 ? `ending ${w.last4}` : null,
                                                 w.lines ? `${w.lines} ${w.lines === 1 ? 'line' : 'lines'}` : null,
                                                 period ? w.name : null,
@@ -411,8 +414,8 @@ export default function Imports({ accounts, batches, preview, dateFormats, state
                     <h1 className="text-2xl font-semibold tracking-tight">Import a statement</h1>
                     <p className="text-muted-foreground text-sm">
                         CSV exports from Starling, Amex and Capital One are recognised. Any other bank: map its columns once and it's remembered. A
-                        PDF bank statement works too: you'll see its lines before anything is imported. Overlapping statements are safe; nothing is
-                        imported twice.
+                        PDF bank or card statement works too: you'll see its lines before anything is imported. Overlapping statements are safe;
+                        nothing is imported twice.
                     </p>
                 </div>
 

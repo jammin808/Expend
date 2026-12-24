@@ -11,6 +11,7 @@ use App\Domain\Invoices\InvoiceService;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\PoStatus;
+use App\Domain\Statements\StatementAccount;
 use App\Domain\Statements\StatementReads;
 use App\Models\Document;
 use App\Models\ImportBatch;
@@ -90,7 +91,7 @@ class DocumentController extends Controller
         $batch = ImportBatch::query()->with('account')->where('document_id', $document->id)->latest('id')->first();
 
         return [
-            'status' => $read?->status, 'needs' => StatementReads::needs($read), 'lines' => count($read?->lines ?? []),
+            'status' => $read?->status, 'kind' => StatementAccount::kind($read), 'needs' => StatementReads::needs($read), 'lines' => count($read?->lines ?? []),
             'covered' => $read?->covered_at ? ['at' => $read->covered_at->format('Y-m-d'), 'account' => $read->coveredAccount?->name] : null,
             'period' => ['start' => $read?->period_start?->format('Y-m-d'), 'end' => $read?->period_end?->format('Y-m-d')],
             'batch' => $batch ? ['id' => $batch->id, 'status' => $batch->status, 'account' => $batch->account?->name, 'imported' => $batch->imported_count,

@@ -26,6 +26,15 @@ final class StatementGrounding
         if (! Grounding::quoteFound($docText, $l->dateText) || ! Grounding::dateInQuote($l->date->format('Y-m-d'), $l->dateText)) {
             return ['grounded' => false, 'note' => 'Its date isn’t printed in the statement.'];
         }
+        // A card line's second date (the day it went through) must be printed with it too: on its own line, or, for
+        // a line printed under another without dates of its own (a fee under a purchase), on the line above as its
+        // first date is.
+        $own = $l->postedText !== null && Grounding::quoteFound($l->text, $l->postedText);
+        $above = $l->postedText !== null && ! Grounding::quoteFound($l->text, $l->dateText)
+            && (Grounding::quoteFound($docText, $l->dateText.' '.$l->postedText) || Grounding::quoteFound($docText, $l->postedText.' '.$l->dateText));
+        if ($l->postedDate !== null && (! ($own || $above) || ! Grounding::dateInQuote($l->postedDate->format('Y-m-d'), (string) $l->postedText))) {
+            return ['grounded' => false, 'note' => 'Its date isn’t printed in the statement.'];
+        }
         if ($l->balancePence !== null && ! Grounding::amountInText($docText, $l->text, $l->balancePence)) {
             return ['grounded' => false, 'note' => 'Its balance isn’t on that line of the statement.'];
         }

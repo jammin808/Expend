@@ -12,6 +12,7 @@ use App\Domain\Import\ProfileDetector;
 use App\Domain\Import\RevolutImport;
 use App\Domain\Statements\StatementAccount;
 use App\Domain\Statements\StatementAiReader;
+use App\Domain\Statements\StatementCheck;
 use App\Domain\Statements\StatementReads;
 use App\Domain\Statements\StatementSpotter;
 use App\Models\Account;
@@ -207,12 +208,12 @@ class ImportController extends Controller
             return back()->with('error', $file->getClientOriginalName().': '.$e->getMessage());
         }
         if ($doc->statementRead?->dismissed_at) {
-            return to_route('imports.statements.show', $doc)->with('error', 'You said this PDF isn’t a bank statement. Press Read it as a statement anyway if it is one.');
+            return to_route('imports.statements.show', $doc)->with('error', 'You said this PDF isn’t a '.StatementReads::noun($doc->statementRead).'. Press Read it as a statement anyway if it is one.');
         }
         if (! StatementSpotter::looks($doc)) {
             return to_route('imports.statements.show', $doc)->with('error', $doc->text_status !== 'extracted'
                 ? StatementReads::SCAN
-                : 'That PDF doesn’t look like a bank statement. It’s kept in Documents. Press Read it as a statement anyway if it is one.');
+                : 'That PDF doesn’t look like a bank or card statement. It’s kept in Documents. Press Read it as a statement anyway if it is one.');
         }
         StatementSpotter::mark($doc);
         $read = app(StatementReads::class)->prepare($doc->fresh(), StatementReads::aiAllowed());
@@ -245,7 +246,7 @@ class ImportController extends Controller
             $chosen = $r ? StatementAccount::candidates($r) : null;
 
             return ['document_id' => $d->id, 'name' => $d->original_name, 'period' => ['start' => $r?->period_start?->format('Y-m-d'), 'end' => $r?->period_end?->format('Y-m-d')],
-                'bank' => $r?->bank, 'last4' => $r?->account_last4,
+                'bank' => $r?->bank, 'last4' => $r?->account_last4, 'kind' => StatementAccount::kind($r),
                 'account' => $chosen && $chosen['chosen'] ? Account::query()->whereKey($chosen['chosen'])->value('name') : null,
                 'lines' => count($r->lines ?? []), 'check' => $r?->check_status, 'needs' => $needs, 'error' => $r?->error];
         })->values()->all();
@@ -253,14 +254,19 @@ class ImportController extends Controller
         // Gaps, among every statement read (imported or not), account by account.
         $gaps = [];
         $reads = StatementRead::query()->whereNull('dismissed_at')->whereNotNull('period_start')->whereNotNull('period_end')->orderBy('period_start')->get();
-        foreach ($reads->groupBy(fn (StatementRead $r) => $r->account_last4 ?? '?') as $last4 => $group) {
-            $label = $last4 !== '?' ? " (account ending {$last4})" : '';
+        // A card's statements and a bank's are kept apart, even where their numbers end alike.
+        foreach ($reads->groupBy(fn (StatementRead $r) => StatementAccount::kind($r).'|'.($r->account_last4 ?? '?'))->values() as $group) {
+            $group = $group->values();
+            [$card, $last4] = [$group[0]->isCard(), $group[0]->account_last4];
+            $label = $last4 !== null ? ' ('.($card ? 'card' : 'account')." ending {$last4})" : '';
             for ($i = 1; $i < $group->count(); $i++) {
                 [$a, $b] = [$group[$i - 1], $group[$i]];
                 if ($b->period_start->gt($a->period_end->copy()->addDays(5))) {
                     $gaps[] = 'No statement from '.$a->period_end->copy()->addDay()->format('j M Y').' to '.$b->period_start->copy()->subDay()->format('j M Y').$label.'.';
                 } elseif ($a->closing_pence !== null && $b->opening_pence !== null && $a->closing_pence !== $b->opening_pence) {
-                    $gaps[] = 'The statement to '.$a->period_end->format('j M Y').' closes at '.Money::format($a->closing_pence).', but the next opens at '.Money::format($b->opening_pence).$label.'.';
+                    $gaps[] = $card
+                        ? 'The statement to '.$a->period_end->format('j M Y').' ends with '.StatementCheck::owedWords(-$a->closing_pence).', but the next starts with '.StatementCheck::owedWords(-$b->opening_pence).$label.'.'
+                        : 'The statement to '.$a->period_end->format('j M Y').' closes at '.Money::format($a->closing_pence).', but the next opens at '.Money::format($b->opening_pence).$label.'.';
                 }
             }
         }

@@ -22,7 +22,7 @@ use Inertia\Response;
 use RuntimeException;
 
 /**
- * A PDF bank statement's page: what was read from it, which account it's for, what's already in Expend, and the one
+ * A PDF bank or credit card statement's page: what was read from it, which account it's for, what's already in Expend, and the one
  * press that imports it. Nothing is imported anywhere else (not from Telegram, not on its own).
  */
 class StatementImportController extends Controller
@@ -32,7 +32,8 @@ class StatementImportController extends Controller
     public function show(Document $document): Response
     {
         $read = $document->statementRead;
-        if (! $read && $document->kind === 'bank_statement') {
+        // Not read yet, or read from its text by an older reader: read from the text now (free, nothing imported).
+        if ((! $read && $document->kind === 'bank_statement') || ($read && StatementReads::stale($read))) {
             $read = $this->reads->prepare($document, false);
         }
         $batch = ImportBatch::query()->with('account')->where('document_id', $document->id)->latest('id')->first();
@@ -71,7 +72,8 @@ class StatementImportController extends Controller
             return back()->with($read->status === 'read' ? 'success' : 'error', self::readWords($read));
         }
         if (! StatementReads::aiAllowed()) {
-            return back()->with('error', StatementReads::AI_OFF.' Turn it on in Settings › AI, or import the CSV from your bank instead.');
+            return back()->with('error', StatementReads::AI_OFF.' Turn it on in Settings › AI, or import the CSV from your '
+                .($document->statementRead->isCard() ? 'card provider' : 'bank').' instead.');
         }
         $read = $this->reads->readWithAi($document->statementRead);
 
@@ -105,6 +107,10 @@ class StatementImportController extends Controller
         $available = AiUsage::available('reading');
         foreach (StatementReads::waiting() as $doc) {
             $r = $doc->statementRead;
+            if ($r !== null && StatementReads::stale($r)) {
+                // Read by an older reader: read from its text again first (free), and with AI only if that still needs it.
+                $r = $this->reads->prepare($doc, false);
+            }
             if (! in_array(StatementReads::needs($r), ['ai_read', 'budget', 'direction'], true) || StatementReads::aiFailed($r)) {
                 continue;
             }
@@ -146,15 +152,18 @@ class StatementImportController extends Controller
         $data = $request->validate(AccountController::rules() + ['confirm_same_bank' => 'boolean']);
         $sure = (bool) ($data['confirm_same_bank'] ?? false);
         unset($data['confirm_same_bank']);
-        if ($data['kind'] !== 'bank') {
-            return back()->with('error', StatementReads::CARD);
-        }
         $read = $document->statementRead ?? $this->reads->prepare($document, false);
+        // A card statement's lines go into a credit card account, a bank statement's into a bank account.
+        if ($data['kind'] !== StatementAccount::kind($read)) {
+            return back()->with('error', $read->isCard()
+                ? 'This is a card statement, so the new account must be a credit card.'
+                : 'This is a bank statement, so the new account must be a bank account.');
+        }
         // Another account at the statement's bank already: a new one only when you say so (lines already in that one
         // aren't checked against the new one).
         $same = StatementAccount::sameBank($read);
         if ($same->isNotEmpty() && ! $sure) {
-            return back()->with('error', 'You already have '.StatementAccount::names($same).' at '.$read->bank.'. Choose '.($same->count() === 1 ? 'it' : 'one of them')
+            return back()->with('error', 'You already have '.StatementAccount::names($same).' '.($read->isCard() ? 'from' : 'at').' '.$read->bank.'. Choose '.($same->count() === 1 ? 'it' : 'one of them')
                 .' above, or say you want a new account as well.');
         }
         $account = Account::query()->create($data + ['is_active' => true]);
@@ -240,26 +249,45 @@ class StatementImportController extends Controller
         return back()->with('success', "{$document->original_name} is back on the list of statements waiting to import.");
     }
 
-    /** "Not a bank statement": off the waiting list for good, and never spotted again. */
+    /**
+     * "This is a card statement" / "This is a bank statement": you say which it is, and it's read again from its
+     * text as that (free). Kept through every later read.
+     */
+    public function kind(Request $request, Document $document): RedirectResponse
+    {
+        $data = $request->validate(['kind' => 'required|in:bank,credit_card'], ['kind.*' => 'Say whether it’s a bank statement or a card statement.']);
+        $read = $document->statementRead ?? $this->reads->prepare($document, false);
+        try {
+            $read = $this->reads->setKind($read, $data['kind']);
+        } catch (RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+        $noun = $data['kind'] === 'credit_card' ? 'card statement' : 'bank statement';
+
+        return back()->with($read->status === 'read' ? 'success' : 'error', 'Read again as a '.$noun.'. '.self::readWords($read));
+    }
+
+    /** "Not a bank statement" ("Not a card statement"): off the waiting list for good, and never spotted again. */
     public function dismiss(Document $document): RedirectResponse
     {
         if (ImportBatch::query()->where('document_id', $document->id)->whereIn('status', ['committed', 'quarantined'])->exists()) {
             return back()->with('error', 'Lines from this statement are imported. Undo the import on the Imports page first.');
         }
-        self::dismissRead($document, 'You said it isn’t a bank statement');
+        $noun = StatementReads::noun($document->statementRead);
+        self::dismissRead($document, 'You said it isn’t a '.$noun);
 
-        return to_route('imports.index')->with('success', "{$document->original_name} is no longer treated as a bank statement.");
+        return to_route('imports.index')->with('success', "{$document->original_name} is no longer treated as a {$noun}.");
     }
 
     /**
-     * "Take it off this list": a statement that can't be imported from PDF (a scan, a card or non-sterling statement)
+     * "Take it off this list": a statement that can't be imported from PDF (a scan, or a statement not in sterling)
      * leaves the waiting list and the to-do list. It stays filed as a bank statement.
      */
     public function hide(Document $document): RedirectResponse
     {
         $read = $document->statementRead;
         if (! $read || StatementReads::needs($read) !== 'cannot') {
-            return back()->with('error', 'Only a statement that can’t be imported from PDF can be taken off the list. Import it, or press Not a bank statement.');
+            return back()->with('error', 'Only a statement that can’t be imported from PDF can be taken off the list. Import it, or press Not a '.StatementReads::noun($read).'.');
         }
         if (! $read->hidden_at) {
             $read->update(['hidden_at' => now()]);

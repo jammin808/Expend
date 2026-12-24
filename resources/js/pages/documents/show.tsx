@@ -77,18 +77,22 @@ interface Props {
     jobs: { id: number; title: string; starts_on: string }[];
     kinds: Record<string, string>;
     aiReady: boolean;
-    /** Set when it's a bank statement: how its read stands, and the import made from it. */
+    /** Set when it's a bank or card statement: how its read stands, and the import made from it. */
     statement: DocumentStatement | null;
 }
 
-/** A bank statement: import its lines (on the statement's own page), or what was imported from it. */
+/** A bank or card statement: import its lines (on the statement's own page), or what was imported from it. */
 function StatementCard({ id, s }: { id: number; s: DocumentStatement }) {
     const period = statementPeriod(s.period);
     const done = s.batch && (s.batch.status === 'committed' || s.batch.status === 'quarantined');
+    const card = s.kind === 'credit_card';
     return (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
             <span className="min-w-0">
-                <strong>Bank statement{period ? `, ${period}` : ''}.</strong>{' '}
+                <strong>
+                    {card ? 'Card statement' : 'Bank statement'}
+                    {period ? `, ${period}` : ''}.
+                </strong>{' '}
                 {done && s.batch
                     ? s.batch.status === 'quarantined'
                         ? `Held for checking in ${s.batch.account} on ${day(s.batch.at)}. Accept it or discard it on the Imports page.`
@@ -103,7 +107,9 @@ function StatementCard({ id, s }: { id: number; s: DocumentStatement }) {
                 </Button>
             ) : (
                 <Button className="h-10" variant={s.covered ? 'outline' : 'default'} asChild>
-                    <Link href={`/imports/statements/${id}`}>{s.covered ? 'Open the statement' : 'Import as bank lines'}</Link>
+                    <Link href={`/imports/statements/${id}`}>
+                        {s.covered ? 'Open the statement' : card ? 'Import as card lines' : 'Import as bank lines'}
+                    </Link>
                 </Button>
             )}
         </div>

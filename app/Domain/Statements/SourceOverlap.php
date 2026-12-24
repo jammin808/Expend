@@ -11,7 +11,8 @@ use Carbon\CarbonImmutable;
  * earlier PDF), whatever words each source gives them. The same amount on the same day is the same payment (unless
  * both sides show a running balance and the balances differ); the same amount within three days may be, and is left
  * for you to tick. Each line in Expend stands for one statement line, so three £3.20 coffees on the statement against
- * two in Expend leave one new.
+ * two in Expend leave one new. A card line printed with two dates (the day you paid, the day it went through) is
+ * matched on either, against either date a line in Expend has.
  */
 final class SourceOverlap
 {
@@ -25,9 +26,13 @@ final class SourceOverlap
     {
         $out = ['new' => [], 'same' => [], 'maybe' => [], 'missing' => [], 'held' => 0];
         $rows = array_filter($lines, fn (StatementLine $l) => $l->grounded);
-        $dates = array_map(fn (StatementLine $l) => $l->date, $rows);
-        $start ??= $dates ? min($dates) : null;
-        $end ??= $dates ? max($dates) : null;
+        $dates = [];
+        foreach ($rows as $l) {
+            array_push($dates, ...array_filter([$l->date, $l->postedDate]));
+        }
+        // The period, widened to every date a line prints (a card line made before the period that went through in it).
+        $start = $dates ? min(array_filter([$start, min($dates)])) : $start;
+        $end = $dates ? max(array_filter([$end, max($dates)])) : $end;
         if ($start === null || $end === null) {
             return $out;
         }
@@ -55,7 +60,7 @@ final class SourceOverlap
                 if (isset($used[$tx->id]) || (int) $tx->amount_pence !== $l->amountPence) {
                     continue;
                 }
-                $days = min(array_map(fn ($d) => (int) abs($l->date->diffInDays(CarbonImmutable::parse($d->format('Y-m-d')))), array_filter([$tx->posted_on, $tx->transaction_on])));
+                $days = self::apart($l, $tx);
                 if ($days <= self::NEAR_DAYS && ($best === null || $days < $best[1])) {
                     $best = [$tx, $days];
                 }
@@ -91,13 +96,18 @@ final class SourceOverlap
     public static function sameIn(array $accountIds, array $lines, ?CarbonImmutable $start = null, ?CarbonImmutable $end = null): array
     {
         $rows = array_filter($lines, fn (StatementLine $l) => $l->grounded);
-        $dates = array_map(fn (StatementLine $l) => $l->date, $rows);
-        $start ??= $dates ? min($dates) : null;
-        $end ??= $dates ? max($dates) : null;
+        $dates = [];
+        foreach ($rows as $l) {
+            array_push($dates, ...array_filter([$l->date, $l->postedDate]));
+        }
+        // The period, widened to every date a line prints (a card line made before the period that went through in it).
+        $start = $dates ? min(array_filter([$start, min($dates)])) : $start;
+        $end = $dates ? max(array_filter([$end, max($dates)])) : $end;
         if ($accountIds === [] || $rows === [] || $start === null || $end === null) {
             return [];
         }
-        [$from, $to] = [$start->format('Y-m-d'), $end->format('Y-m-d')];
+        // To the day after its last (a day kept with its time, as SQLite keeps it, still falls inside).
+        [$from, $to] = [$start->format('Y-m-d'), $end->addDay()->format('Y-m-d')];
         $found = BankTransaction::query()->whereIn('account_id', $accountIds)
             ->where(fn ($q) => $q->whereBetween('posted_on', [$from, $to])->orWhereBetween('transaction_on', [$from, $to]))
             ->whereIn('amount_pence', array_values(array_unique(array_map(fn (StatementLine $l) => $l->amountPence, $rows))))
@@ -128,12 +138,12 @@ final class SourceOverlap
     {
         $out = [];
         foreach ($rows as $i => $l) {
-            $day = $l->date->format('Y-m-d');
+            $days = $l->days();
             foreach ($existing as $tx) {
                 if (isset($used[$tx->id]) || (int) $tx->amount_pence !== $l->amountPence) {
                     continue;
                 }
-                if ($tx->posted_on?->format('Y-m-d') !== $day && $tx->transaction_on?->format('Y-m-d') !== $day) {
+                if (! in_array($tx->posted_on?->format('Y-m-d'), $days, true) && ! in_array($tx->transaction_on?->format('Y-m-d'), $days, true)) {
                     continue;
                 }
                 $used[$tx->id] = true;
@@ -143,5 +153,19 @@ final class SourceOverlap
         }
 
         return $out;
+    }
+
+    /** The fewest days between any of the statement line's dates and any of the line in Expend's. */
+    private static function apart(StatementLine $l, BankTransaction $tx): int
+    {
+        $theirs = array_map(fn ($d) => CarbonImmutable::parse($d->format('Y-m-d')), array_filter([$tx->posted_on, $tx->transaction_on]));
+        $gaps = [];
+        foreach (array_filter([$l->date, $l->postedDate]) as $mine) {
+            foreach ($theirs as $d) {
+                $gaps[] = (int) abs($mine->diffInDays($d));
+            }
+        }
+
+        return $gaps ? min($gaps) : PHP_INT_MAX;
     }
 }

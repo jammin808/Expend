@@ -874,8 +874,9 @@ final class Telegram
     }
 
     /**
-     * What the bot says about a bank statement you sent: what it is, how many lines are new, whether it adds up, and
-     * the link to check and import it. Nothing is imported from Telegram: the press is in the app.
+     * What the bot says about a bank or card statement you sent: what it is, how many lines are new, whether it adds
+     * up (a card's balances as what you owe), and the link to check and import it. Nothing is imported from Telegram:
+     * the press is in the app.
      */
     public static function statementReply(Document $document, StatementRead $read, string $chatId): void
     {
@@ -887,8 +888,9 @@ final class Telegram
         $url = url('/imports/statements/'.$r->document_id);
         $candidates = StatementAccount::candidates($r);
         $account = $candidates['chosen'] ? Account::query()->find($candidates['chosen']) : null;
-        $head = 'This looks like a bank statement'.($account ? ' for '.$account->name : ($r->bank ? ' from '.$r->bank : ''))
-            .($r->account_last4 ? ' (account ending '.$r->account_last4.')' : '').(($period = self::period($r)) ? ', '.$period : '').'.';
+        $card = $r->isCard();
+        $head = 'This looks like a '.($card ? 'credit card' : 'bank').' statement'.($account ? ' for '.$account->name : ($r->bank ? ' from '.$r->bank : ''))
+            .($r->account_last4 ? ' ('.($card ? 'card' : 'account').' ending '.$r->account_last4.')' : '').(($period = self::period($r)) ? ', '.$period : '').'.';
         $needs = StatementReads::needs($r);
         if ($needs === 'cannot') {
             return $head.' '.$r->error;
@@ -906,7 +908,7 @@ final class Telegram
                 .($n === 1 ? 'it' : 'each').(StatementReads::aiAllowed() ? ', or press Read with AI there' : '').': '.$url;
         }
         if ($needs === 'ai_read' && ! StatementReads::aiAllowed()) {
-            return $head.' Expend couldn’t read its lines from the text, and AI reading is off. Import the CSV from your bank, or turn AI reading on in Settings: '.url('/settings/integrations');
+            return $head.' Expend couldn’t read its lines from the text, and AI reading is off. Import the CSV from your '.($card ? 'card provider' : 'bank').', or turn AI reading on in Settings: '.url('/settings/integrations');
         }
         if ($needs === 'ai_read') {
             return $head.' Expend couldn’t read its lines from the text. Press Read with AI in the app: '.$url;
@@ -920,7 +922,7 @@ final class Telegram
         $c = $preview['counts'];
         $counts = $lines.', '.$c['same'].' already in Expend, '.$c['new'].' new.';
         $check = $r->check_status === 'passed'
-            ? 'It adds up: opening '.Money::format($r->opening_pence).', closing '.Money::format($r->closing_pence).'.'
+            ? 'It adds up: '.StatementReads::balanceWords($r).'.'
             : 'It doesn’t add up'.($r->check_notes ? ': '.rtrim($r->check_notes, '.') : '').'. It would be held for you to check.';
 
         return $head.' '.$counts.' '.$check.' Nothing is imported until you press Import: '.$url;

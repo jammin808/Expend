@@ -9,7 +9,10 @@ use Carbon\CarbonImmutable;
 use Dompdf\Dompdf;
 use Illuminate\Support\Facades\Storage;
 
-/** Made-up bank statements (Acme Bank, Alex Smith, sort code 01-02-03, account 87654321) for the PDF import tests. */
+/**
+ * Made-up bank statements (Acme Bank, Alex Smith, sort code 01-02-03, account 87654321) and card statements (made-up
+ * layouts like American Express, Barclaycard and Capital One print, for Alex Smith) for the PDF import tests.
+ */
 trait MakesStatements
 {
     /** April 2024: a balance on every line but one, a description over two lines, and a page break. */
@@ -61,6 +64,101 @@ trait MakesStatements
         $out[] = 'Date Description Paid out Paid in Balance';
 
         return implode("\n", array_merge($out, $body));
+    }
+
+    /**
+     * An American Express-like card statement, April 2024: two dates a line (made, went through), credits marked CR, a
+     * line made in March that went through on 1 April, a foreign amount before the sterling one, and a page break.
+     * Previous balance £512.30, new balance £591.10 (purchases £300.30, payments and credits £221.50).
+     */
+    protected function amexText(): string
+    {
+        return implode("\n", [
+            '[page 1]',
+            'American Express',
+            'Business Gold Card statement',
+            'Alex Smith',
+            '1 High Street, Exampletown',
+            'Card number xxxx-xxxxxx-x1005',
+            'Statement period 1 April 2024 to 30 April 2024',
+            'Previous balance £512.30',
+            'Payments and credits -£221.50',
+            'New transactions £300.30',
+            'New balance £591.10',
+            'Minimum payment £25.00',
+            'Payment due date 25 May 2024',
+            'Credit limit £5,000.00',
+            'Transaction date Process date Description Amount',
+            '29 Mar 01 Apr AMAZON MARKETPLACE 45.99',
+            '02 Apr 03 Apr TESCO STORES 3021 LONDON 12.50',
+            '04 Apr 05 Apr TRAINLINE.COM 221.50',
+            '05 Apr 05 Apr PAYMENT RECEIVED - THANK YOU 200.00 CR',
+            'Page 1 of 2',
+            '',
+            '[page 2]',
+            'American Express',
+            'Transaction date Process date Description Amount',
+            '20 Apr 21 Apr REFUND TRAINLINE.COM 21.50 CR',
+            '28 Apr 29 Apr AMAZON.COM SEATTLE USD 25.00 20.31',
+            'Page 2 of 2',
+        ]);
+    }
+
+    /**
+     * A Barclaycard-like card statement, April 2024: one date a line and a credits column the text has lost (nothing
+     * marks a credit). Previous balance £300.00, new balance £111.19.
+     */
+    protected function barclaycardText(): string
+    {
+        return implode("\n", [
+            'Barclaycard',
+            'Credit card statement',
+            'Alex Smith',
+            'Card ending 4242',
+            'Statement period 1 April 2024 to 30 April 2024',
+            'Previous balance £300.00',
+            'New balance £111.19',
+            'Credit limit £3,000.00',
+            'Minimum payment £5.00',
+            'Date Description Debits Credits',
+            '03/04/2024 AMAZON.CO.UK 45.99',
+            '10/04/2024 PAYMENT RECEIVED THANK YOU 300.00',
+            '12/04/2024 REFUND AMAZON.CO.UK 10.00',
+            '15/04/2024 SHELL FUEL EXAMPLETOWN 60.00',
+            '22/04/2024 LATE PAYMENT FEE 12.00',
+            '25/04/2024 COFFEE CO 3.20',
+        ]);
+    }
+
+    /**
+     * A Capital One-like card statement: credits with a minus, dates with the year, and a new balance in credit.
+     * Previous balance £150.00, new balance −£12.50 (£12.50 in credit).
+     */
+    protected function capitalOneText(): string
+    {
+        return implode("\n", [
+            'Capital One',
+            'Your credit card statement',
+            'Alex Smith',
+            'Account number ending in 7788',
+            'Statement period 31 March 2024 to 29 April 2024',
+            'Previous balance £150.00',
+            'New balance -£12.50',
+            'Credit limit £1,250.00',
+            'Available credit £1,262.50',
+            'Minimum payment £0.00',
+            'Date Transaction details Amount',
+            '02 APR 2024 TESCO STORES 3021 23.40',
+            '08 APR 2024 PAYMENT THANK YOU -200.00',
+            '14 APR 2024 NETFLIX.COM 10.99',
+            '20 APR 2024 REFUND EXAMPLE SHOP -15.00',
+            '27 APR 2024 INTEREST 18.11',
+        ]);
+    }
+
+    protected function card(array $attrs = []): Account
+    {
+        return Account::query()->create($attrs + ['name' => 'Acme Card', 'kind' => 'credit_card', 'provider' => 'other', 'is_active' => true]);
     }
 
     /** A document as the 12 on live are: a PDF filed as "other", already read, its text extracted. */

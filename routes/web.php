@@ -127,7 +127,7 @@ Route::middleware(['auth'])->group(function () {
         ->missing(Controller::gone('That import is no longer there. Reload the page to see your imports.'));
     Route::post('imports/{batch}/restore', [ImportController::class, 'restore'])->name('imports.restore')
         ->missing(Controller::gone('That import is no longer there. Reload the page to see your imports.'));
-    // PDF bank statements: read, checked and imported only when you press Import on the statement's page.
+    // PDF bank and card statements: read, checked and imported only when you press Import on the statement's page.
     Route::post('imports/statements/read-all', [StatementImportController::class, 'readAll'])->name('imports.statements.read_all');
     Route::get('imports/statements/{document}', [StatementImportController::class, 'show'])->name('imports.statements.show')
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
@@ -146,6 +146,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('imports/statements/{document}/not-done', [StatementImportController::class, 'uncover'])->name('imports.statements.uncover')
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
     Route::post('imports/statements/{document}/not-a-statement', [StatementImportController::class, 'dismiss'])->name('imports.statements.dismiss')
+        ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
+    Route::post('imports/statements/{document}/kind', [StatementImportController::class, 'kind'])->name('imports.statements.kind')
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));
     Route::post('imports/statements/{document}/hide', [StatementImportController::class, 'hide'])->name('imports.statements.hide')
         ->missing(Controller::gone('That statement is no longer there. It may have been deleted.', '/imports'));

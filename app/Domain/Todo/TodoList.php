@@ -564,7 +564,7 @@ final class TodoList
             if ($reads === 0) {
                 return;
             }
-            // One that can't be imported from PDF at all (a scan, a card statement) isn't waiting for anything you can do
+            // One that can't be imported from PDF at all (a scan, one not in sterling) isn't waiting for anything you can do
             // here: it's listed on the Imports page, with "Take it off this list".
             $waiting = StatementReads::waiting()->reject(fn ($d) => StatementReads::needs($d->statementRead) === 'cannot')->values();
             $n = $waiting->count();
@@ -576,7 +576,13 @@ final class TodoList
             $range = $periods->isNotEmpty() ? $periods->min()->format('M Y').($ends->max()->format('M Y') !== $periods->min()->format('M Y') ? ' to '.$ends->max()->format('M Y') : '').'. ' : '';
             $ai = $waiting->filter(fn ($d) => StatementReads::needs($d->statementRead) === 'ai_read')->count();
             $say = $waiting->filter(fn ($d) => StatementReads::needs($d->statementRead) === 'direction')->count();
-            $add('imports', 2, 'statements:waiting', $n === 1 ? '1 bank statement waiting to import' : "{$n} bank statements waiting to import",
+            $cards = $waiting->filter(fn ($d) => $d->statementRead?->isCard())->count();
+            $noun = match ($cards) {
+                0 => 'bank statement',
+                $n => 'card statement',
+                default => 'statement',
+            };
+            $add('imports', 2, 'statements:waiting', $n === 1 ? "1 {$noun} waiting to import" : "{$n} {$noun}s waiting to import",
                 $range.'Check each one and press Import.'.($say ? ' '.($say === 1 ? '1 needs' : "{$say} need").' you to say whether some lines were money in or out.' : '')
                 .($ai ? ' '.($ai === 1 ? '1 needs' : "{$ai} need").' an AI read first.' : ''), '/imports#statements');
         });
