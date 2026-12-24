@@ -115,7 +115,7 @@ class MileageController extends Controller
     public function updateTrip(Request $request, MileageTrip $trip, JobCostRule $rule): RedirectResponse
     {
         $this->guardLocked($trip->tax_year); // moving a trip out of a locked year would change that year too
-        $data = $this->validated($request);
+        $data = $this->validated($request, editing: true);
         $said = DB::transaction(function () use ($trip, $data, $rule) {
             AuditLog::lockHead();
             $trip = MileageTrip::query()->whereKey($trip->id)->lockForUpdate()->firstOrFail();
@@ -201,7 +201,11 @@ class MileageController extends Controller
         return back()->with('success', 'Trip removed.');
     }
 
-    private function validated(Request $request): array
+    /**
+     * The trip as typed. "Return trip" doubles the one-way miles only when adding a trip: an edit saves the miles as
+     * typed (the whole trip), so saving an edit can never double a trip again, whatever the request says.
+     */
+    private function validated(Request $request, bool $editing = false): array
     {
         $data = $request->validate([
             'vehicle_id' => 'required|integer|exists:vehicles,id',
@@ -214,9 +218,10 @@ class MileageController extends Controller
             'purpose' => 'nullable|string|max:250',
         ]);
 
-        if ($data['return_trip'] ?? false) {
-            $data['miles'] = $data['miles'] * 2;
-            $data['purpose'] = trim(($data['purpose'] ?? '').' (return trip)');
+        if (! $editing && ($data['return_trip'] ?? false)) {
+            $data['miles'] = (string) BigDecimal::of(trim((string) $data['miles']))->multipliedBy(2);
+            $purpose = trim((string) ($data['purpose'] ?? ''));
+            $data['purpose'] = str_contains($purpose, '(return trip)') ? $purpose : trim($purpose.' (return trip)');
         }
         unset($data['return_trip']);
         $data['miles'] = (string) BigDecimal::of(trim((string) $data['miles']))->toScale(1, RoundingMode::HALF_UP);
