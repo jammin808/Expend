@@ -19,6 +19,7 @@ use App\Domain\Invoices\InvoicePayments;
 use App\Domain\Jobs\JobDays;
 use App\Domain\Jobs\JobFinder;
 use App\Domain\Jobs\JobGatherer;
+use App\Domain\Travel\TravelPrices;
 use App\Domain\Travel\TravelReader;
 use App\Models\Allocation;
 use App\Models\BankTransaction;
@@ -34,6 +35,7 @@ use App\Models\QuickEntry;
 use App\Models\TravelItem;
 use App\Models\Verification;
 use App\Models\WorkJob;
+use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -411,8 +413,21 @@ final class Verifier
             if (! $found) {
                 $checks[] = ['what' => 'Booking data', 'ok' => false, 'note' => 'The booking wasn’t found in the email’s booking data on a second read.'];
             } else {
+                // A price read from the email's payment details (the booking data has none) is checked against those
+                // words; one paid with another journey on the order has none of its own; yours is yours (TravelPrices).
+                $from = $item->evidence['amount']['from'] ?? null;
+                $checkAmount = ! in_array($from, [TravelPrices::FROM_EMAIL, TravelPrices::FROM_OTHER], true);
+                if ($from === TravelPrices::FROM_EMAIL && $item->readAmount() !== null) {
+                    $quote = (string) ($item->evidence['amount']['quote'] ?? '');
+                    $ok = $quote !== '' && (Grounding::amountInText(DocumentIntake::emailText($raw), $quote, $item->readAmount())
+                        || Grounding::amountInText(DocumentIntake::htmlText($html), $quote, $item->readAmount()));
+                    $checks[] = ['what' => 'Amount', 'ok' => $ok, 'note' => $ok ? null : 'The email’s payment details don’t say '.Money::format($item->readAmount(), $item->currency ?: 'GBP', false)];
+                }
                 foreach (['starts_on' => 'Start', 'ends_on' => 'End', 'amount_minor' => 'Amount', 'reference' => 'Reference'] as $field => $label) {
-                    $mine = $item->{$field} instanceof \DateTimeInterface ? $item->{$field}->format('Y-m-d') : $item->{$field};
+                    if ($field === 'amount_minor' && ! $checkAmount) {
+                        continue;
+                    }
+                    $mine = $field === 'amount_minor' ? $item->readAmount() : ($item->{$field} instanceof \DateTimeInterface ? $item->{$field}->format('Y-m-d') : $item->{$field});
                     if ($mine === null && $found[$field] === null) {
                         continue;
                     }
@@ -423,8 +438,11 @@ final class Verifier
         } else {
             $text = DocumentIntake::emailText($raw);
             $evidence = $item->evidence ?? [];
-            $values = ['starts_on' => $item->starts_on?->format('Y-m-d'), 'ends_on' => $item->ends_on?->format('Y-m-d'), 'amount' => $item->amount_minor, 'reference' => $item->reference];
+            $values = ['starts_on' => $item->starts_on?->format('Y-m-d'), 'ends_on' => $item->ends_on?->format('Y-m-d'), 'amount' => $item->readAmount(), 'reference' => $item->reference];
             foreach ($evidence as $field => $e) {
+                if (($field === 'amount' && ($e['from'] ?? null) === TravelPrices::FROM_OTHER) || $field === 'amount_other') {
+                    continue; // paid with another journey on the order: no price of its own to check; another email's total: yours to check
+                }
                 $quote = (string) ($e['quote'] ?? '');
                 $ok = $quote !== '' && Grounding::quoteFound($text, $quote);
                 if ($ok && in_array($field, ['starts_on', 'ends_on'], true) && $values[$field]) {

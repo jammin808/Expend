@@ -32,6 +32,9 @@ interface Item {
     place: string | null;
     destination: string | null;
     amount_minor: number | null;
+    /** Where its price came from (TravelPrices::origin): 'you' once you set it on a job's cost sheet. */
+    price_by: 'you' | 'email' | 'booking' | 'ai' | 'with' | null;
+    read_amount_minor: number | null;
     currency: string;
     payment: string;
     booker: string | null;
@@ -181,6 +184,8 @@ function ItemCard({
                 </div>
                 <div className="text-right text-sm">
                     {item.amount_minor !== null && <Money pence={-item.amount_minor} currency={item.currency} />}
+                    {item.price_by === 'you' && <p className="text-muted-foreground text-xs">Your price</p>}
+                    {item.price_by === 'with' && <p className="text-muted-foreground text-xs">Paid with another journey</p>}
                     {paymentLabel[item.payment] && <p className="text-muted-foreground text-xs">{paymentLabel[item.payment]}</p>}
                 </div>
             </div>

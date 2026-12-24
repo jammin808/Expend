@@ -7,17 +7,21 @@ use App\Domain\Documents\AiConfig;
 use App\Domain\Gmail\GmailClient;
 use App\Domain\Gmail\GmailScanner;
 use App\Domain\Google\GoogleAuth;
+use App\Domain\Invoices\InvoiceDraftSync;
 use App\Domain\Matching\Suggester;
 use App\Domain\Quick\QuickEntries;
 use App\Domain\Travel\TravelMatcher;
+use App\Domain\Travel\TravelPrices;
 use App\Jobs\ReadTravelEmail;
 use App\Jobs\ScanGmail;
 use App\Models\BankTransaction;
 use App\Models\GmailMessage;
+use App\Models\Invoice;
 use App\Models\Setting;
 use App\Models\TravelItem;
 use App\Models\Verification;
 use App\Models\WorkJob;
+use App\Support\Money;
 use App\Support\UkTaxYear;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
@@ -25,6 +29,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use InvalidArgumentException;
 use Throwable;
 
 /** Hotel stays and journeys found in Gmail, lined up with your jobs, for you to decide. */
@@ -153,6 +158,75 @@ class TravelController extends Controller
         return back()->with('success', 'Reopened. Its payment keeps your last decision until you decide again.');
     }
 
+    /**
+     * Your own price for a booking (a job's cost sheet): kept apart from the email's, which a later read never changes
+     * (TravelPrices::setByYou, audited travel.price_set). Its payment is looked for again at that price (if you haven't
+     * decided it), and the drafts it's on follow (a line whose amount you typed keeps yours). Bookings are priced in
+     * hundredths of their currency, as invoices are.
+     */
+    public function price(Request $request, TravelItem $item, TravelMatcher $matcher, InvoiceDraftSync $sync): RedirectResponse
+    {
+        $data = $request->validate(['amount' => 'required|string|max:20']);
+        if ($item->status === 'cancelled') {
+            return back()->withErrors(['amount' => 'It’s cancelled, so there’s no price to set.']);
+        }
+        // Ten digits or more is over 100,000 whatever the rest says (and too big to read safely).
+        if (preg_match('/\d{10,}/', str_replace([',', ' ', "\u{00A0}"], '', $data['amount']))) {
+            return back()->withErrors(['amount' => 'That’s over 100,000: check the price.']);
+        }
+        try {
+            $minor = Money::parse($data['amount']);
+        } catch (InvalidArgumentException $e) {
+            return back()->withErrors(['amount' => $e->getMessage()]);
+        } catch (\TypeError|\ValueError) {
+            return back()->withErrors(['amount' => 'That’s over 100,000: check the price.']);
+        }
+        if ($minor === null || $minor <= 0) {
+            return back()->withErrors(['amount' => 'Type a price above 0. If it cost you nothing, choose Not charged instead.']);
+        }
+        if ($minor > 10_000_000) {
+            return back()->withErrors(['amount' => 'That’s over 100,000: check the price.']);
+        }
+        $item = TravelPrices::setByYou($item, $minor);
+        self::afterPrice($item, $matcher, $sync);
+
+        return back()->with('success', 'Price saved.');
+    }
+
+    /** Back to the price the email gave (TravelPrices::useRead, audited travel.price_reset). */
+    public function usePrice(TravelItem $item, TravelMatcher $matcher, InvoiceDraftSync $sync): RedirectResponse
+    {
+        if (! $item->priceIsYours()) {
+            return back()->with('success', 'It already uses the email’s price.');
+        }
+        $item = TravelPrices::useRead($item);
+        self::afterPrice($item, $matcher, $sync);
+
+        return back()->with('success', $item->amount_minor !== null ? 'Back to the email’s price.' : 'Back to no price: the email didn’t give one.');
+    }
+
+    /** A price changed: its payment looked for again (only while you haven't decided it), and its drafts brought up to date. */
+    private static function afterPrice(TravelItem $item, TravelMatcher $matcher, InvoiceDraftSync $sync): void
+    {
+        try {
+            $matcher->suggest($item->fresh());
+        } catch (Throwable $e) {
+            report($e);
+        }
+        $ref = 'travel:'.$item->id;
+        $drafts = Invoice::query()->where('status', 'draft')
+            ->where(fn ($q) => $q->when($item->work_job_id, fn ($q) => $q->where('work_job_id', $item->work_job_id))
+                ->orWhereHas('lines', fn ($q) => $q->where('source_ref', $ref)->orWhere('source_ref', 'like', $ref.'#%')))
+            ->orderBy('id')->get();
+        foreach ($drafts as $draft) {
+            try {
+                $sync->sync($draft);
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
+    }
+
     public function reread(GmailMessage $message): RedirectResponse
     {
         $message->update(['status' => 'stored', 'error' => null]);
@@ -208,7 +282,8 @@ class TravelController extends Controller
             'id' => $i->id, 'kind' => $i->kind, 'provider' => $i->provider, 'reference' => $i->reference, 'status' => $i->status,
             'starts_on' => $i->starts_on->format('Y-m-d'), 'ends_on' => $i->ends_on?->format('Y-m-d'), 'nights' => $i->kind === 'hotel' ? count($i->nights()) : null,
             'start_time' => $i->start_time, 'place' => $i->place, 'destination' => $i->destination, 'postcode' => $i->postcode,
-            'amount_minor' => $i->amount_minor, 'currency' => $i->currency, 'payment' => $i->payment, 'booker' => $i->booker, 'booked_for' => $i->booked_for,
+            'amount_minor' => $i->amount_minor, 'currency' => $i->currency, 'price_by' => TravelPrices::origin($i), 'read_amount_minor' => $i->readAmount(),
+            'payment' => $i->payment, 'booker' => $i->booker, 'booked_for' => $i->booked_for,
             'source' => $i->source, 'evidence' => $i->evidence ?? [], 'unverified_count' => $i->unverified_count,
             'document' => $i->document ? ['id' => $i->document->id, 'subject' => $i->document->email_subject ?: $i->document->original_name] : null,
             'transaction' => $i->transaction ? [

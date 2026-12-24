@@ -7,6 +7,7 @@ use App\Domain\Intel\Provenance;
 use App\Domain\Intel\Vetoes;
 use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Matching\OwnAccounts;
+use App\Models\Account;
 use App\Models\BankTransaction;
 use App\Models\Category;
 use App\Models\TaxYear;
@@ -50,6 +51,12 @@ final class TravelMatcher
             return;
         }
 
+        // A journey paid with another on its order (TravelPrices) has no payment of its own: one the matcher linked to it
+        // before is the order's, so it's let go for the journey that carries the price.
+        if (self::paidWithOther($item) && $item->bank_transaction_id !== null) {
+            $this->letGoOfPayment($item);
+            $item->refresh();
+        }
         $payment = $item->transaction && ! in_array((int) $item->bank_transaction_id, self::notItsPayments($item), true) ? $item->transaction : $this->findPayment($item);
         $verdicts = $item->kind === 'hotel'
             ? $this->days->stayNights($item->nights())
@@ -221,6 +228,9 @@ final class TravelMatcher
      */
     public function findPayment(TravelItem $item): ?BankTransaction
     {
+        if (self::paidWithOther($item)) {
+            return null; // its order's payment is the journey's that carries the price
+        }
         $booked = CarbonImmutable::parse($item->document?->received_at ?? $item->starts_on);
         $from = ($booked->lt($item->starts_on) ? $booked : CarbonImmutable::parse($item->starts_on))->subDays(3);
         $to = CarbonImmutable::parse($item->ends_on ?? $item->starts_on)->addDays(10);
@@ -260,6 +270,16 @@ final class TravelMatcher
         };
         $target = CarbonImmutable::parse($item->payment === 'pay_at_property' ? ($item->ends_on ?? $item->starts_on) : $booked);
         $closest = fn ($candidates) => $candidates->sortBy(fn (BankTransaction $t) => abs($t->effectiveDate()->diffInDays($target)))->first();
+        // The card the email says paid ("Card Type: American Express"): of several payments, the ones on that card's
+        // account, when you have one.
+        // Only among payments that name the provider: a card alone never makes an unnamed payment this one's.
+        $cardProvider = TravelPrices::cardProvider($item->card);
+        $cardAccounts = $cardProvider ? Account::query()->where('provider', $cardProvider)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+        $byCard = function ($candidates) use ($cardAccounts) {
+            $on = $candidates->filter(fn (BankTransaction $t) => in_array((int) $t->account_id, $cardAccounts, true));
+
+            return $on->isNotEmpty() ? $on->values() : $candidates;
+        };
 
         // 1. Named after the provider (or, for a pay-at-hotel stay, the hotel's own name) at the same amount.
         $words = self::MERCHANT_WORDS[$item->provider] ?? [strtoupper($item->provider)];
@@ -269,7 +289,7 @@ final class TravelMatcher
         if ($item->amount_minor) {
             $match = $named($sameAmount($base()), $words)->orderBy('posted_on')->limit(20)->get();
             if ($match->isNotEmpty()) {
-                return $closest($match);
+                return $closest($byCard($match));
             }
             // 2. The same amount, but the statement doesn't name the provider: only a single exact match counts.
             $match = $sameAmount($base())->limit(2)->get();
@@ -281,6 +301,37 @@ final class TravelMatcher
         $match = $named($base(), self::MERCHANT_WORDS[$item->provider] ?? [strtoupper($item->provider)])->limit(2)->get();
 
         return $match->count() === 1 ? $match->first() : null;
+    }
+
+    /** A journey paid with another on its order: no price of its own, so no payment of its own (TravelPrices). */
+    public static function paidWithOther(TravelItem $item): bool
+    {
+        return $item->price_with_id !== null && $item->amount_minor === null && ! $item->priceIsYours();
+    }
+
+    /**
+     * A journey that's paid with another on its order lets go of the payment the matcher found for it (only the matcher
+     * links a journey's payment, and only while you haven't decided it), and the matcher takes back its own suggestion on
+     * that payment. Audited as Expend's. Not remembered as "not this one": the order's other journey can take it.
+     */
+    private function letGoOfPayment(TravelItem $item): void
+    {
+        DB::transaction(function () use ($item) {
+            AuditLog::lockHead();
+            $item = TravelItem::query()->whereKey($item->id)->lockForUpdate()->first();
+            if (! $item || $item->decided_at !== null || $item->bank_transaction_id === null || ! self::paidWithOther($item)) {
+                return;
+            }
+            $txId = (int) $item->bank_transaction_id;
+            $item->update(['bank_transaction_id' => null]);
+            AuditLog::record('travel.payment_unlinked', $item, ['bank_transaction_id' => $txId], ['bank_transaction_id' => null],
+                'Paid with another journey on the same booking: the payment is that one’s', 'system');
+            $tx = BankTransaction::query()->with('allocations')->find($txId);
+            if ($tx && ! $this->isLocked($tx) && $tx->allocations->isNotEmpty()
+                && $tx->allocations->every(fn ($a) => ! $a->is_manual && $a->confirmed_at === null && $a->decided_by === 'matcher')) {
+                $this->writer->clear($tx, 'Paid with another journey on the same booking', 'matcher');
+            }
+        });
     }
 
     /**

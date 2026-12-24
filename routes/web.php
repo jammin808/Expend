@@ -86,6 +86,9 @@ Route::middleware(['auth'])->group(function () {
     Route::post('travel/check', [TravelController::class, 'check'])->name('travel.check');
     Route::post('travel/{item}/decide', [TravelController::class, 'decide'])->name('travel.decide');
     Route::post('travel/{item}/reopen', [TravelController::class, 'reopen'])->name('travel.reopen');
+    // Your own price for a booking (a job's cost sheet), and back to the email's.
+    Route::post('travel/{item}/price', [TravelController::class, 'price'])->whereNumber('item')->name('travel.price');
+    Route::post('travel/{item}/price/reset', [TravelController::class, 'usePrice'])->whereNumber('item')->name('travel.price.reset');
     Route::post('travel/messages/read-failed', [TravelController::class, 'rereadFailed'])->name('travel.reread-failed');
     Route::post('travel/messages/{message}/read', [TravelController::class, 'reread'])->name('travel.reread');
     Route::get('dashboard', DashboardController::class)->name('dashboard');

@@ -212,6 +212,30 @@ export interface CostRow {
     remaining?: number | string | null;
     tick?: boolean;
     decision?: { charge: string | null; note: string | null } | null;
+    /** A booking's price: where it came from and what the email said (a booking with no payment yet; null otherwise). */
+    price?: CostPrice | null;
+    /** A ledger cost you've confirmed (counted in the job's Costs); a booking with no payment never is. */
+    confirmed?: boolean;
+}
+
+/**
+ * Where a booking's price came from: you set it, the email's payment details, the booking data, an AI read, or paid
+ * with another journey on the same booking (TravelPrices::origin). null: no price.
+ */
+export type CostPriceOrigin = 'you' | 'email' | 'booking' | 'ai' | 'with' | null;
+
+export interface CostPrice {
+    item_id: number;
+    by: CostPriceOrigin;
+    /** What the email said (whoever's price is in use), in hundredths of the currency. */
+    read_minor: number | null;
+    currency: string;
+    /** How many of the booking's journeys this cost stands for (the return paid with the outward, say). */
+    covers: number;
+    /** The journey it's paid with ("the 08:32 Leeds to York on 3 Jun"), when it has no price of its own. */
+    with: string | null;
+    /** What to look at about its price, in words (no price, or paid with a journey on another job). */
+    why: string | null;
 }
 
 export interface CostChip {

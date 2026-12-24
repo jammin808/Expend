@@ -79,7 +79,7 @@ interface Props {
         source_id: number;
     }[];
     mileage: { id: number; trip_on: string; from_place: string; to_place: string; miles: string; claim_pence: number; note: string }[];
-    totals: { income_pence: number; costs_pence: number; mileage_pence: number; profit_pence: number };
+    totals: { income_pence: number; costs_pence: number; costs_to_confirm_pence: number; mileage_pence: number; profit_pence: number };
     near: Item[];
     lookups: Lookups;
     clients: { id: number; name: string }[];
@@ -480,6 +480,13 @@ export default function JobShow({
                             <div key={label as string} className="rounded-xl border p-3 sm:p-4">
                                 <p className="text-muted-foreground text-sm">{label}</p>
                                 <p className="text-lg font-semibold tabular-nums sm:text-xl">{money(value as number)}</p>
+                                {label === 'Costs' && totals.costs_to_confirm_pence !== 0 && (
+                                    <p className="text-muted-foreground text-xs">
+                                        <a className="underline underline-offset-2" href="#costs">
+                                            + {money(totals.costs_to_confirm_pence)} not confirmed yet
+                                        </a>
+                                    </p>
+                                )}
                             </div>
                         ))}
                     </div>
@@ -976,7 +983,7 @@ function JobCharges({ charges, onOpen }: { charges: CostRow[]; onOpen: (c: CostR
                 );
                 return (
                     <li key={c.ref}>
-                        {c.actions.length > 0 ? (
+                        {c.actions.length > 0 || c.price ? (
                             <button
                                 type="button"
                                 onClick={() => onOpen(c)}

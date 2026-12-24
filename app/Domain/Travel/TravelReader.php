@@ -13,6 +13,7 @@ use App\Models\TravelItem;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
 use ZBateson\MailMimeParser\MailMimeParser;
@@ -68,9 +69,26 @@ final class TravelReader
             $found = $this->fromAi($document, $provider);
         }
 
+        // The email's own payment details (Trainline's booking data has no price): the order's total on its first
+        // journey, the others paid with it. Grounded in the email's text; no AI.
+        // A journey left to be paid with the first isn't matched to a payment until it's marked so (it has none of its
+        // own: the order's payment is the first's).
+        $price = TravelPrices::fromEmail($document, $html);
+        $found = TravelPrices::onRead($found, $price, (int) $document->id);
         $items = [];
+        $waiting = [];
         foreach ($found as $data) {
-            $items[] = $this->save($data, $document);
+            $withFirst = (bool) ($data[TravelPrices::WITH_FIRST] ?? false);
+            unset($data[TravelPrices::WITH_FIRST]);
+            $item = $this->save($data, $document, ! $withFirst);
+            $items[] = $item;
+            if ($withFirst) {
+                $waiting[] = $item;
+            }
+        }
+        if ($price !== null) {
+            TravelPrices::suggestAfter($this->matcher, [...$waiting, ...TravelPrices::apply($items, $price, (int) $document->id)]);
+            $items = array_map(fn (TravelItem $i) => $i->fresh() ?? $i, $items);
         }
 
         return $items;
@@ -247,7 +265,7 @@ final class TravelReader
      * (sameJourney). Gmail lists newest first, so an email older than the one behind the current details is
      * ignored: it can't undo a cancellation or an amendment.
      */
-    private function save(array $data, Document $document): TravelItem
+    private function save(array $data, Document $document, bool $suggest = true): TravelItem
     {
         $sentAt = $document->received_at;
         $journey = in_array($data['kind'], TravelItem::JOURNEYS, true);
@@ -256,29 +274,51 @@ final class TravelReader
         if (! $existing) {
             $item = TravelItem::query()->create($data + ['document_id' => $document->id, 'source_sent_at' => $sentAt]);
             // Found in an email by Expend, never by you (a Gmail search, or reading the email again).
-            AuditLog::record('travel.found', $item, null, ['kind' => $item->kind, 'provider' => $item->provider, 'starts_on' => $data['starts_on']], null, 'system');
+            AuditLog::record('travel.found', $item, null, ['kind' => $item->kind, 'provider' => $item->provider, 'starts_on' => $data['starts_on'],
+                'amount_minor' => $item->amount_minor], null, 'system');
         } else {
-            $older = $sentAt && $existing->source_sent_at && $sentAt->lt($existing->source_sent_at);
-            if ($data['status'] === 'cancelled') {
-                if (! $older) {
-                    $existing->update(['status' => 'cancelled', 'source_sent_at' => $sentAt]);
-                }
-            } elseif ($existing->decided_at) {
-                // Once you've decided, a later email only matters if it un-cancels the booking.
-                if (! $older) {
-                    $existing->update(['status' => 'booked', 'source_sent_at' => $sentAt]);
-                }
-            } elseif ($journey) {
-                self::mergeJourney($existing, $data, $document, $older);
-            } elseif (! $older) {
-                $existing->update(array_filter($data, fn ($v) => $v !== null) + ['document_id' => $document->id, 'source_sent_at' => $sentAt]);
-            }
-            $item = $existing->fresh();
+            $item = DB::transaction(fn () => $this->update($existing, $data, $document, $journey));
         }
 
-        $this->matcher->suggest($item);
+        if ($suggest) {
+            $this->matcher->suggest($item);
+        }
 
         return $item->fresh();
+    }
+
+    /**
+     * Another email about a saved booking. The booking is read again under a lock first, so a price you set (or a
+     * decision you made) a moment ago is what's kept.
+     */
+    private function update(TravelItem $existing, array $data, Document $document, bool $journey): TravelItem
+    {
+        AuditLog::lockHead();
+        $existing = TravelItem::query()->whereKey($existing->id)->lockForUpdate()->first() ?? $existing;
+        $sentAt = $document->received_at;
+        $wasPrice = [$existing->amount_minor, $existing->read_amount_minor];
+        $older = $sentAt && $existing->source_sent_at && $sentAt->lt($existing->source_sent_at);
+        if ($data['status'] === 'cancelled') {
+            if (! $older) {
+                $existing->update(['status' => 'cancelled', 'source_sent_at' => $sentAt]);
+            }
+        } elseif ($existing->decided_at) {
+            // Once you've decided, a later email only matters if it un-cancels the booking.
+            if (! $older) {
+                $existing->update(['status' => 'booked', 'source_sent_at' => $sentAt]);
+            }
+        } elseif ($journey) {
+            self::mergeJourney($existing, $data, $document, $older);
+        } elseif (! $older) {
+            $existing->update(self::keepYourPrice($existing, array_filter($data, fn ($v) => $v !== null)) + ['document_id' => $document->id, 'source_sent_at' => $sentAt]);
+        }
+        $item = $existing->fresh();
+        if ($wasPrice !== [$item->amount_minor, $item->read_amount_minor]) {
+            AuditLog::record('travel.priced', $item, ['amount_minor' => $wasPrice[0], 'read_amount_minor' => $wasPrice[1]],
+                ['amount_minor' => $item->amount_minor, 'read_amount_minor' => $item->read_amount_minor], 'Read from another email about it', 'system');
+        }
+
+        return $item;
     }
 
     /** A stay, taxi, hire car or parking: keyed by reference, or with none by date and amount. */
@@ -378,11 +418,46 @@ final class TravelReader
         if ($overrides) {
             $changes += ['source' => $data['source'], 'document_id' => $document->id, 'source_sent_at' => $document->received_at];
         }
+        // A journey paid with another on its order has no price of its own to fill (TravelPrices), and a price another
+        // email's payment details gave isn't put over by this one's (TravelPrices::apply notes a different one, to check).
+        if (TravelMatcher::paidWithOther($existing) || self::pricedByOtherEmail($existing, $document)) {
+            unset($changes['amount_minor'], $changes['currency']);
+            if (array_key_exists('amount', $evidence) && ! array_key_exists('amount_minor', $changes)) {
+                $evidence['amount'] = $existing->evidence['amount'] ?? null;
+                $evidence = array_filter($evidence, fn ($e) => $e !== null);
+            }
+        }
+        $changes = self::keepYourPrice($existing, $changes);
         if ($changes) {
             $changes['evidence'] = $evidence;
             $changes['unverified_count'] = count(array_filter($evidence, fn ($e) => is_array($e) && ! ($e['verified'] ?? false)));
             $existing->update($changes);
         }
+    }
+
+    /** Its price was read from another email's payment details than this one. */
+    private static function pricedByOtherEmail(TravelItem $existing, Document $document): bool
+    {
+        $doc = TravelPrices::priceDocument($existing);
+
+        return $doc !== null && $doc !== (int) $document->id && $existing->amount_minor !== null;
+    }
+
+    /**
+     * A price you typed is never changed by reading an email: what the email says goes beside it (read_amount_minor,
+     * for "Read: £x" and "Use the email's price"), in its own currency.
+     */
+    private static function keepYourPrice(TravelItem $existing, array $changes): array
+    {
+        if (! $existing->priceIsYours()) {
+            return $changes;
+        }
+        if (array_key_exists('amount_minor', $changes)) {
+            $changes['read_amount_minor'] = $changes['amount_minor'];
+        }
+        unset($changes['amount_minor'], $changes['currency']);
+
+        return $changes;
     }
 
     /** How far a source's details can be trusted: your own entry, then booking data, then an AI read. */

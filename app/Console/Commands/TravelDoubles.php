@@ -214,6 +214,7 @@ class TravelDoubles extends Command
 
         return match (true) {
             $t->decided_at !== null => 'decided by you',
+            $t->priceIsYours() => 'you set its price',
             $t->bank_transaction_id !== null => 'linked to a payment',
             $t->work_job_id !== null && $t->job_linked_by === 'you' => 'linked to a job by you',
             Veto::query()->active()->where('subject_ref', $ref)->exists() => 'you said “not this” on it',
@@ -233,7 +234,8 @@ class TravelDoubles extends Command
             $filled = [];
             if (! $keep->decided_at) {
                 foreach (['reference', 'booked_for', 'booker', 'note', 'amount_minor', 'document_id', 'postcode'] as $field) {
-                    if ($keep->{$field} === null && $extra->{$field} !== null) {
+                    // A journey paid with another on its order has no price of its own to fill.
+                    if ($keep->{$field} === null && $extra->{$field} !== null && ! ($field === 'amount_minor' && $keep->price_with_id !== null)) {
                         $filled[$field] = $extra->{$field};
                     }
                 }
@@ -255,6 +257,12 @@ class TravelDoubles extends Command
             // What pointed at the extra copy: Expend's own checks and link notes go with it; a to-do you snoozed or set
             // aside moves to the kept copy, unless that has its own.
             $ref = 'travel:'.$extra->id;
+            // A journey paid with the extra copy is paid with the kept one (TravelPrices).
+            foreach (TravelItem::query()->where('price_with_id', $extra->id)->where('id', '!=', $keep->id)->lockForUpdate()->get() as $leg) {
+                $leg->update(['price_with_id' => $keep->id]);
+                AuditLog::record('travel.priced', $leg, ['price_with_id' => (int) $extra->id], ['price_with_id' => (int) $keep->id],
+                    'Paid with the journey kept of two copies', 'system');
+            }
             Verification::query()->where('subject_type', 'travel_item')->where('subject_id', $extra->id)->delete();
             LinkProvenance::query()->where('subject_ref', $ref)->delete();
             Veto::query()->where('subject_ref', $ref)->whereNotNull('lifted_at')->delete();

@@ -236,6 +236,11 @@ prefix) for rows written before the method column existed.
   share a day: merge or delete one first. The tidy-up of journeys saved before is a command run by hand, not a
   migration: `ledger:travel-doubles` (a dry run; `--apply`), audited `travel.corrected` and `travel.merged` (actor
   system); see PLAN.md, "Journeys: time zones, one record each, and Check".
+- **Journey prices (Dec 2026).** `2026_12_28_000001_add_prices_to_travel_items.php` adds to `travel_items`
+  `amount_by` (string(10), null or `you`), `read_amount_minor` (what the email said while your price is in use),
+  `price_with_id` (nullable, the journey on the same order whose price covers this one; null on delete) and `card`
+  (string(60), the card type the email names). Additive: the release before runs on it unchanged; `down` drops them.
+  Prices for journeys saved before are filled by the `travel_prices` backfill (section 3.5), never in the migration.
 - **Every new timestamp column is nullable and set in code** (stage M, 17 Dec 2026). On MariaDB with
   `explicit_defaults_for_timestamp` off, a table's first NOT NULL `TIMESTAMP` becomes `ON UPDATE CURRENT_TIMESTAMP`,
   so updating a row would rewrite it (a run's `started_at` when it finishes). Stage M's migrations follow these rules:
@@ -601,6 +606,7 @@ act records live in the audit `after` payload, so no further audit columns are n
 |---|---|---|
 | `findings` | M3 | Sets `code`, `subject_ref`, `scope_ref` and `direction` from the key prefix (the table in 4.4, the same parsing as migration `2026_11_29_000901`). `state` comes from `resolved_at`/`resolution`. Writes a `detected` event at `first_seen_at` and a closing event at `resolved_at`. Unparsable keys stay null. |
 | `allocations.confirmed_by` | M6 | Set where `decided_by = you` (`you`), or `decided_by = rule` confirmed when it was made (`confirmed_at = created_at`, with no later `allocation.confirmed` event) (`rule`). A rule's suggestion confirmed later stays null: the tap may have been yours. Everything else stays null. `method` is not backfilled: the `Methods` legacy recogniser reads the reason at query time. |
+| `travel_prices` | Dec 2026 | Journeys with no price (or £0) whose stored email states one: Trainline's "Total amount" (or its order lines and fees) read from the email's text, free, onto the order's first journey, its other journeys marked paid with it (`price_with_id`). Never a price you set (`amount_by` `you`), nor one another email's payment details gave (a different total is noted to check, `travel.price_differs`). A paid-with journey lets go of a payment the matcher found for it (`travel.payment_unlinked`). Audited `travel.priced`, actor system. Keeps its place in settings `travel_prices_backfill_after`. By hand: `ledger:travel-prices` (a dry run; `--apply`). |
 | `proposal_outcomes` backtests | M10 | Replays `transfer.pair`, `suggest.hmrc` and `suggest.invoice` over the owner's catch-up decisions (`allocation.decided` with an empty `before`, actor `you`), using only inputs created before the decision. |
 
 ---
@@ -1116,7 +1122,13 @@ never changes). A draft gets its job's work (`InvoiceDraftSync::WORK_SOURCES`: `
 and "From earlier jobs" (late costs of the same paying client's other jobs, plus client costs with no job you marked to
 recharge; each on one draft only). A line follows its cost unless you changed its wording (`own_text`), its amount
 (`own_amount`) or its tick (`ticked_by` `you`). A line whose cost has gone is deleted when untouched, and otherwise
-stays flagged `gone`, which blocks issuing (`InvoiceDraftSync::BLOCKING`: `gone`, `no_amount`, `check`). A cost in
+stays flagged `gone`, which blocks issuing (`InvoiceDraftSync::BLOCKING`: `gone`, `no_amount`, `check`). A booking's
+price is the one you set on the job's cost sheet when you set one (`travel_items.amount_by` `you`, audited
+`travel.price_set`), else the email's (`Travel\TravelPrices`); setting it brings the job's drafts up to date at once,
+and a line whose amount you typed keeps yours. A journey paid with another on its order (`price_with_id`) is part of
+that one's cost, not a line of its own; when that one is on another job, the cost with the price is flagged `check`
+(unticked, blocks issuing until you look or type the line's amount) and the other says which journey pays for it
+(`no_amount`). A cost in
 another currency is listed unpriced and unticked. On a draft made before line sources, the job's work takes over a
 typed line only when exactly one has exactly its amount; otherwise work lines aren't added at all, recorded once as
 `invoice.legacy_draft`. With nothing changed it takes no lock and writes nothing; otherwise it takes the locks in the

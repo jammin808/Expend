@@ -23,6 +23,7 @@ use App\Domain\Jobs\PoStatus;
 use App\Domain\Matching\OwnAccounts;
 use App\Domain\Tax\MileageCalculator;
 use App\Domain\Todo\Fingerprints;
+use App\Domain\Travel\TravelPrices;
 use App\Http\Presenters\Present;
 use App\Jobs\GatherForJob;
 use App\Models\Allocation;
@@ -145,6 +146,11 @@ class JobController extends Controller
         $travelChecks = Verification::forMany('travel_item', $travel->pluck('id'));
 
         $draft = Invoice::query()->where('work_job_id', $job->id)->where('status', 'draft')->orderByDesc('id')->first(['id']);
+        $charges = self::charges($job);
+        // Costs linked to the job that aren't confirmed yet (a matcher's suggestion on a payment, a booking with no
+        // payment yet): shown beside the confirmed total, never counted in it or in profit until you confirm.
+        $toConfirm = (int) collect($charges)->filter(fn (array $c) => in_array($c['kind'], ['cost', 'credit', 'booking'], true) && ! $c['confirmed']
+            && $c['currency'] === 'GBP' && $c['amount_minor'] !== null)->sum(fn (array $c) => $c['kind'] === 'credit' ? -abs((int) $c['amount_minor']) : abs((int) $c['amount_minor']));
 
         return Inertia::render('jobs/show', [
             'job' => Present::job($job) + PoStatus::forJobs([$job])[$job->id],
@@ -163,11 +169,11 @@ class JobController extends Controller
             'cancel_charges' => WorkJob::CANCEL_CHARGES,
             // Its costs and where each stands (owed, on a draft, charged, not charged), and its arrangement for travel
             // and expenses (its own rows, else its client's).
-            'charges' => self::charges($job),
+            'charges' => $charges,
             'terms' => ClientController::termsSheet($job),
             'lines' => $allocations->filter(fn (Allocation $a) => $a->transaction || $a->manualExpense)->map(fn (Allocation $a) => self::line($a))->sortBy('date')->values(),
             'mileage' => $mileage,
-            'totals' => ['income_pence' => $income, 'costs_pence' => $spent, 'mileage_pence' => $mileagePence, 'profit_pence' => $income - $spent - $mileagePence],
+            'totals' => ['income_pence' => $income, 'costs_pence' => $spent, 'costs_to_confirm_pence' => $toConfirm, 'mileage_pence' => $mileagePence, 'profit_pence' => $income - $spent - $mileagePence],
             'near' => $near->map(fn ($tx) => Present::tx($tx))->values(),
             // Business-card receipts from your phone for this job whose bank line hasn't come in yet ("Add expense for
             // this job" is /quick?job=ID).
@@ -211,14 +217,17 @@ class JobController extends Controller
     {
         $units = [...CostUnits::forJob($job), ...CostUnits::work($job)];
         $statuses = ChargeStatus::for($units);
+        $prices = TravelPrices::forCosts($units);
 
-        return collect($units)->filter(fn (array $u) => isset($statuses[$u['ref']]))->map(function (array $u) use ($statuses) {
+        return collect($units)->filter(fn (array $u) => isset($statuses[$u['ref']]))->map(function (array $u) use ($statuses, $prices) {
             $s = $statuses[$u['ref']];
 
+            // A booking with no price shows as "No price", never £0.00; its sheet lets you set one (TravelPrices).
             return ['ref' => $u['ref'], 'id' => CostRef::toId($u['ref']), 'subject' => $u['subject'], 'kind' => $u['kind'], 'class' => $u['class'],
-                'description' => $u['description'], 'date' => $u['date'], 'currency' => $u['currency'], 'amount_minor' => $u['amount_minor'],
+                'description' => $u['description'], 'date' => $u['date'], 'currency' => $u['currency'], 'amount_minor' => isset($u['flags']['no_amount']) ? null : $u['amount_minor'],
                 'quantity' => $u['quantity'], 'status' => $s['status'], 'reason' => $s['reason'], 'note' => $s['note'], 'chip' => ChargeStatus::chip($s['status']),
-                'tick' => $s['tick'], 'actions' => $u['kind'] === 'work' ? [] : ChargeStatus::actions($s)];
+                'tick' => $s['tick'], 'actions' => $u['kind'] === 'work' ? [] : ChargeStatus::actions($s), 'price' => $prices[$u['ref']] ?? null,
+                'confirmed' => ($u['confirmed'] ?? null) === true];
         })->values()->all();
     }
 

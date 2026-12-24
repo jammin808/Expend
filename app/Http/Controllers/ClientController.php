@@ -22,6 +22,7 @@ use App\Domain\Jobs\JobBilling;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Todo\Dismissals;
+use App\Domain\Travel\TravelPrices;
 use App\Http\Presenters\Present;
 use App\Models\BankTransaction;
 use App\Models\Client;
@@ -202,12 +203,13 @@ class ClientController extends Controller
         // Costs: every cost for them, with where it stands and what its sheet offers.
         $units = CostUnits::forClient($client);
         $statuses = ChargeStatus::for($units);
-        $costs = collect($units)->filter(fn (array $u) => $u['kind'] !== 'work' && isset($statuses[$u['ref']]))->map(function (array $u) use ($statuses) {
+        $prices = TravelPrices::forCosts($units);
+        $costs = collect($units)->filter(fn (array $u) => $u['kind'] !== 'work' && isset($statuses[$u['ref']]))->map(function (array $u) use ($statuses, $prices) {
             $s = $statuses[$u['ref']];
 
             return ['ref' => $u['ref'], 'id' => CostRef::toId($u['ref']), 'subject' => $u['subject'], 'kind' => $u['kind'], 'class' => $u['class'],
-                'description' => $u['description'], 'date' => $u['date'], 'job_id' => $u['job_id'], 'currency' => $u['currency'],
-                'amount_minor' => $u['amount_minor'], 'status' => $s['status'], 'reason' => $s['reason'], 'note' => $s['note'], 'chip' => ChargeStatus::chip($s['status']),
+                'description' => $u['description'], 'date' => $u['date'], 'job_id' => $u['job_id'], 'currency' => $u['currency'], 'price' => $prices[$u['ref']] ?? null,
+                'amount_minor' => isset($u['flags']['no_amount']) ? null : $u['amount_minor'], 'status' => $s['status'], 'reason' => $s['reason'], 'note' => $s['note'], 'chip' => ChargeStatus::chip($s['status']),
                 'actions' => ChargeStatus::actions($s), 'remaining' => $s['remaining'], 'decision' => $s['decision'] === null ? null : ['charge' => $s['decision']['charge'], 'note' => $s['decision']['note']]];
         })->values();
 

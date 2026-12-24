@@ -398,6 +398,39 @@ class TravelDoublesTest extends TestCase
         $this->assertSame(2, TravelItem::query()->count());
     }
 
+    public function test_a_copy_whose_price_you_set_is_kept_and_journeys_paid_with_a_merged_copy_follow_the_kept_one(): void
+    {
+        // You set this copy's price yourself: never deleted, and said why.
+        $this->journey(['starts_on' => '2026-06-10', 'source' => 'structured_data', 'reference' => 'MP3']);
+        $yours = $this->journey(['starts_on' => '2026-06-10', 'amount_minor' => 500, 'amount_by' => 'you']);
+
+        // The return is paid with the AI copy of the outward: once that copy is merged, it's paid with the kept one.
+        $kept = $this->journey(['source' => 'structured_data', 'reference' => 'MP1']);
+        $extra = $this->journey(['amount_minor' => 700, 'evidence' => ['amount' => ['quote' => 'Total amount: £7.00', 'verified' => true, 'from' => 'payment_details']]]);
+        $back = $this->journey(['start_time' => '17:10', 'place' => 'York', 'destination' => 'Leeds', 'source' => 'structured_data', 'reference' => 'MP1',
+            'price_with_id' => $extra->id]);
+
+        // A return paid with its outward takes no price of its own from its double.
+        $out = $this->journey(['starts_on' => '2026-06-12', 'start_time' => '07:00', 'place' => 'Leeds', 'destination' => 'Hull', 'source' => 'structured_data',
+            'reference' => 'MP4', 'amount_minor' => 900]);
+        $home = $this->journey(['starts_on' => '2026-06-12', 'start_time' => '18:00', 'place' => 'Hull', 'destination' => 'Leeds', 'source' => 'structured_data',
+            'reference' => 'MP4', 'price_with_id' => $out->id]);
+        $homeAi = $this->journey(['starts_on' => '2026-06-12', 'start_time' => '18:00', 'place' => 'Hull', 'destination' => 'Leeds', 'amount_minor' => 900]);
+
+        Artisan::call('ledger:travel-doubles', ['--apply' => true]);
+
+        $this->assertStringContainsString('skipped 1: you set its price', Artisan::output());
+        $this->assertSame([500, 'you'], [$yours->fresh()->amount_minor, $yours->fresh()->amount_by], 'Your price stays');
+
+        $this->assertNull($extra->fresh());
+        $this->assertSame([700, $kept->id], [$kept->fresh()->amount_minor, $back->fresh()->price_with_id], 'Never paid with a deleted journey');
+        $moved = AuditEvent::query()->where('action', 'travel.priced')->where('subject_id', $back->id)->sole();
+        $this->assertSame(['system', $extra->id, $kept->id], [$moved->actor, $moved->before['price_with_id'], $moved->after['price_with_id']]);
+
+        $this->assertNull($homeAi->fresh());
+        $this->assertSame([null, $out->id], [$home->fresh()->amount_minor, $home->fresh()->price_with_id], 'Its outward’s price isn’t counted again on it');
+    }
+
     public function test_a_copy_on_an_invoice_is_never_deleted(): void
     {
         $this->journey(['source' => 'structured_data', 'reference' => 'MP1']);

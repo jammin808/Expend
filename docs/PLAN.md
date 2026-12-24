@@ -741,6 +741,60 @@ or on different references are skipped; audited `travel.merged`, actor system, w
 so a merge can be undone by hand), and suggests every undecided journey again, saying how many went from personal to
 check (counted against each journey's suggestion before the run, so the dry run and `--apply` agree).
 
+**Journey prices from the email, and your own price (Dec 2026).** Trainline's booking data carries no price, so every
+Trainline journey had none and showed on a job as £0.00 (and its payment was only found when it was the one Trainline
+payment that week). Its emails say what was paid near the bottom, under "Payment information": the order lines
+("Adult - Evening Day Single £3.50"), other costs ("Booking Fee No booking fee") and "Total amount: £3.50".
+`Travel\TravelPrices::fromText` reads that total from the stored text (the plain-text part, or the HTML's text when
+the plain part doesn't have it), or with no total adds up the order lines and fees (money off counts against; "No
+booking fee" is £0), always with the words it came from, checked against the email (`Grounding`); free, no AI. Only
+Trainline's emails are read this way for now (`TravelPrices::PROVIDERS`). It runs on every read, after the booking data
+or an AI read: the email's own total wins over an AI read's, and a price in the booking data itself wins over both. The
+total is for the whole order, so it goes on the first journey to leave; the order's other journeys (the return of a day
+return) are marked paid with it (`travel_items.price_with_id`) and count once, as part of that one, on a job
+(`CostUnits`). A refund email (its subject says refund, or it states "Refund amount: £…") and a change email (its subject
+says changed or amended) are never a price: a refund comes back as money in on the bank line. "Card Type: American
+Express" is kept (`travel_items.card`): of two Trainline payments of £3.50, the one on your Amex account is the one
+(`TravelMatcher::findPayment`). Each price set this way is audited `travel.priced` (actor system); `travel.found` now
+says the price it was found with. Journeys saved before are priced from their stored emails by the `travel_prices`
+backfill (hourly until done, `ledger:intel-backfill`; by hand `php artisan ledger:travel-prices`, a dry run, `--apply`
+to make the changes): no AI, no Gmail. Your decision on a journey stays; only the missing price is filled.
+
+So an order is never counted twice or charged twice (review, Dec 2026): an AI price on any later journey of the order
+gives way to the email's total, whatever its value; a journey paid with another has no payment of its own, so the
+matcher never looks for one for it, and one the matcher had found for it before is let go (audited
+`travel.payment_unlinked`, actor system; the matcher's unconfirmed suggestion on it is taken back) so the journey that
+carries the price can take it; a later email about the same journeys never gives the paid-with one a price of its own
+(`TravelReader::mergeJourney`, as `ledger:travel-doubles` already didn't); and a total from another email about the same
+booking never replaces the one that priced it: it's noted on the journey to check ("Another email about this booking
+says £4.00: check whether it's an extra cost", audited `travel.price_differs`). The card type only chooses among
+payments that name Trainline: a payment that doesn't name it is still only taken when it's the one payment at that
+amount. Every write reads the journey again under a lock first, so a price you set while an email was being read wins.
+When an order's journeys are on two jobs (the outward on one, the return on the next), the job with the price has it
+flagged to check ("Its price also pays for the 17:10 York to Leeds on 10 Jun, on …: check how much of it is for this
+job"), left unticked on its draft until you look, and the other job's says which journey it's paid with and how to split
+it (lower that price first, then set this one's), never just "set its price". In the order lines, money off in brackets
+("(£4.10)") or on a line named a discount, voucher or saving is taken off.
+
+On a job's page, a booking's cost sheet (Costs and what's charged) now shows its **Price** and where it came from
+("Read from the email's payment details", "From the booking details in the email", "Read from the email by AI: check
+it", "Paid with the journey on 3 Jun: one price covers both", or "The email gave no price"), with **Change the price**
+(or **Set the price**). Yours is kept apart from the email's: `amount_minor` is the price in use and `amount_by` is
+`you`, while what the email said stays in `read_amount_minor`; reading the email again, the backfill and
+`ledger:travel-doubles` only ever change that one (`TravelReader::keepYourPrice`). The sheet says "You set it. The email
+said £3.50." and offers **Use the email's price**. `POST travel/{item}/price` (an amount above 0, in pounds) and
+`POST travel/{item}/price/reset`, audited `travel.price_set` and `travel.price_reset` (actor you). After either, its
+payment is looked for again at the new price (if you haven't decided it) and the job's drafts are brought up to date:
+the line follows the new price unless you typed that line's amount yourself (`own_amount`). A booking with no price now
+says "No price" on the job and client pages, never £0.00. A bank line's amount never changes (bank lines are
+immutable): its sheet says so and points to the payment, where you change how much of it is for the job; an expense you
+added says the same. Job totals and profit, and tax, still count paid costs only (the ledger): a booking's price is
+what you charge the client and how its payment is found, and its bank payment is what counts once it's in. The job's
+Costs box says so: under the confirmed total, "+ £7.00 not confirmed yet" counts its linked costs you haven't confirmed
+(a matcher's suggestion on a payment, a booking with no payment yet), never in the total or profit until you confirm.
+The price box on a cost already on a sent invoice says that invoice won't change (a higher price puts the rest on the
+next draft; a lower one gives nothing back). A price is refused for a cancelled booking, and anything over 100,000.
+
 A train, coach or flight with no job in Expend that day is no longer simply personal when a hotel stay covers it (the
 day before check-in, during it, or on check-out day; not a stay that's cancelled or decided personal: "no job in
 Expend that day, but a hotel stay at Premier Inn York 9 Jun–11 Jun: business if the trip was for work") or it starts

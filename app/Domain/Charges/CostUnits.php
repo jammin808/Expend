@@ -7,6 +7,8 @@ use App\Domain\Income\PayerAliases;
 use App\Domain\Intel\Detectors\DupeCrossSource;
 use App\Domain\Jobs\JobCreator;
 use App\Domain\Matching\MerchantKey;
+use App\Domain\Travel\TravelMatcher;
+use App\Domain\Travel\TravelPrices;
 use App\Models\Allocation;
 use App\Models\BankTransaction;
 use App\Models\Category;
@@ -109,6 +111,7 @@ final class CostUnits
         }
         $pairs = CostCharges::pairs(collect($out)->flatten(1)->pluck('ref')->all());
         $bookings = self::bookings($ids);
+        $order = self::orders($bookings);
         $trips = MileageTrip::query()->whereIn('work_job_id', $ids ?: [0])->orderBy('trip_on')->orderBy('id')->get();
         $terms ??= ChargeTerms::forJobs($jobs);
         $fuelRules = null;
@@ -118,7 +121,7 @@ final class CostUnits
         foreach ($jobs as $id => $job) {
             $id = (int) $id;
             $client = $job->client_id === null ? null : ($clients[(int) $job->client_id] ?? null);
-            $units = self::withBookings($out[$id], $bookings[$id] ?? collect(), $id, $client, $pairs);
+            $units = self::withBookings($out[$id], $bookings[$id] ?? collect(), $id, $client, $pairs, $order);
             $units = self::dupes($units, $pairs, $ledger);
             $jobTrips = $trips->where('work_job_id', $id);
             $units = self::fuel($units, $jobTrips->isNotEmpty() && ($terms[$id]['mileage']['charge'] ?? null) === 'per_mile', $simplifiedOnly, $bookings[$id] ?? collect());
@@ -605,6 +608,34 @@ final class CostUnits
         return $out;
     }
 
+    /**
+     * The other journeys on the bookings' orders (TravelPrices), fetched once for all the jobs: the journey each
+     * paid-with booking is paid with ('payers', by id), and the journeys paid with each booking ('legs', by the id
+     * they're paid with).
+     *
+     * @param  array<int, Collection<int, TravelItem>>  $bookings
+     * @return array{payers: Collection<int, TravelItem>, legs: Collection<int, Collection<int, TravelItem>>}
+     */
+    private static function orders(array $bookings): array
+    {
+        $all = collect($bookings)->flatten(1);
+        $payerIds = $all->filter(fn (TravelItem $t) => TravelMatcher::paidWithOther($t))->pluck('price_with_id')->unique()->values()->all();
+        $payers = collect();
+        foreach (array_chunk($payerIds, 500) as $chunk) {
+            $payers = $payers->concat(TravelItem::query()->with('job')->whereIn('id', $chunk)->get());
+        }
+        $legs = collect();
+        // Only a journey priced from its email's payment details pays for others on its order (TravelPrices::apply).
+        $priced = $all->filter(fn (TravelItem $t) => ($t->evidence['amount']['from'] ?? null) === TravelPrices::FROM_EMAIL)->pluck('id')->all();
+        foreach (array_chunk($priced, 500) as $chunk) {
+            $legs = $legs->concat(TravelItem::query()->with('job')->whereIn('price_with_id', $chunk)->whereNull('amount_minor')->where('status', '!=', 'cancelled')
+                ->where(fn ($q) => $q->whereNull('amount_by')->orWhere('amount_by', '!=', 'you'))->whereNotNull('work_job_id')
+                ->orderBy('starts_on')->orderBy('id')->get());
+        }
+
+        return ['payers' => $payers->keyBy('id'), 'legs' => $legs->groupBy('price_with_id')];
+    }
+
     /** A booking's price: amount_minor, scaled to the business nights when it's part business. */
     private static function bookingAmount(TravelItem $t): ?int
     {
@@ -628,8 +659,9 @@ final class CostUnits
      * @param  array<string, array<string, string>>  $pairs
      * @return list<array<string, mixed>>
      */
-    private static function withBookings(array $units, Collection $bookings, int $jobId, ?int $client, array $pairs): array
+    private static function withBookings(array $units, Collection $bookings, int $jobId, ?int $client, array $pairs, ?array $order = null): array
     {
+        $order ??= self::orders([$jobId => $bookings]);
         $index = array_flip(array_column($units, 'ref'));
         foreach ($bookings->whereNotNull('bank_transaction_id') as $t) {
             $ref = CostRef::tx((int) $t->bank_transaction_id, $jobId);
@@ -642,7 +674,28 @@ final class CostUnits
             }
             // A booking whose payment isn't a cost on this job (decided another way, or on another job) isn't one here.
         }
-        foreach ($bookings->whereNull('bank_transaction_id') as $t) {
+        // A journey paid with another on its order (TravelPrices: the email's total is for both) counts once, as part of
+        // the one that carries the price, when that one is a cost here; otherwise it's a booking with no price.
+        $paidWith = fn (TravelItem $t) => TravelMatcher::paidWithOther($t);
+        $unpaid = $bookings->whereNull('bank_transaction_id');
+        $covered = [];
+        foreach ([...$unpaid->reject($paidWith), ...$unpaid->filter($paidWith)] as $t) {
+            if ($paidWith($t)) {
+                $with = CostRef::travel((int) $t->price_with_id);
+                $at = collect($units)->search(fn (array $u) => $u['ref'] === $with || in_array($with, $u['aliases'], true));
+                if ($at !== false) {
+                    $units[$at]['aliases'][] = CostRef::travel((int) $t->id);
+                    $units[$at]['words'] = array_values(array_unique([...$units[$at]['words'], (string) $t->provider]));
+                    // Its words name every journey it stands for ("Leeds to York and back").
+                    $payer = $bookings->firstWhere('id', (int) $t->price_with_id);
+                    $covered[$at][] = $t;
+                    if ($payer) {
+                        $units[$at]['description'] = CostWords::cost($units[$at]['class'], $payer->provider, self::whereAll($payer, $covered[$at]), $units[$at]['date']);
+                    }
+
+                    continue;
+                }
+            }
             $ref = CostRef::travel((int) $t->id);
             $class = CostClass::ofBooking($t);
             $from = CarbonImmutable::parse($t->starts_on->format('Y-m-d'))->subDays(self::BEFORE_DAYS)->format('Y-m-d');
@@ -669,7 +722,14 @@ final class CostUnits
             $currency = strtoupper($t->currency ?: 'GBP');
             $flags = ['no_payment' => 'No payment for it yet: it’s charged at the booking’s price.'];
             if ($amount === null || $amount <= 0) {
-                $flags['no_amount'] = 'The booking has no price: type it, or untick it.';
+                $payer = $paidWith($t) ? $order['payers']->get((int) $t->price_with_id) : null;
+                // Paid with a journey that isn't a cost here (on another job, say): its price covers this one too, so a
+                // second price here would charge the order twice. Split it, or leave it unticked.
+                $flags['no_amount'] = $payer
+                    ? 'Paid with '.TravelPrices::journeyWords($payer)
+                        .($payer->work_job_id !== null && (int) $payer->work_job_id !== $jobId ? ', on '.($payer->job->title ?? 'another job') : ', which isn’t a cost here')
+                        .': its price covers this one. To split it, lower that price first, then set this one’s. Or untick it.'
+                    : 'The booking has no price: set it, or untick it.';
             }
             if (($t->suggestion['decision'] ?? null) === 'client_booked' || $t->payment === 'paid_by_other') {
                 $flags['paid_by_other'] = 'The booking says someone else paid.';
@@ -690,7 +750,43 @@ final class CostUnits
             ];
         }
 
+        // A journey here whose price also pays for one on another job (a return on the next job, say): to check, so the
+        // whole order isn't charged here without your say.
+        $here = [];
+        foreach ($units as $i => $u) {
+            foreach ([$u['ref'], ...$u['aliases']] as $ref) {
+                if (preg_match('/^travel:(\d+)$/', (string) $ref, $m)) {
+                    $here[(int) $m[1]] = $i;
+                }
+            }
+        }
+        foreach ($here as $id => $at) {
+            foreach ($order['legs']->get($id, collect())->filter(fn (TravelItem $l) => (int) $l->work_job_id !== $jobId) as $leg) {
+                $units[$at]['flags']['check'] ??= 'Its price also pays for '.TravelPrices::journeyWords($leg)
+                    .', on '.($leg->job->title ?? 'another job').': check how much of it is for this job.';
+            }
+        }
+
         return $units;
+    }
+
+    /**
+     * A journey's route with the other journeys its price covers: "Leeds to York and back" for a day return, else each
+     * route in turn.
+     *
+     * @param  list<TravelItem>  $legs
+     */
+    private static function whereAll(TravelItem $payer, array $legs): ?string
+    {
+        $where = self::where($payer);
+        if ($where === null) {
+            return null;
+        }
+        if (count($legs) === 1 && $payer->place && $payer->destination && $legs[0]->place === $payer->destination && $legs[0]->destination === $payer->place) {
+            return $where.' and back';
+        }
+
+        return implode(', ', array_filter([$where, ...array_map(fn (TravelItem $l) => self::where($l), $legs)]));
     }
 
     /** Where a booking was: a stay's place, a journey's route. */
