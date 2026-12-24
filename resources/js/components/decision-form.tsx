@@ -355,6 +355,12 @@ export function DecisionForm({
                         {income && value.client_id && !value.work_job_id && (
                             <p className="text-muted-foreground text-xs">A job is optional: with the client set, this is done.</p>
                         )}
+                        {value.kind === 'business_expense' && value.work_job_id && (
+                            <p className="text-muted-foreground text-xs">
+                                On a job, so it’s a business expense. Not for this job? Pick General business (no job). Personal keeps it on the job,
+                                and it’s listed for you to check.
+                            </p>
+                        )}
                     </div>
                     {value.kind === 'business_expense' && (
                         <div className="space-y-1.5">

@@ -216,6 +216,26 @@ export interface CostRow {
     price?: CostPrice | null;
     /** A ledger cost you've confirmed (counted in the job's Costs); a booking with no payment never is. */
     confirmed?: boolean;
+    /** A hand-added expense behind the cost, which can be changed here (ManualExpenses::forCosts); null otherwise. */
+    expense?: CostExpense | null;
+    /** The job it's on, by name (for "Business: it's on …"). */
+    job_title?: string | null;
+}
+
+/** A hand-added expense as its cost sheet shows it: the whole expense, in its own currency. */
+export interface CostExpense {
+    id: number;
+    /** As you'd type it ("15.00"; "1500" for yen). */
+    amount: string;
+    currency: string;
+    date: string;
+    description: string;
+    /** Not in a locked year. */
+    editable: boolean;
+    /** Not split into parts of your own (its amount and tax year then stay). */
+    amount_editable: boolean;
+    /** Why something can't change, in words. */
+    why: string | null;
 }
 
 /**

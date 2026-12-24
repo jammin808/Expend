@@ -235,6 +235,54 @@ final class ManualExpenses
         });
     }
 
+    /**
+     * What a job's (or client's) cost sheet shows of each hand-added expense behind its costs (exp:{id}#j{job}), so you
+     * can change it there: the whole expense in its own currency (its amount as typed, "15.00" or "1500" for yen), date
+     * and description, and whether it can be changed. Not in a locked year; and an expense split into parts of your own
+     * keeps its amount and tax year (correct() refuses them), so only its description, or a date in the same year, can
+     * change. Two queries, and none when no cost is an expense.
+     *
+     * @param  list<array<string, mixed>>  $units  CostUnits'
+     * @return array<string, array{id:int, amount:string, currency:string, date:string, description:string, editable:bool, amount_editable:bool, why:?string}>
+     */
+    public static function forCosts(array $units): array
+    {
+        $ids = [];
+        foreach ($units as $u) {
+            if (in_array($u['kind'] ?? null, ['cost', 'credit'], true) && preg_match('/^exp:(\d+)#/', (string) $u['ref'], $m)) {
+                $ids[(string) $u['ref']] = (int) $m[1];
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+        $expenses = ManualExpense::query()->with('allocations')->whereKey(array_values(array_unique($ids)))->get()->keyBy('id');
+        $locked = TaxYear::query()->whereNotNull('locked_at')->pluck('label')->flip();
+        $out = [];
+        foreach ($ids as $ref => $id) {
+            $e = $expenses[$id] ?? null;
+            if ($e === null) {
+                continue;
+            }
+            $currency = strtoupper((string) ($e->original_currency ?: 'GBP'));
+            $minor = abs((int) ($e->original_currency !== null ? $e->original_amount_minor : $e->amount_pence));
+            $year = UkTaxYear::fromDate($e->spent_on)->label();
+            $split = $e->allocations->isNotEmpty() && self::singleShape($e->allocations, (int) $e->amount_pence) === null;
+            $why = match (true) {
+                isset($locked[$year]) => "Its tax year ({$year}) is locked: unlock it to change this expense.",
+                $split => 'It’s split into parts of your own, so its amount stays: you can change its description, or its date within '.$year.'.',
+                default => null,
+            };
+            $out[$ref] = [
+                'id' => (int) $e->id, 'amount' => (string) BigDecimal::ofUnscaledValue($minor, Money::digits($currency)), 'currency' => $currency,
+                'date' => $e->spent_on->format('Y-m-d'), 'description' => (string) $e->description,
+                'editable' => ! isset($locked[$year]), 'amount_editable' => ! isset($locked[$year]) && ! $split, 'why' => $why,
+            ];
+        }
+
+        return $out;
+    }
+
     /** Whether a tax year is locked. */
     public static function locked(string $label): bool
     {

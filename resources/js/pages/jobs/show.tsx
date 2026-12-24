@@ -983,7 +983,7 @@ function JobCharges({ charges, onOpen }: { charges: CostRow[]; onOpen: (c: CostR
                 );
                 return (
                     <li key={c.ref}>
-                        {c.actions.length > 0 || c.price ? (
+                        {c.actions.length > 0 || c.price || c.expense?.editable ? (
                             <button
                                 type="button"
                                 onClick={() => onOpen(c)}

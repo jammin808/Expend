@@ -5,9 +5,11 @@ namespace App\Domain\Travel;
 use App\Domain\Audit\AuditLog;
 use App\Domain\Intel\Provenance;
 use App\Domain\Intel\Vetoes;
+use App\Domain\Jobs\JobCostRule;
 use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Matching\OwnAccounts;
 use App\Models\Account;
+use App\Models\Allocation;
 use App\Models\BankTransaction;
 use App\Models\Category;
 use App\Models\TaxYear;
@@ -15,6 +17,7 @@ use App\Models\TravelItem;
 use App\Models\Veto;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -146,9 +149,15 @@ final class TravelMatcher
      * payment is replaced by this later decision of yours, even when it's confirmed: a rule that confirms on its own
      * (a learned "always do this"), or a suggestion you accepted. The change is in the payment's history.
      *
-     * @return string what happened to the payment, for the message you see
+     * $by 'system': Expend applying your rule that a cost on a job is a business expense (Jobs\JobCostRule, its
+     * backfill), never a choice of its own. Its payment is then written as an automatic decision you allowed ('policy',
+     * confirmed, method jobs.business), never over a decision you made or confirmed, and the stay's history names Expend
+     * with $reason.
+     *
+     * @return string what happened to the payment, for the message you see ('refused': $by 'system' and the payment
+     *                is someone else's to decide)
      */
-    public function decide(TravelItem $item, string $decision, ?int $jobId, ?int $businessNights, ?string $note): string
+    public function decide(TravelItem $item, string $decision, ?int $jobId, ?int $businessNights, ?string $note, string $by = 'you', ?string $reason = null, bool $leavePayment = false): string
     {
         $nights = count($item->nights());
         $businessNights = $decision === 'mixed' ? max(1, min($nights - 1, (int) $businessNights)) : null;
@@ -157,9 +166,13 @@ final class TravelMatcher
             throw new \RuntimeException("Its payment is in a locked tax year ({$payment->tax_year}). Unlock the year to change it.");
         }
 
-        $outcome = DB::transaction(function () use ($item, $decision, $jobId, $businessNights, $note, $nights, $payment) {
+        $outcome = DB::transaction(function () use ($item, $decision, $jobId, $businessNights, $note, $nights, $payment, $by, $reason, $leavePayment) {
             $outcome = 'none';
-            if ($payment && $decision === 'client_booked') {
+            $existing = $payment?->allocations()->get();
+            if ($payment && $leavePayment) {
+                // The caller decides the payment itself (Jobs\JobCostRule: a share of your own on it is kept).
+                $outcome = 'kept';
+            } elseif ($payment && $decision === 'client_booked') {
                 // Booked and paid by the client: the payment isn't this stay's. Take back any automatic suggestion:
                 // the matcher withdraws its own suggestion (your decision is the stay's, recorded below).
                 if ($payment->allocations()->get()->every(fn ($a) => ! $a->is_manual && $a->confirmed_at === null) && ! $this->isLocked($payment)) {
@@ -169,8 +182,9 @@ final class TravelMatcher
                 // Remembered, so that payment is never found for it again (if you reopen the stay, say).
                 Vetoes::record('travel_payment', 'travel:'.$item->id, 'tx:'.$payment->id, reasonCode: 'client_booked');
                 $outcome = 'unlinked';
-            } elseif ($payment && $payment->allocations()->get()->contains(fn ($a) => $a->is_manual)) {
-                // Only a decision you made on the payment itself is kept (see above).
+            } elseif ($payment && $existing->contains(fn ($a) => $a->is_manual) && ! self::stayWrote($item, $existing) && ! JobCostRule::wroteForLink($item, $payment, $existing)) {
+                // Only a decision you made on the payment itself is kept (see above): not what this stay's own decision
+                // wrote on it, nor what linking it to a job wrote (Jobs\JobCostRule), which your later decision replaces.
                 $outcome = 'kept';
             } elseif ($payment) {
                 $kind = match ($decision) {
@@ -178,15 +192,32 @@ final class TravelMatcher
                 };
                 $lines = $this->lines($item, $payment->amount_pence, $kind, $jobId, $businessNights ?? $nights,
                     $decision === 'recharge' ? 'Recharged to the client' : $note);
-                $this->writer->decide($payment, $lines, 'you', true, $this->summary($item).': '.(TravelItem::DECISIONS[$decision] ?? $decision));
-                $outcome = 'applied';
+                if ($by === 'you') {
+                    $this->writer->decide($payment, $lines, 'you', true, $this->summary($item).': '.(TravelItem::DECISIONS[$decision] ?? $decision));
+                    $outcome = 'applied';
+                } else {
+                    // Your rule, applied by Expend: an automatic decision you allowed, replacing only automatic suggestions,
+                    // and what this stay's own earlier decision wrote on its payment (the stay is being decided again).
+                    if ($existing->contains(fn ($a) => $a->is_manual || $a->confirmed_at !== null) && self::stayWrote($item, $existing)) {
+                        $this->writer->clear($payment, $reason ?? $this->summary($item), $by);
+                    }
+                    $done = $this->writer->decide($payment, $lines, 'policy', true, $reason ?? $this->summary($item), null,
+                        new Provenance('jobs.business', ['travel:'.$item->id, $jobId ? 'job:'.$jobId : null]), true);
+                    $outcome = $done ? 'applied' : 'refused';
+                }
             }
 
             $item->fill([
                 'decision' => $decision, 'work_job_id' => $decision === 'personal' ? $jobId : ($jobId ?? $item->work_job_id), 'job_linked_by' => 'you',
                 'business_nights' => $businessNights, 'decided_at' => now(), 'note' => $note,
             ])->save();
-            AuditLog::record('travel.decided', $item, null, ['decision' => $decision, 'job_id' => $jobId, 'business_nights' => $businessNights, 'note' => $note, 'payment' => $outcome]);
+            AuditLog::record('travel.decided', $item, null, ['decision' => $decision, 'job_id' => $jobId, 'business_nights' => $businessNights, 'note' => $note, 'payment' => $outcome],
+                $by === 'you' ? null : $reason, $by === 'you' ? null : $by);
+            if ($by === 'you' && $decision === 'personal' && $item->work_job_id !== null) {
+                // Personal, yet on a job: yours to keep, and listed for you as a possible mismatch (a cost on a job is
+                // a business expense, your rule).
+                JobCostRule::flag('travel:'.$item->id, (int) $item->work_job_id, 'personal', JobCostRule::travelWords($item));
+            }
 
             return $outcome;
         });
@@ -397,7 +428,21 @@ final class TravelMatcher
         return $lines;
     }
 
-    private function summary(TravelItem $item): string
+    /**
+     * Whether a payment's lines you made or confirmed are what this stay's own decision wrote on it (decide(): its
+     * reason starts with the stay in words), rather than a decision you made on the payment itself.
+     *
+     * @param  Collection<int, Allocation>  $allocations
+     */
+    public static function stayWrote(TravelItem $item, Collection $allocations): bool
+    {
+        $decided = $allocations->filter(fn ($a) => $a->is_manual || $a->confirmed_at !== null);
+        $prefix = self::summary($item).': ';
+
+        return $decided->isNotEmpty() && $decided->every(fn ($a) => $a->decided_by === 'you' && str_starts_with((string) $a->reason, $prefix));
+    }
+
+    private static function summary(TravelItem $item): string
     {
         $when = $item->kind === 'hotel'
             ? count($item->nights()).' night'.(count($item->nights()) === 1 ? '' : 's').' from '.$item->starts_on->format('j M Y')

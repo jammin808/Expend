@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input';
 import { day, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { type SharedData } from '@/types';
-import { type CostChipKey, type CostPrice, type CostRow } from '@/types/clients';
+import { type CostChipKey, type CostExpense, type CostPrice, type CostRow } from '@/types/clients';
 import { Link, router } from '@inertiajs/react';
 import { useId, useState } from 'react';
 
@@ -187,6 +187,143 @@ function PriceBox({ cost, onSaved }: { cost: CostRow; onSaved: () => void }) {
 }
 
 /**
+ * A hand-added expense on its cost sheet: Change it (its amount, date and description), audited as yours. The job's
+ * totals follow, and so does its draft invoice, unless you typed that line's amount yourself. Not in a locked year;
+ * one split into parts of your own keeps its amount. A bank line never comes here: its amount is the bank's.
+ */
+function ExpenseBox({ expense, onSaved }: { expense: CostExpense; onSaved: () => void }) {
+    const uid = useId();
+    const [form, setForm] = useState<{ amount: string; spent_on: string; description: string } | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [problem, setProblem] = useState<string | null>(null);
+    const symbol = expense.currency === 'GBP' ? '£' : expense.currency;
+    const save = () => {
+        if (!form) return;
+        setBusy(true);
+        setProblem(null);
+        router.patch(
+            `/expenses/${expense.id}`,
+            { ...form, amount: expense.amount_editable ? form.amount : '' },
+            {
+                preserveScroll: true,
+                onSuccess: (page) => {
+                    const error = (page.props as unknown as SharedData).flash?.error;
+                    if (error) setProblem(error);
+                    else {
+                        setForm(null);
+                        onSaved();
+                    }
+                },
+                onError: (errors) => setProblem(Object.values(errors)[0] ?? 'That didn’t save. Try again.'),
+                onFinish: () => setBusy(false),
+            },
+        );
+    };
+
+    if (form === null) {
+        return (
+            <div className="space-y-2 rounded-lg border p-3">
+                <p className="text-muted-foreground text-xs">An expense you added.{expense.why ? ` ${expense.why}` : ''}</p>
+                {expense.editable && (
+                    <Button
+                        variant="outline"
+                        className="h-11"
+                        onClick={() => setForm({ amount: expense.amount, spent_on: expense.date, description: expense.description })}
+                    >
+                        Change it
+                    </Button>
+                )}
+            </div>
+        );
+    }
+
+    return (
+        <form
+            className="space-y-3 rounded-lg border p-3"
+            onSubmit={(e) => {
+                e.preventDefault();
+                save();
+            }}
+        >
+            {expense.amount_editable && (
+                <div className="space-y-1.5">
+                    <label className="text-sm font-medium" htmlFor={`${uid}-amount`}>
+                        Amount ({symbol})
+                    </label>
+                    <Input
+                        id={`${uid}-amount`}
+                        className="h-11"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        maxLength={20}
+                        value={form.amount}
+                        onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                    />
+                    <p className="text-muted-foreground text-xs">The whole expense, not only this job’s part.</p>
+                </div>
+            )}
+            <div className="space-y-1.5">
+                <label className="text-sm font-medium" htmlFor={`${uid}-date`}>
+                    Date paid
+                </label>
+                <Input
+                    id={`${uid}-date`}
+                    type="date"
+                    className="h-11"
+                    value={form.spent_on}
+                    onChange={(e) => setForm({ ...form, spent_on: e.target.value })}
+                />
+            </div>
+            <div className="space-y-1.5">
+                <label className="text-sm font-medium" htmlFor={`${uid}-what`}>
+                    What it was
+                </label>
+                <Input
+                    id={`${uid}-what`}
+                    className="h-11"
+                    maxLength={500}
+                    value={form.description}
+                    onChange={(e) => setForm({ ...form, description: e.target.value })}
+                />
+            </div>
+            <p className="text-muted-foreground text-xs">
+                The job’s totals follow, and its draft invoice too, unless you typed that line’s amount yourself.
+            </p>
+            <div className="flex flex-wrap gap-2">
+                <Button type="submit" className="h-11" disabled={busy}>
+                    Save
+                </Button>
+                <Button type="button" variant="outline" className="h-11" disabled={busy} onClick={() => setForm(null)}>
+                    Cancel
+                </Button>
+            </div>
+            {problem && (
+                <p className="text-sm text-rose-700 dark:text-rose-400" role="alert">
+                    {problem}
+                </p>
+            )}
+        </form>
+    );
+}
+
+/**
+ * "Business: it's on Spring tour", for a cost on a job (your rule: a cost on a job is a business expense). A payment
+ * Expend only suggested for the job isn't decided yet, so it says so.
+ */
+export function businessWords(c: CostRow): string | null {
+    if (!c.job_title || !['cost', 'credit', 'booking'].includes(c.kind)) return null;
+    if (c.kind !== 'booking' && !c.confirmed) return `Suggested for ${c.job_title}, not decided yet.`;
+    return `Business: it’s on ${c.job_title}.`;
+}
+
+/** What to do to change it: open the payment (or the expense you added), or the stay on Stays and travel. */
+function changeWords(c: CostRow, payment: { source: 'bank' | 'manual' } | null): string {
+    if (!payment) return 'To change that, open Stays and travel and take it off the job.';
+    const what = payment.source === 'manual' ? 'the expense' : 'the payment';
+    return c.kind !== 'booking' && !c.confirmed ? `To accept it or change it, open ${what}.` : `To change that, open ${what}.`;
+}
+
+/**
  * One cost's choices: Charge to Acme (it goes on their next draft), Not charged, Charged another way… (with a note),
  * Claimed (on their expense form), back to the usual arrangement, and Open the payment. Only what fits where it stands
  * is offered (the server's list). "Charge to" is only ever the job's own paying client.
@@ -252,11 +389,17 @@ export function CostSheet({
                             {cost.note && <span className="text-muted-foreground">{cost.note}</span>}
                         </p>
                         {note === null && cost.price && <PriceBox key={cost.ref} cost={cost} onSaved={close} />}
+                        {note === null && businessWords(cost) && (
+                            <p className="text-sm">
+                                {businessWords(cost)} <span className="text-muted-foreground">{changeWords(cost, payment)}</span>
+                            </p>
+                        )}
+                        {note === null && cost.expense && <ExpenseBox key={cost.ref} expense={cost.expense} onSaved={close} />}
                         {note === null && payment && (
                             <p className="text-muted-foreground text-xs">
                                 {payment.source === 'bank'
                                     ? 'From your bank, so its amount can’t change. To change how much of it is for this job, open the payment.'
-                                    : 'An expense you added. To change how much of it is for this job, open it.'}
+                                    : 'To change how much of it is for this job, open it.'}
                             </p>
                         )}
                         {note === null ? (

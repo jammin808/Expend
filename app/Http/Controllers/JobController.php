@@ -20,6 +20,7 @@ use App\Domain\Jobs\JobStatus;
 use App\Domain\Jobs\JobTimeline;
 use App\Domain\Jobs\PoRequests;
 use App\Domain\Jobs\PoStatus;
+use App\Domain\Ledger\ManualExpenses;
 use App\Domain\Matching\OwnAccounts;
 use App\Domain\Tax\MileageCalculator;
 use App\Domain\Todo\Fingerprints;
@@ -218,8 +219,10 @@ class JobController extends Controller
         $units = [...CostUnits::forJob($job), ...CostUnits::work($job)];
         $statuses = ChargeStatus::for($units);
         $prices = TravelPrices::forCosts($units);
+        // A hand-added expense can be changed from its sheet (its amount, date and description: ManualExpenses::correct).
+        $expenses = ManualExpenses::forCosts($units);
 
-        return collect($units)->filter(fn (array $u) => isset($statuses[$u['ref']]))->map(function (array $u) use ($statuses, $prices) {
+        return collect($units)->filter(fn (array $u) => isset($statuses[$u['ref']]))->map(function (array $u) use ($statuses, $prices, $expenses, $job) {
             $s = $statuses[$u['ref']];
 
             // A booking with no price shows as "No price", never £0.00; its sheet lets you set one (TravelPrices).
@@ -227,7 +230,7 @@ class JobController extends Controller
                 'description' => $u['description'], 'date' => $u['date'], 'currency' => $u['currency'], 'amount_minor' => isset($u['flags']['no_amount']) ? null : $u['amount_minor'],
                 'quantity' => $u['quantity'], 'status' => $s['status'], 'reason' => $s['reason'], 'note' => $s['note'], 'chip' => ChargeStatus::chip($s['status']),
                 'tick' => $s['tick'], 'actions' => $u['kind'] === 'work' ? [] : ChargeStatus::actions($s), 'price' => $prices[$u['ref']] ?? null,
-                'confirmed' => ($u['confirmed'] ?? null) === true];
+                'confirmed' => ($u['confirmed'] ?? null) === true, 'expense' => $expenses[$u['ref']] ?? null, 'job_title' => $job->title];
         })->values()->all();
     }
 

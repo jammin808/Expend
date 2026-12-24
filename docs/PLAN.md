@@ -1581,6 +1581,34 @@ calendar** and its three codes, and the two calendar health items (`health.own_c
 to-do page says so ("The same list, except items from your calendar, comes to Telegram each Monday"). The older
 `health.calendar` (the calendar not read for two hours) still reaches Telegram as it did before stage C.
 
+**A cost on a job is a business expense (your rule, Dec 2026).** Linking a cost to a job yourself, or accepting a link
+Expend suggested, makes it a business expense on that job at once, audited as yours (`Jobs\JobCostRule`): a bank line
+or hand-added expense found for the job, a stay or journey, a receipt (with the cost its phone entry was added as).
+Part business and "Booked and paid by the client" stay as you chose, only gaining the job. A link Expend only suggests
+changes nothing until you accept it. Taking it off the job puts it back as it was before the link (undecided, the
+suggestion it had, or your personal decision), remembered in `job_link_restores`, unless you've changed it since. A
+locked tax year never changes: a payment there is refused, a stay is linked but left as it was and listed for you. A
+hotel stay with nights away from the job's days is left for you to say how many were for work. Money in, transfers,
+loans and tax are never made a cost. The cost sheet says "Business: it's on {job}." and how to change it (a payment
+Expend only suggested says "Suggested for {job}, not decided yet."). A part-business share stays only when it's a
+decision (yours, or a rule's you allowed); one Expend only suggested becomes all business. Moving a stay to another
+job moves its payment with it. If you later decide a linked stay, payment or expense personal while it's on the job,
+that stands (on the stay's payment too) and it's listed for you as a possible mismatch. A receipt in a locked year is
+linked but its cost is left and listed; taking a receipt off a job takes its cost off too when the link put it there.
+
+Costs linked before the rule are switched once by the `job_business` backfill (hourly until done; by hand
+`ledger:job-business`, a dry run, `--apply`): audited as Expend's (actor `system`) with the reason naming your rule.
+It covers stays and journeys (also ones decided personal before the link, with their payment) and the costs tied to
+receipts you linked. It leaves locked years, part business, client-paid, and costs you marked personal (or "not a
+business cost" on the phone) after linking them, and lists those on the to-do list under "Records to tidy" as possible mismatches, until
+they're a business expense, off the job, or marked not relevant (docs/intelligence-cycle.md 3.5, 4.8).
+
+**Hand-added expenses are edited on the cost sheet** (job or client page): amount, date and description, audited
+(`manual_expense.corrected`). The job's totals, the year's figures and its draft invoice follow (a line whose amount
+you typed yourself stays). Refused in a locked year, or for a date that moves it into one; one split into parts of
+your own keeps its amount and tax year; a minus or a date in the future is refused. A covered or invoiced cost still
+opens to change it. Bank lines stay as the bank has them.
+
 **Not built** (owner decisions or later): credit notes and automatic credits; disbursements; VAT on invoices; a VAT
 watch on supplies made; the claim pack; Expend learning an arrangement by itself; converting costs into another
 currency for a foreign invoice (they're listed unpriced); receipts attached to invoice emails; statutory interest;

@@ -1093,7 +1093,10 @@ final class AssistantTools
                 $lineClient = IncomeClient::resolve((int) $g['client_id']);
             }
             $lines[] = $deduction ? Lines::deduction($pence, $categoryId, $jobId, $lineClient) : [
-                'kind' => $kind, 'category_id' => in_array($kind, Allocation::NEEDS_CATEGORY, true) ? $categoryId : null, 'work_job_id' => $jobId,
+                // Only a business line goes on a job: a cost on a job is a business expense (Jobs\JobCostRule), so the
+                // assistant never proposes a personal line (or a transfer) carrying one.
+                'kind' => $kind, 'category_id' => in_array($kind, Allocation::NEEDS_CATEGORY, true) ? $categoryId : null,
+                'work_job_id' => in_array($kind, Allocation::NEEDS_CATEGORY, true) ? $jobId : null,
                 'invoice_id' => $invoiceId === null ? null : (int) $invoiceId,
                 'client_id' => in_array($kind, ['business_income', 'business_expense'], true) ? $lineClient : null,
                 'amount_pence' => $sign * $pence, 'business_use_pct' => in_array($kind, Allocation::NEEDS_CATEGORY, true) ? 100 : null, 'note' => null,

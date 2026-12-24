@@ -60,6 +60,12 @@ use Throwable;
  */
 final class JobFinder
 {
+    /**
+     * What your rule did to the cost when you last linked a stay, journey or receipt here, when there's something to
+     * say ("2023-24 is locked, so it stays personal"): for the message you see (Jobs\JobCostRule).
+     */
+    public ?string $costNote = null;
+
     /** The lock ledger:find-jobs, FindJobs and the cycle's relate.jobs share, and how long it's held at most. */
     public const LOCK = 'intel:jobfinder';
 
@@ -702,6 +708,7 @@ final class JobFinder
             return false;
         }
         $before = ['work_job_id' => $document->work_job_id, 'job_linked_by' => $document->job_linked_by];
+        $this->costNote = null;
         DB::transaction(function () use ($document, $job, $by, $attachments, $why, $before, $reason) {
             DocumentReader::relink($document, $job?->id, $by, $attachments);
             AuditLog::record('document.job_linked', $document, $before, ['work_job_id' => $job?->id, 'job_linked_by' => $job ? $by : null],
@@ -710,9 +717,26 @@ final class JobFinder
                 ($why ?? new Provenance('jobs.document', ['doc:'.$document->id, $job ? 'job:'.$job->id : null]))
                     ->recordLink('document_job', 'doc:'.$document->id, $job ? 'job:'.$job->id : null);
             }
+            if ($by === 'you') {
+                // A receipt you link is its cost's link too: a business expense on the job (Jobs\JobCostRule).
+                $this->costNote = self::afterDocumentLink($document, $before['work_job_id'] ? (int) $before['work_job_id'] : null, $job);
+            }
         });
 
         return true;
+    }
+
+    /**
+     * Your rule after you link a document (or take it off a job): the cost a receipt is tied to follows it (Jobs\JobCostRule).
+     * For any of the ways you link one (here, or the document's own page).
+     */
+    public static function afterDocumentLink(Document $document, ?int $wasJob, ?WorkJob $job): ?string
+    {
+        $rule = app(JobCostRule::class);
+        $off = $wasJob !== null && $wasJob !== $job?->id ? $rule->unlinkedDocument($document, $wasJob) : null;
+        $on = $job ? $rule->linkedDocument($document, $job) : null;
+
+        return trim(($off ?? '').' '.($on ?? '')) ?: null;
     }
 
     /**
@@ -774,7 +798,9 @@ final class JobFinder
      */
     public function linkTravel(TravelItem $item, ?WorkJob $job, string $by, ?Provenance $why = null, ?string $reason = null, ?Closure $refuse = null): void
     {
-        $changed = DB::transaction(function () use ($item, $job, $by, $why, $reason, $refuse) {
+        $this->costNote = null;
+        $was = null;
+        $changed = DB::transaction(function () use ($item, $job, $by, $why, $reason, $refuse, &$was) {
             // Read again under its lock, after the audit head (the one lock order every audited writer takes), so the
             // checks go by the stay as it is now: a link you made a moment ago is never written over by automation.
             AuditLog::lockHead();
@@ -786,11 +812,25 @@ final class JobFinder
                 throw new ChangedSince;
             }
             $before = $item->only(['work_job_id', 'job_linked_by']);
+            $was = $before['work_job_id'] ? (int) $before['work_job_id'] : null;
             $item->update(['work_job_id' => $job?->id, 'job_linked_by' => $job ? $by : ($by === 'you' ? 'you' : null)]);
             AuditLog::record('travel.job_linked', $item, $before, $item->only(['work_job_id', 'job_linked_by']), $reason, self::actor($by));
             if ($by !== 'you') {
                 ($why ?? new Provenance('jobs.travel', ['travel:'.$item->id, $job ? 'job:'.$job->id : null]))
                     ->recordLink('travel_job', 'travel:'.$item->id, $job ? 'job:'.$job->id : null);
+            }
+            if ($by === 'you') {
+                // Your link makes it a business expense on the job; taking it off puts it back as it was (Jobs\JobCostRule).
+                $rule = app(JobCostRule::class);
+                if ($job) {
+                    // Moved from another job: its payment's lines there move with it.
+                    $moved = $was !== null && $was !== (int) $job->id ? $rule->movedTravel($item, $was, $job) : null;
+                    $linked = $rule->linkedTravel($item, $job);
+                    $this->costNote = $linked ?? $moved;
+                } elseif ($was !== null) {
+                    $this->costNote = $rule->unlinkedTravel($item, $was);
+                }
+                $item->refresh();
             }
 
             return true;

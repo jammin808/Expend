@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Domain\Clients\ClientIds;
 use App\Domain\Intel\Vetoes;
 use App\Domain\Invoices\InvoicePayments;
+use App\Domain\Jobs\JobCostRule;
 use App\Domain\Ledger\AllocationWriter;
 use App\Domain\Ledger\DecisionService;
 use App\Domain\Ledger\RuleLearner;
@@ -73,6 +74,10 @@ class DecisionController extends Controller
         $data = $request->validate($this->rules(), self::MESSAGES);
         $item = $this->find($source, $id);
         $result = $this->decisions->apply($data, collect([$item]));
+        if ($result['saved']) {
+            // Personal yet on a job: kept as you said, and listed for you (a cost on a job is a business expense).
+            JobCostRule::flagPersonalOnJob($item->fresh());
+        }
 
         return $this->respond($result, $item instanceof BankTransaction ? $item->merchant_key : null);
     }

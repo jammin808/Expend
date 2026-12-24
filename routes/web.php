@@ -108,6 +108,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('decisions/confirm', [DecisionController::class, 'confirmBulk'])->name('decisions.confirm');
 
     Route::post('expenses', [ManualExpenseController::class, 'store'])->name('expenses.store');
+    // A hand-added expense's amount, date and description, changed from a job's cost sheet (ManualExpenses::correct).
+    Route::patch('expenses/{expense}', [ManualExpenseController::class, 'update'])->whereNumber('expense')->name('expenses.update');
     Route::get('fx/rate', [ManualExpenseController::class, 'rate'])->name('fx.rate');
 
     Route::get('years', [TaxYearController::class, 'index'])->name('years.index');

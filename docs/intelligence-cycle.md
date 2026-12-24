@@ -201,6 +201,7 @@ prefix) for rows written before the method column existed.
 | `rule.learned`, `rule.owner` | `RuleLearner::accept`, `DecisionService::apply` | rule id | rule + `rule.learned` audit event |
 | `travel.match` | `TravelMatcher::suggest` | night verdicts (a stay with no job on any night: all "check", `TravelDays::stayNights`; a train, coach or flight with no job that day near a hotel stay or a station you work at: "check", `TravelDays::journey`, Dec 2026) | matcher + travel reasons |
 | `jobs.calendar_rules`, `jobs.calendar_ai`, `jobs.document`, `jobs.travel`, `jobs.invoice_po`, `jobs.gather` | `JobFinder::linkCalendar/linkDocument/linkTravel/followUp`, `JobGatherer` | `workScore`, margin | `linked_by` rules/ai; "Same PO number as the job" |
+| `jobs.business` **(Dec 2026)** | `TravelMatcher::decide` with actor `system`/`rules` (the `job_business` backfill on your rule: a stay or journey you linked to a job is decided Business, with its payment's lines written as `policy`, `supersede`); your own links go through `JobCostRule` as `you` | n/a | reason "Linked to …: a cost on a job is a business expense (your rule)" |
 | `doc.read`, `travel.read` | `DocumentReader`, `TravelReader` | grounded or not | `documents.extraction_model` |
 | `ai.advisor`, `ai.assistant` | `TransactionAdvisor`, `AssistantTools` `propose_decision` | n/a | ai + reason |
 | `receipt.match` **(new, M4)** | extracted from `TransactionController` (lines 133-145) | amount, days apart | n/a |
@@ -241,6 +242,12 @@ prefix) for rows written before the method column existed.
   `price_with_id` (nullable, the journey on the same order whose price covers this one; null on delete) and `card`
   (string(60), the card type the email names). Additive: the release before runs on it unchanged; `down` drops them.
   Prices for journeys saved before are filled by the `travel_prices` backfill (section 3.5), never in the migration.
+- **Job costs (Dec 2026).** `2026_12_29_000001_create_job_link_restores.php` adds `job_link_restores`: what a cost
+  was before linking it to a job made it a business expense (`Jobs\JobCostRule`), so taking it off the job puts it
+  back. One row per cost and job (`subject_ref` `tx:`/`exp:`/`travel:`, `work_job_id`, `before`, `after` as text JSON,
+  `by`). It counts only while the cost still says what the rule wrote (`after`), so it never becomes a second record
+  of a decision; the audit log keeps every change. Additive; `down` drops it. Costs linked before are handled by the
+  `job_business` backfill (section 3.5), never in the migration.
 - **Every new timestamp column is nullable and set in code** (stage M, 17 Dec 2026). On MariaDB with
   `explicit_defaults_for_timestamp` off, a table's first NOT NULL `TIMESTAMP` becomes `ON UPDATE CURRENT_TIMESTAMP`,
   so updating a row would rewrite it (a run's `started_at` when it finishes). Stage M's migrations follow these rules:
@@ -607,6 +614,7 @@ act records live in the audit `after` payload, so no further audit columns are n
 | `findings` | M3 | Sets `code`, `subject_ref`, `scope_ref` and `direction` from the key prefix (the table in 4.4, the same parsing as migration `2026_11_29_000901`). `state` comes from `resolved_at`/`resolution`. Writes a `detected` event at `first_seen_at` and a closing event at `resolved_at`. Unparsable keys stay null. |
 | `allocations.confirmed_by` | M6 | Set where `decided_by = you` (`you`), or `decided_by = rule` confirmed when it was made (`confirmed_at = created_at`, with no later `allocation.confirmed` event) (`rule`). A rule's suggestion confirmed later stays null: the tap may have been yours. Everything else stays null. `method` is not backfilled: the `Methods` legacy recogniser reads the reason at query time. |
 | `travel_prices` | Dec 2026 | Journeys with no price (or £0) whose stored email states one: Trainline's "Total amount" (or its order lines and fees) read from the email's text, free, onto the order's first journey, its other journeys marked paid with it (`price_with_id`). Never a price you set (`amount_by` `you`), nor one another email's payment details gave (a different total is noted to check, `travel.price_differs`). A paid-with journey lets go of a payment the matcher found for it (`travel.payment_unlinked`). Audited `travel.priced`, actor system. Keeps its place in settings `travel_prices_backfill_after`. By hand: `ledger:travel-prices` (a dry run; `--apply`). |
+| `job_business` | Dec 2026 | Your rule "a cost linked to a job is a business expense", for what was linked before it (`Jobs\JobBusinessSweep`). Stays and journeys you linked (`job_linked_by` `you`) that are undecided, or decided personal before the link (the last `travel.job_linked` onto the job is later than the last `travel.decided`), are decided Business on the job with their payment: `travel.decided` actor `system`, reason naming your rule; the payment as `allocation.suggested` by `policy` (method `jobs.business`), confirmed. What they were is kept in `job_link_restores`. Never changed, and listed for you in settings `job_costs_to_check` (to-do "Records to tidy", `job_cost:{ref}:j{job}`): a locked year (by the payment's year, else the first day's); a stay you decided personal after linking it, or whose payment you decided personal yourself (what the stay's own personal decision wrote on its payment goes with the stay: cleared as `system`, then written as above); a hotel stay with nights away from the job's days (how many were for work is yours); ledger lines you decided or confirmed as personal (or a transfer, a loan…) that carry a job, unless part business on that job; phone entries on a job you said aren't a business cost; money in never. Receipts you linked (`documents.job_linked_by` `you`): the cost each is tied to (its phone entry's expense or bank line) is made business on the job (`JobCostRule::linkCostBySystem`: `policy`, method `jobs.business`, what it replaces cleared as `system`) when undecided, a suggestion, or personal from before the receipt's link; one you decided personal after the link, a transfer or loan, one needing a category, or in a locked year is listed (with the receipt); one that's a business expense already keeps its job as you set it. Suggestions are left alone. Idempotent: what it changed is never picked again; listing again changes nothing. Keeps its place in settings `job_business_backfill_after`. By hand: `ledger:job-business` (a dry run; `--apply`). |
 | `proposal_outcomes` backtests | M10 | Replays `transfer.pair`, `suggest.hmrc` and `suggest.invoice` over the owner's catch-up decisions (`allocation.decided` with an empty `before`, actor `you`), using only inputs created before the decision. |
 
 ---
@@ -1146,6 +1154,61 @@ lines (`invoice.rollback_prepared`, as `policy`). Issued invoices aren't touched
 shown (`lines_version`, `seen_up_to`: a stale press gets 409 with the sheet again), and confirms ticked costs whose
 payments weren't confirmed only from the issue sheet, each bound to its payment's whole split (`SourceState`), never
 in a locked year.
+
+### 4.8 A cost on a job is a business expense (your rule, Dec 2026)
+
+Your rule, in `Jobs\JobCostRule`: when **you** link a cost to a job, or accept a link Expend suggested, it becomes a
+business expense on that job at once, audited as yours. Every path goes through it: a payment or income found for the
+job (`JobGatherer::accept`, refused for money in, a transfer, a loan or tax, and for a payment on another job), a stay
+or journey (`JobFinder::linkTravel` by you: the Details and Timeline tabs, an accepted possible job, a proposal on
+`/intel`), a receipt (`JobFinder::linkDocument` by you, and the document's own job picker: the expense or bank line
+its phone entry was added as). Quick-add expenses with a job are already business expenses.
+
+- **What it writes.** Undecided, a suggestion, or personal: one business line (`AllocationWriter::lines`, 100%) on the
+  job, its category from what Expend knows (a stay's kind, `Categoriser::preview`, then the travel names in
+  `Suggester::TRAVEL_PATTERNS`); with none, it's refused with "Pick a category for it first". A stay or journey is
+  decided Business (`TravelMatcher::decide`), and its payment with it. Already business with no job: the job is put on
+  its business lines. **Part business and booked by the client stay as you chose**: only the job is added.
+- **A link Expend only suggests changes nothing**: rules and AI links (`by` rules/ai), found payments not yet
+  accepted, and travel suggestions write no confirmed line.
+- **Taking it off** puts it back as it was (`job_link_restores`): undecided again (the matcher suggests again), the
+  suggestion it had, or your personal decision, audited with the reason "Taken off …: back to how it was before it
+  was linked". Only while it still says what linking wrote: anything you changed since stands, and only the job
+  comes off.
+- **Locked years never change.** Your link on a payment in a locked year is refused, as any change there; a stay in a
+  locked year is linked but its classification is left, and it's listed for you (to-do "Records to tidy").
+- **A hotel stay with nights away from the job's days** (`TravelDays::stayNights`) is left undecided and listed: how
+  many nights were for work is yours to say.
+- **Hand-added expenses** can be changed from the job's (or client's) cost sheet: amount, date and description
+  (`PATCH /expenses/{id}`, `ManualExpenses::correct`, `manual_expense.corrected` as you, reason "Changed on the job's
+  cost sheet"). Refused in a locked year (the one it's in or the one a new date moves it to); one split into parts of
+  your own keeps its amount and tax year. Its lines follow, keeping their job, category and share; the drafts it's on,
+  or its jobs' drafts, are synced (`InvoiceDraftSync`). A bank line's amount never changes.
+- **The cost sheet says so**: "Business: it's on {job}." with how to change it (open the payment or the expense, or
+  Stays and travel); a payment Expend only suggested for the job says "Suggested for {job}, not decided yet."
+- **Review fixes (Dec 2026).**
+  - *Shares.* A part-business share is kept only when it's a decision (yours, or confirmed: a rule's you allowed),
+    also on a stay's payment (the stay is decided with `leavePayment`, the payment goes through `linkCost`). A share
+    Expend only suggested becomes all business on the job. A refund suggestion linked and taken off is a suggestion
+    again (undecided), never left confirmed.
+  - *Remembered for every change.* `linkCost` keeps a `job_link_restores` row whenever it changed the lines (also when
+    it only added the job), so taking a receipt off puts its cost back. `unlinkCost` returns `restored`, `changed`
+    (changed since: the caller takes the job off, keeping the rest; a receipt's cost comes off with it), `locked`
+    (nothing changes, the row is kept for when the year is open) or `none`. A suggestion accepted by linking leaves no
+    veto when only the job was added, and taking it off lifts any veto it recorded (`Vetoes::liftSinceLastDecision`),
+    so it can be suggested again. A rule's decision comes back as the rule's (`decided_by` rule, its rule id).
+  - *Moving a stay* to another job (`JobCostRule::movedTravel`) moves its payment's decided lines on the first job
+    with it ("Moved with … from A to B", as you), and its restore rows; a locked year keeps them and lists it.
+  - *Your later decision on Stays and travel* applies to its payment: `TravelMatcher::decide` keeps a payment only for
+    a decision you made on the payment itself, not what the stay's own decision wrote (`stayWrote`: its reason starts
+    with the stay in words) nor what linking wrote (`JobCostRule::wroteForLink`). "Personal" on a stay that's on a job
+    is kept and listed (CHECK, why personal); so is a payment or hand-added expense you decide (or add) as personal
+    with a job (`JobCostRule::flagPersonalOnJob`, from the decision form and the expense form).
+  - *Receipts in a locked year* (and ones needing a category, or money in) are listed, with the receipt (`doc`): open
+    while the receipt is on the job and its cost isn't a business expense there. Confirming a job a rule or the AI
+    suggested for a receipt, on its page, applies the rule.
+  - *Editing a hand-added expense* refuses a minus ("Type the amount you paid, without a minus") and a date in the
+    future. A covered or invoiced cost row opens its sheet when its expense can be changed.
 
 ---
 

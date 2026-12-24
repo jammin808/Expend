@@ -373,7 +373,7 @@ class JobTimelineReviewFixesTest extends TestCase
         $action = $this->timeline($job)['rows']['travel:'.$stay->id]['actions'][0];
         $this->assertSame(['link_travel', null], [$action['kind'], $action['seen_job_id']]);
         $this->visit('POST', "/jobs/{$other->id}/links", ['type' => 'travel', 'id' => $stay->id, 'action' => 'link', 'seen_job_id' => null], "/jobs/{$other->id}")
-            ->assertSessionHas('success', 'Linked.');
+            ->assertSessionHas('success', 'Linked. It’s a business expense now.');
 
         $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'travel', 'id' => $action['id'], 'action' => 'link', 'seen_job_id' => $action['seen_job_id']], "/jobs/{$job->id}")
             ->assertSessionHas('error', AllocationWriter::CHANGED_SINCE_SHOWN);
@@ -431,7 +431,7 @@ class JobTimelineReviewFixesTest extends TestCase
             "/jobs/{$job->id}")->assertSessionHas('success', 'Linked.');
         $this->assertSame($job->id, $this->linkedTo($free));
         $this->visit('POST', "/jobs/{$job->id}/links", ['type' => 'travel', 'id' => $stay->id, 'action' => 'link', 'seen_job_id' => null], "/jobs/{$job->id}")
-            ->assertSessionHas('success', 'Linked.');
+            ->assertSessionHas('success', 'Linked. It’s a business expense now.');
         $this->assertSame([$job->id, 'you'], [$stay->fresh()->work_job_id, $stay->fresh()->job_linked_by]);
     }
 
@@ -473,7 +473,7 @@ class JobTimelineReviewFixesTest extends TestCase
 
         // The Details tab's stays: Link (seen none: only free ones are offered) and Unlink (seen this job).
         $hotel = $this->stay(null, '2026-12-01', '2026-12-03');
-        $post($job, $travel($hotel, 'link', null))->assertSessionHas('success', 'Linked.');
+        $post($job, $travel($hotel, 'link', null))->assertSessionHas('success', 'Linked. It’s a business expense now.');
         $this->assertSame($job->id, $hotel->fresh()->work_job_id);
         $post($job, $travel($hotel, 'unlink', $job->id))->assertSessionHas('success', 'Unlinked.');
         $this->assertNull($hotel->fresh()->work_job_id);
@@ -485,7 +485,7 @@ class JobTimelineReviewFixesTest extends TestCase
         $post($job, ['type' => 'calendar', 'key' => $a['key'], 'date' => $a['date'], 'action' => 'link', 'seen_job_id' => $a['seen_job_id']])->assertSessionHas('success', 'Linked.');
         $this->assertSame($job->id, $this->linkedTo($lunch));
         $a = $timeline['travel:'.$hotel->id]['actions'][0];
-        $post($job, ['type' => 'travel', 'id' => $a['id'], 'action' => 'link', 'seen_job_id' => $a['seen_job_id']])->assertSessionHas('success', 'Linked.');
+        $post($job, ['type' => 'travel', 'id' => $a['id'], 'action' => 'link', 'seen_job_id' => $a['seen_job_id']])->assertSessionHas('success', 'Linked. It’s a business expense now.');
         $this->assertSame($job->id, $hotel->fresh()->work_job_id);
 
         // The calendar page's "Not part of this job" (seen: the job it shows the entry on), on that job's address.
@@ -500,7 +500,7 @@ class JobTimelineReviewFixesTest extends TestCase
         $post($other, $cal($call, 'unlink', $other->id))->assertSessionHas('success', 'Unlinked.');
         $this->assertNull($this->linkedTo($call));
         $train = $this->stay(null, '2026-12-02', '2026-12-02', ['kind' => 'train', 'provider' => 'Avanti', 'place' => 'Leeds', 'destination' => 'London']);
-        $post($other, $travel($train, 'link', null))->assertSessionHas('success', 'Linked.');
+        $post($other, $travel($train, 'link', null))->assertSessionHas('success', 'Linked. It’s a business expense now.');
         $post($job, $travel($train, 'link', null))->assertSessionHas('error', AllocationWriter::CHANGED_SINCE_SHOWN);
         $post($other, $travel($train, 'unlink', $other->id))->assertSessionHas('success', 'Unlinked.');
         $this->assertNull($train->fresh()->work_job_id);
@@ -510,7 +510,7 @@ class JobTimelineReviewFixesTest extends TestCase
             'bill_to_name' => 'Acme Events']);
         $booking = collect($this->getJson("/invoices/{$invoice->id}/costs")->assertOk()->json('bookings'))->firstWhere('id', $train->id);
         $this->assertNull($booking['on_job_id']);
-        $post($job, $travel($train, 'link', $booking['on_job_id']))->assertSessionHas('success', 'Linked.');
+        $post($job, $travel($train, 'link', $booking['on_job_id']))->assertSessionHas('success', 'Linked. It’s a business expense now.');
         $this->assertSame($job->id, $train->fresh()->work_job_id);
     }
 

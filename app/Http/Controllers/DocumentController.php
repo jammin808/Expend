@@ -146,8 +146,16 @@ class DocumentController extends Controller
         if (! empty($data['kind']) && ! in_array($data['kind'], ['bank_statement', $document->kind], true) && self::imported($document)) {
             return back()->with('error', 'Lines from this statement are imported. Undo the import on the Imports page first.');
         }
+        $costNote = null;
         if ($request->has('work_job_id')) {
             DocumentReader::relink($document, $data['work_job_id'], 'you');
+            // A receipt's cost goes with it: a business expense on the job, or back as it was (Jobs\JobCostRule).
+            $was = $before['work_job_id'] ? (int) $before['work_job_id'] : null;
+            $now = $data['work_job_id'] ? WorkJob::query()->find((int) $data['work_job_id']) : null;
+            // Also when you confirm the job a rule or the AI suggested for it: that's your link now.
+            if ($was !== ($now?->id) || ($now !== null && $before['job_linked_by'] !== 'you')) {
+                $costNote = JobFinder::afterDocumentLink($document->fresh(), $was, $now);
+            }
         }
         if (! empty($data['kind']) && isset(Document::KINDS[$data['kind']])) {
             $was = $document->kind;
@@ -167,7 +175,7 @@ class DocumentController extends Controller
         }
         AuditLog::record('document.updated', $document, $before, $data);
 
-        return back()->with('success', 'Saved.');
+        return back()->with('success', 'Saved.'.($costNote ? ' '.$costNote : ''));
     }
 
     /** Create a job from what the document says (you check the details first in the form). */

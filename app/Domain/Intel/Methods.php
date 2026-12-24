@@ -57,6 +57,7 @@ final class Methods
         'jobs.travel' => ['matcher', 'heuristic', 'link.travel_job', 1, 'the job finder: a stay or journey on the job’s days', null],
         'jobs.invoice_po' => ['matcher', 'exact', 'link.invoice_job', 1, 'the same PO number as the job', null],
         'jobs.gather' => ['matcher', 'heuristic', 'job.cost', 1, 'the job’s own search: its days, client, venue and PO number', null],
+        'jobs.business' => ['policy', 'rule', 'job.cost', 1, 'your rule: a cost you linked to a job is a business expense', null],
         'doc.read' => ['ai', 'ai_grounded', 'evidence.read', 1, 'a document read with AI, each detail checked against its text', null],
         'travel.read' => ['ai', 'ai_grounded', 'evidence.read', 1, 'a booking email read with AI, each detail checked against its text', null],
         'ai.advisor' => ['ai', 'ai_ungrounded', 'category.ai', 1, 'the AI’s suggestion for waiting payments', null],

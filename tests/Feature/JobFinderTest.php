@@ -120,7 +120,7 @@ class JobFinderTest extends TestCase
         $this->assertSame([$job->id, 'you'], [$doc->fresh()->work_job_id, $doc->fresh()->job_linked_by]);
         $this->assertSame($job->id, CalendarJobLink::query()->where('event_key', $event->key())->value('work_job_id'));
         $this->assertSame([$job->id, 'you'], [$stay->fresh()->work_job_id, $stay->fresh()->job_linked_by]);
-        $this->assertSame([$job->id, 2, 2], [$stay->fresh()->suggestion['job_id'], $stay->fresh()->suggestion['business_nights'], $stay->fresh()->suggestion['nights']], 'The stay is lined up with the new job: both nights are for it');
+        $this->assertSame(['business', $job->id], [$stay->fresh()->decision, $stay->fresh()->work_job_id], 'Your rule: a stay on a job is a business expense (both nights are for it)');
         $this->assertSame($job->id, $invoice->fresh()->work_job_id, 'An invoice quoting the same PO number is linked');
         $this->assertSame('LS11 8BU', $job->postcode);
 
@@ -411,6 +411,6 @@ class JobFinderTest extends TestCase
         WorkJob::query()->create(['title' => 'Job B', 'starts_on' => '2025-05-15', 'ends_on' => '2025-05-15']);
         $stay = TravelItem::query()->create(['kind' => 'hotel', 'provider' => 'Premier Inn', 'status' => 'booked', 'starts_on' => '2025-05-14', 'ends_on' => '2025-05-15', 'source' => 'manual', 'evidence' => []]);
         app(JobFinder::class)->linkTravel($stay, $a, 'you');
-        $this->assertSame($a->id, $stay->fresh()->suggestion['job_id']);
+        $this->assertSame(['business', $a->id], [$stay->fresh()->decision, $stay->fresh()->work_job_id], 'Decided business on the job you linked it to');
     }
 }

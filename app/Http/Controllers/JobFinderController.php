@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
+use InvalidArgumentException;
 use Throwable;
 
 class JobFinderController extends Controller
@@ -256,9 +257,12 @@ class JobFinderController extends Controller
             }
         } catch (ChangedSince) {
             return back()->with('error', AllocationWriter::CHANGED_SINCE_SHOWN);
+        } catch (InvalidArgumentException $e) {
+            return back()->with('error', $e->getMessage());
         }
 
-        return back()->with('success', $data['action'] === 'link' ? 'Linked.' : 'Unlinked.');
+        // What your rule did to it (a cost on a job is a business expense), when there's something to say.
+        return back()->with('success', ($data['action'] === 'link' ? 'Linked.' : 'Unlinked.').($finder->costNote ? ' '.$finder->costNote : ''));
     }
 
     /** "This is a job": make a job from a calendar entry (you check the details first), linked to the entry. */

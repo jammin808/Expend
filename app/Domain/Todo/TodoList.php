@@ -35,6 +35,7 @@ use App\Domain\Invoices\LateCharges;
 use App\Domain\Invoices\MailEvents;
 use App\Domain\Jobs\CandidateText;
 use App\Domain\Jobs\JobBilling;
+use App\Domain\Jobs\JobCostRule;
 use App\Domain\Jobs\JobStage;
 use App\Domain\Jobs\Opportunities;
 use App\Domain\Jobs\PoRequests;
@@ -205,7 +206,9 @@ final class TodoList
         'calendar_last_result', 'own_calendar_on', 'own_calendar_result',
         // Stage T: the Bank Rate the daily check confirmed (late-payment charges it lets go in a reminder), and how that
         // check last went (the health item about it).
-        'bank_rate_checked', 'bank_rate_last_check'];
+        'bank_rate_checked', 'bank_rate_last_check',
+        // Costs on a job your rule left as they were, for you to look at (Jobs\JobCostRule).
+        JobCostRule::CHECK];
 
     /** This process has written to what the list is made from since it last built it (see watch()). */
     private static bool $changed = false;
@@ -1220,6 +1223,27 @@ final class TodoList
             $add('documents', 3, 'doc:'.$d->id, 'Held: '.($d->email_subject ?: $d->original_name), 'From '.($d->email_from ?? 'an unknown sender').'. Approve it to read it.', '/documents/'.$d->id,
                 [self::action('doc_approve', $d->id, 'Approve')]);
         }
+
+        // Costs on a job that stayed as they were when your rule made the rest business (a locked year, a cost you marked
+        // personal, …: Jobs\JobCostRule). Read from the list kept in settings (no query when it's empty), each checked
+        // again so one you've since made business, or taken off the job, goes.
+        $try('job_cost:', function () use ($add) {
+            $open = JobCostRule::open();
+            $jobs = $open === [] ? collect() : WorkJob::query()->whereKey(array_column($open, 'job_id'))->pluck('title', 'id');
+            foreach ($open as $e) {
+                $title = $jobs[$e['job_id']] ?? 'a job';
+                $detail = match ($e['why']) {
+                    'locked' => ($e['year'] ?? 'Its tax year').' is locked, so it was left as it was. Unlock the year to make it a business expense, or take it off the job.',
+                    'personal' => 'You marked it personal. If it was for the job, make it a business expense; if not, take it off the job.',
+                    'paid_personal' => 'You decided its payment as personal. If it was for the job, make it a business expense; if not, take it off the job.',
+                    'set_aside' => 'You said it isn’t a business cost. If it was for the job, add it; if not, take it off the job.',
+                    'nights' => 'Some of its nights aren’t around the job’s days. Decide how many were for work on Stays and travel.',
+                    'other_kind' => 'It’s recorded as something other than a cost (a transfer, tax or a loan). Check what it is, or take it off the job.',
+                    default => 'It needs a category before it can be a business expense: open it and pick one.',
+                };
+                $add('records', 3, 'job_cost:'.$e['ref'].':j'.$e['job_id'], 'On '.$title.' but not a business expense: '.$e['what'], $detail, '/jobs/'.$e['job_id']);
+            }
+        });
 
         // Every other detector registered (M4's money discoveries, and any added since): each one going wrong never
         // stops the list. The ones above have their own places in it. One shown below the fold is left to belowFold(),

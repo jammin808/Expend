@@ -550,12 +550,10 @@ final class JobGatherer
         if ($other = $tx->allocations->first(fn (Allocation $a) => $a->work_job_id !== null && $a->work_job_id !== $job->id)) {
             $this->outOfDate($find, 'That payment is on '.(WorkJob::query()->find($other->work_job_id)?->title ?? 'another job').' now, so it’s left there. Open it to move it.');
         }
-        if (! $tx->allocations->contains('kind', 'business_expense')) {
-            throw new InvalidArgumentException('Decide what this payment is first (open it), then it can go on the job.');
-        }
-        $this->writer->decide($tx, $tx->allocations->map(fn (Allocation $a) => self::line($a, $a->kind === 'business_expense' ? $job->id : $a->work_job_id))->all(), 'you', true, 'Linked to '.$job->title);
 
-        return 'Added to the job’s costs.';
+        // A cost on a job is a business expense (your rule, Jobs\JobCostRule): undecided or personal, it becomes one on the
+        // job; part business keeps its parts. A transfer, a loan or money in is never made a cost.
+        return app(JobCostRule::class)->linkCost($tx, $job);
     }
 
     /**
@@ -614,6 +612,10 @@ final class JobGatherer
     {
         $tx = BankTransaction::query()->with('allocations.invoice:id,work_job_id')->find($id);
         if (! $tx || ! $tx->allocations->contains('work_job_id', $job->id)) {
+            return;
+        }
+        // Made a business expense by linking it (and not changed since): back to how it was before.
+        if (app(JobCostRule::class)->unlinkCost($tx, $job) === JobCostRule::RESTORED) {
             return;
         }
         $automatic = $tx->allocations->every(fn (Allocation $a) => $a->confirmed_at === null && ! $a->is_manual);
