@@ -493,7 +493,7 @@ final class JobTimeline
         foreach ($years as $year) {
             foreach (MileageCalculator::forYear($year)['trips']->where('job.id', $job->id) as $t) {
                 $out[] = self::row('trip:'.$t['id'], 'mileage', $t['trip_on'], [
-                    'title' => $t['miles'].' miles', 'detail' => trim($t['from_place'].' → '.$t['to_place'], ' →'),
+                    'title' => $t['miles'].' miles', 'detail' => trim($t['from_place'].' → '.$t['to_place'], ' →').(($t['decision'] ?? null) === 'personal' ? ' · Personal: not counted' : ''),
                     'amount_minor' => -(int) $t['claim_pence'], 'currency' => 'GBP', 'signed' => true,
                     'by' => 'added by you', 'state' => 'linked', 'open' => ['href' => '/mileage?year='.$year],
                 ]);

@@ -78,7 +78,16 @@ interface Props {
         source: 'bank' | 'manual';
         source_id: number;
     }[];
-    mileage: { id: number; trip_on: string; from_place: string; to_place: string; miles: string; claim_pence: number; note: string }[];
+    mileage: {
+        id: number;
+        trip_on: string;
+        from_place: string;
+        to_place: string;
+        miles: string;
+        claim_pence: number;
+        note: string;
+        decision: 'business' | 'personal' | null;
+    }[];
     totals: { income_pence: number; costs_pence: number; costs_to_confirm_pence: number; mileage_pence: number; profit_pence: number };
     near: Item[];
     lookups: Lookups;
@@ -719,7 +728,10 @@ export default function JobShow({
                                             Mileage: {m.from_place} → {m.to_place}
                                         </span>
                                         <span className="text-muted-foreground text-xs">
-                                            {day(m.trip_on)} · {m.miles} miles · {m.note} · travel expense
+                                            {day(m.trip_on)} · {m.miles} miles ·{' '}
+                                            {m.decision === 'personal'
+                                                ? 'Personal: not counted, but it’s on this job. Change it on Mileage.'
+                                                : `${m.note} · travel expense`}
                                         </span>
                                     </span>
                                     <Money pence={-m.claim_pence} />

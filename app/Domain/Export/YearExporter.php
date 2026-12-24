@@ -83,7 +83,7 @@ final class YearExporter
         $writer->addRow(Row::fromValues(['Date', 'Vehicle', 'From', 'To', 'Miles', 'Job', 'Purpose', 'Claim', 'Rate']));
         foreach ($mileage['trips'] as $trip) {
             $writer->addRow(Row::fromValues([$trip['trip_on'], $trip['vehicle'], self::safe($trip['from_place']), self::safe($trip['to_place']),
-                (float) $trip['miles'], $trip['job']['title'] ?? 'General business', self::safe((string) $trip['purpose']), self::pounds($trip['claim_pence']), $trip['note']]));
+                (float) $trip['miles'], $trip['job']['title'] ?? ($trip['decision'] === 'personal' ? 'Personal' : 'General business'), self::safe((string) $trip['purpose']), self::pounds($trip['claim_pence']), $trip['note']]));
         }
 
         $writer->close();

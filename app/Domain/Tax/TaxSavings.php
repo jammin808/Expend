@@ -93,7 +93,7 @@ final class TaxSavings
         }
 
         // Your vehicle: simplified mileage or actual costs.
-        $trips = MileageTrip::query()->where('tax_year', $label)->count();
+        $trips = MileageTrip::query()->where('tax_year', $label)->counted()->count(); // a trip you marked personal isn't a journey claimed
         if ($trips > 0) {
             $m = MileageCalculator::forYear($label);
             $add('vehicle-method-choice', 'info', $trips.' journeys, '.Money::format($m['total_pence'], 'GBP', false).' of mileage claimed. Simplified mileage is usually best for a modest car; for an expensive or high-mileage vehicle, actual costs plus capital allowances can be more. The choice is fixed per vehicle once made.');
@@ -432,7 +432,7 @@ final class TaxSavings
     /** @return list<string> days with mileage or a confirmed travel cost, paid from an account or in cash */
     private static function travelDays(string $label): array
     {
-        $days = MileageTrip::query()->where('tax_year', $label)->pluck('trip_on')->map(fn ($d) => substr((string) $d, 0, 10))->all();
+        $days = MileageTrip::query()->where('tax_year', $label)->counted()->pluck('trip_on')->map(fn ($d) => substr((string) $d, 0, 10))->all();
         $travel = Category::query()->where('code', 'like', 'travel%')->pluck('id');
         $txDays = Allocation::query()->where('tax_year', $label)->whereNotNull('confirmed_at')->where('kind', 'business_expense')->whereIn('category_id', $travel)
             ->with(['transaction:id,posted_on,transaction_on', 'manualExpense:id,spent_on'])->get()

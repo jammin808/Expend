@@ -269,6 +269,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('mileage/not-driven', [MileageController::class, 'notDriven'])->name('mileage.notDriven');
     Route::post('mileage/not-driven/{job}/undo', [MileageController::class, 'putBack'])->name('mileage.putBack');
     Route::patch('mileage/{trip}', [MileageController::class, 'updateTrip'])->name('mileage.update');
+    Route::post('mileage/{trip}/decide', [MileageController::class, 'decideTrip'])->name('mileage.decide')
+        ->missing(Controller::gone('That trip’s been removed.'));
     Route::delete('mileage/{trip}', [MileageController::class, 'destroyTrip'])->name('mileage.destroy')
         ->missing(Controller::gone('That trip’s already been removed.'));
 

@@ -3,6 +3,7 @@
 namespace App\Domain\Jobs;
 
 use App\Domain\Audit\AuditLog;
+use App\Domain\Charges\CostWords;
 use App\Domain\Income\Lines;
 use App\Domain\Intel\Provenance;
 use App\Domain\Intel\Vetoes;
@@ -18,6 +19,7 @@ use App\Models\Document;
 use App\Models\JobLinkRestore;
 use App\Models\ManualExpense;
 use App\Models\MerchantRule;
+use App\Models\MileageTrip;
 use App\Models\QuickEntry;
 use App\Models\Setting;
 use App\Models\TaxYear;
@@ -43,6 +45,8 @@ use Throwable;
  *    (Categoriser); with none, you're asked to pick one (never guessed);
  *  - a stay or journey (linkedTravel): undecided or personal becomes Business on the job, and so does its payment
  *    (TravelMatcher::decide). Part business, booked by the client, and recharged stay as you chose;
+ *  - a mileage trip (linkedTrip): undecided or personal becomes Business (MileageTrip decision). A trip you mark
+ *    personal while it's on a job stays personal, and is listed for you;
  *  - a receipt (linkedDocument): the cost it's firmly tied to (the expense or bank line its phone entry was added as).
  *    A payment only matched to a receipt on the fly is a suggestion, and is left alone.
  *
@@ -375,6 +379,117 @@ final class JobCostRule
         return null;
     }
 
+    // ---------------------------------------------------------------- mileage trips
+
+    /**
+     * A mileage trip put on the job by you (on the Mileage page; a trip you accept from Expend's list is added on its
+     * job already, as business): undecided or personal, it's decided Business, as your decision. What it was is
+     * remembered (job_link_restores, trip:7), so taking it off the job puts it back. A locked year leaves it as it was
+     * and lists it for you. Call it inside a transaction that holds the audit head.
+     *
+     * @return string|null what to tell you, when there's something to say
+     */
+    public function linkedTrip(MileageTrip $trip, WorkJob $job, string $by = 'you'): ?string
+    {
+        $trip->refresh();
+        if ($trip->decision === 'business') {
+            self::settle('trip:'.$trip->id);
+
+            return null;
+        }
+        if ($this->locked((string) $trip->tax_year)) {
+            self::flag('trip:'.$trip->id, (int) $job->id, 'locked', self::tripWords($trip), (string) $trip->tax_year);
+
+            return "{$trip->tax_year} is locked, so the trip stays ".($trip->decision === 'personal' ? 'personal' : 'as it was').'.';
+        }
+        $was = $trip->decision;
+        $before = self::tripState($trip);
+        $trip->forceFill(['decision' => 'business', 'decided_by' => 'you', 'decided_at' => now()])->save();
+        AuditLog::record('mileage.decided', $trip, ['decision' => $was, 'decided_by' => $before['decided_by']], ['decision' => 'business', 'decided_by' => 'you'],
+            $by === 'you' ? null : self::reason($job), $by);
+        self::remember('trip:'.$trip->id, (int) $job->id, $before, ['decision' => 'business', 'decided_at' => $trip->decided_at?->format('Y-m-d H:i:s')], $by);
+        self::settle('trip:'.$trip->id);
+
+        return $was === 'personal' ? 'It’s a business trip now.' : null;
+    }
+
+    /**
+     * A mileage trip you took off the job: when linking it made it business, and that's still its decision, it goes back
+     * to how it was (personal, or undecided). Anything you changed since stands. A locked year changes nothing, and what
+     * it was stays remembered.
+     */
+    public function unlinkedTrip(MileageTrip $trip, int $jobId): ?string
+    {
+        self::settle('trip:'.$trip->id);
+        $row = JobLinkRestore::query()->where('subject_ref', 'trip:'.$trip->id)->where('work_job_id', $jobId)->first();
+        if (! $row) {
+            return null;
+        }
+        $trip->refresh();
+        if ($trip->decision !== 'business' || $trip->decided_at?->format('Y-m-d H:i:s') !== ($row->after['decided_at'] ?? null)) {
+            $row->delete();
+
+            return null; // decided again since: yours stands
+        }
+        if ($this->locked((string) $trip->tax_year)) {
+            return "{$trip->tax_year} is locked, so the trip stays business.";
+        }
+        $row->delete();
+        $before = $row->before ?? [];
+        $trip->forceFill([
+            'decision' => $before['decision'] ?? null, 'decided_by' => $before['decided_by'] ?? null,
+            'decided_at' => isset($before['decided_at']) ? CarbonImmutable::parse($before['decided_at']) : null,
+        ])->save();
+        AuditLog::record('mileage.decided', $trip, ['decision' => 'business', 'decided_by' => 'you'],
+            ['decision' => $trip->decision, 'decided_by' => $trip->decided_by], self::unlinkReason($jobId));
+
+        return $trip->decision === 'personal' ? 'It’s back to personal, as it was before you put it on the job.' : null;
+    }
+
+    /**
+     * A mileage trip moved from one job to another by you: what it was before the first link still applies. A business
+     * trip stays business. One you marked personal stays personal (moving it says which job, not whether it was for
+     * work): your choice stands, and it's listed against the new job for you to check. One with no decision is put on
+     * the new job by you, so your rule makes it business.
+     */
+    public function movedTrip(MileageTrip $trip, int $from, WorkJob $to): ?string
+    {
+        if ($from !== (int) $to->id) {
+            self::settle('trip:'.$trip->id);
+            self::moved('trip:'.$trip->id, $from, (int) $to->id);
+        }
+        $trip->refresh();
+        if ($trip->decision === 'personal') {
+            self::flag('trip:'.$trip->id, (int) $to->id, 'personal', self::tripWords($trip), (string) $trip->tax_year);
+
+            return "It’s still personal, as you marked it. It’s on {$to->title} now, so it’s on your to-do list to check.";
+        }
+
+        return $this->linkedTrip($trip, $to);
+    }
+
+    /** A trip you edited but left on its job: what's listed for it says its new date, miles and year. */
+    public static function relistTrip(MileageTrip $trip): void
+    {
+        foreach (self::listed() as $e) {
+            if ($e['ref'] === 'trip:'.$trip->id) {
+                self::flag($e['ref'], (int) $e['job_id'], (string) $e['why'], self::tripWords($trip), (string) $trip->tax_year);
+            }
+        }
+    }
+
+    /** A mileage trip in a few words, for the list: "Mileage: Home → Leeds Arena on 4 Mar 2026, 84 miles". */
+    public static function tripWords(MileageTrip $trip): string
+    {
+        return 'Mileage: '.$trip->from_place.' → '.$trip->to_place.' on '.$trip->trip_on->format('j M Y').', '.CostWords::miles((string) $trip->miles).' miles';
+    }
+
+    /** @return array{decision:?string, decided_by:?string, decided_at:?string} */
+    private static function tripState(MileageTrip $trip): array
+    {
+        return ['decision' => $trip->decision, 'decided_by' => $trip->decided_by, 'decided_at' => $trip->decided_at?->format('Y-m-d H:i:s')];
+    }
+
     // ---------------------------------------------------------------- receipts
 
     /**
@@ -532,9 +647,9 @@ final class JobCostRule
     /**
      * What's on the list and still as it was: a cost on its job that still isn't a business expense there (for one
      * listed with its receipt, while the receipt is still on that job). At most four queries, and none with nothing
-     * listed (the to-do list reads this on every build).
+     * listed (the to-do list reads this on every build); five with mileage trips listed too.
      *
-     * @return list<array{ref:string, job_id:int, why:string, what:string, year:?string}>
+     * @return list<array{ref:string, job_id:int, why:string, what:string, year:?string, year_locked?:bool}>
      */
     public static function open(): array
     {
@@ -542,7 +657,7 @@ final class JobCostRule
         if ($list === []) {
             return [];
         }
-        $ids = ['tx' => [], 'exp' => [], 'travel' => [], 'quick' => []];
+        $ids = ['tx' => [], 'exp' => [], 'travel' => [], 'quick' => [], 'trip' => []];
         $docs = [];
         foreach ($list as $e) {
             [$type, $id] = explode(':', (string) $e['ref'], 2) + [null, null];
@@ -569,13 +684,32 @@ final class JobCostRule
                 }
             }
         }
+        $tripLocked = [];
+        if ($ids['trip']) {
+            // A trip still on the job that isn't business there (you marked it personal, or a locked year left it as it
+            // was), with whether its year is locked now (the to-do list's words say so).
+            $trips = MileageTrip::query()->leftJoin('tax_years', 'tax_years.label', '=', 'mileage_trips.tax_year')
+                ->whereIn('mileage_trips.id', $ids['trip'])->whereNotNull('mileage_trips.work_job_id')
+                ->where(fn ($q) => $q->whereNull('mileage_trips.decision')->orWhere('mileage_trips.decision', '!=', 'business'))
+                ->get(['mileage_trips.id', 'mileage_trips.work_job_id', 'mileage_trips.decision', 'tax_years.locked_at']);
+            foreach ($trips as $t) {
+                $tripLocked['trip:'.$t->id] = $t->getAttribute('locked_at') !== null;
+                $still['trip:'.$t->id.'|'.$t->work_job_id] = $t->decision === 'personal' ? 'personal' : 'locked';
+            }
+        }
         if ($ids['quick']) {
             foreach (QuickEntry::query()->whereIn('id', $ids['quick'])->where('status', 'set_aside')->whereNotNull('work_job_id')->get(['id', 'work_job_id']) as $q) {
                 $still['quick:'.$q->id.'|'.$q->work_job_id] = true;
             }
         }
 
+        $list = array_map(fn (array $e) => isset($tripLocked[$e['ref']]) ? $e + ['year_locked' => $tripLocked[$e['ref']]] : $e, $list);
+
         return array_values(array_filter($list, function (array $e, string $key) use ($still, $lines, $docJobs) {
+            if (str_starts_with((string) $e['ref'], 'trip:')) {
+                // Personal by your choice: while it's personal. Left as it was by a locked year: while it isn't business.
+                return isset($still[$key]) && ($e['why'] !== 'personal' || $still[$key] === 'personal');
+            }
             if (! preg_match('/^(tx|exp):/', (string) $e['ref'])) {
                 return isset($still[$key]);
             }

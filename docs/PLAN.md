@@ -240,7 +240,7 @@ post-deploy smoke test requests `/.env`, `/composer.json`, `/storage/` and `/ven
 | `settings` | Home postcode, overnight-stay distance bands (default 12 and 40 miles), early-start and late-finish times, hotel and travel sender lists |
 | ~~`recharges`~~ | **Replaced (25 Nov 2026)** by `cost_charges` and a worked-out status (§6.9). `cost_charges` keeps only your decisions about a cost (`cost_ref`, `charge`: `recharge`, `no_charge`, `elsewhere`, `invoiced` with its invoice; `pair` `same`/`distinct` with `pair_ref`; `outcome` `paid_back`/`not_paid`). `charge_terms` keeps a client's or a job's usual arrangement, one row per kind of cost (`per_mile`, `at_cost`, `per_job`, `per_day`, `day_rate`, `their_form`, `none`, with a rate where it needs one) |
 | `invoices`, `invoice_lines`, `payments`, `credit_notes` | `payments` links an invoice to bank transactions; partial payments allowed. **As built:** there's no `payments` table: a payment is linked by its allocation lines (`allocations.invoice_id`), and what's paid, part paid, overpaid, closed or still to come is worked out (`Invoices\InvoicePayments::received`). Invoices gain `closed_minor`, `closed_reason`, `closed_at`, `closed_linked_minor` and `replaced_by_id` (income v3), and `lines_seen_event_id` and `synced_at`. Lines gain where they came from (`source`, `source_ref`, `source_job_id`), `included` (the tick), `ticked_by`, `own_text`, `own_amount`, `source_amount_minor`, `source_quantity` and `flag`. `invoice_emails` records each Gmail draft and send. No `credit_notes` yet: an invoice that won't be paid in full is closed, with a reason |
-| `vehicles`, `mileage_trips` | Vehicle claim method (simplified mileage or actual costs, fixed per vehicle); trips with date, from/to, miles, job and a snapshot of the rate used. A trip's claim is a travel expense for its job |
+| `vehicles`, `mileage_trips` | Vehicle claim method (simplified mileage or actual costs, fixed per vehicle); trips with date, from/to, miles, job and a snapshot of the rate used, and (Dec 2026) `decision` business or personal with `decided_by` and `decided_at` (null: counted, as before). A trip's claim is a travel expense for its job; a personal trip claims nothing |
 | `exchange_rates` | Cached HMRC monthly rates: currency, month, units per £1, source; plus manual overrides |
 | `periods` | Tax years and quarters. Tax-year status: `outstanding`, `in_progress`, `ready_to_file`, `filed` (date and HMRC reference), `amending`. Quarter status: `open`, `closed`, `submitted`. Lock metadata |
 | `rules` | Supplier/description pattern mapped to category, job and business-use %; created from your confirmations |
@@ -409,7 +409,8 @@ figure, but categorise anyway: the detail is needed for SA103F and for your own 
   the tax year (the cautious reading). Mileage for a job is a travel expense for that job (HMRC category 4),
   exactly like train, taxi or TfL costs, and appears in the job's trip and travel totals. Each vehicle uses
   simplified mileage *or* actual costs, never both, and must keep the flat rate once chosen. Warn if fuel
-  for a mileage-method vehicle is categorised as business.
+  for a mileage-method vehicle is categorised as business. A trip you mark personal (Dec 2026) claims nothing and its miles don't
+  count toward the 10,000 business miles; a trip on a job is a business trip (your rule, §6.13).
 - **Car hire:** usually a business expense (HMRC box 20, "Car hire"). Hire firms are suggested as business car
   hire for you to confirm and link to the job. Fuel for a hire car is a business cost even when your own car
   uses the mileage rate; a journey in a hire car is never also claimed as mileage.
@@ -1595,6 +1596,20 @@ decision (yours, or a rule's you allowed); one Expend only suggested becomes all
 job moves its payment with it. If you later decide a linked stay, payment or expense personal while it's on the job,
 that stands (on the stay's payment too) and it's listed for you as a possible mismatch. A receipt in a locked year is
 linked but its cost is left and listed; taking a receipt off a job takes its cost off too when the link put it there.
+
+**Mileage under the rule (Dec 2026).** A mileage trip is Business or Personal now (no decision, as every trip before,
+counts as it always did: nothing is reclassified and no backfill is needed). A trip you add on a job, or accept from
+Expend's list for a job, is a business trip. Putting a trip on a job ("Change this trip" on the Mileage page) makes it
+business; taking it off puts it back as it was, unless you changed it since; moving it to another job keeps it
+as it is (business stays business; one you marked personal stays personal and is listed against the new job).
+"Mark business" on a trip that's business already makes that your decision, so taking it off a job leaves it
+business. "Mark personal" on the Mileage page takes it out of the mileage claim (and out of the 10,000 business
+miles, and off the job's cost sheet and drafts); on a job, your choice stands and it's listed under "Records to tidy"
+until it's business again or off the job (its date and year follow an edit; once its year is locked, the item says
+so). Locked years never change. Trips you accept from Expend's list are audited one by one (`mileage.created`). Fuel
+for a vehicle on simplified mileage is flagged (`travel.double_claim`); with some vehicles on actual costs, fuel on a
+job whose trips were all on simplified mileage is listed as possible, a suggestion that changes nothing
+(docs/intelligence-cycle.md 4.8).
 
 Costs linked before the rule are switched once by the `job_business` backfill (hourly until done; by hand
 `ledger:job-business`, a dry run, `--apply`): audited as Expend's (actor `system`) with the reason naming your rule.

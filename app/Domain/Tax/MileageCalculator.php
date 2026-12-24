@@ -11,7 +11,9 @@ use Illuminate\Support\Collection;
 /**
  * Simplified mileage claims, using each tax year's own rates (45p before 6 April 2026, 55p from 2026-27).
  * Trips are valued in date order so the 10,000-mile threshold falls on the right trips.
- * Vehicles on actual costs get no mileage claim.
+ * Vehicles on actual costs get no mileage claim. A trip you marked personal claims nothing, and its miles don't count
+ * toward the 10,000 business miles, nor in total_miles (the miles of every trip that isn't personal, including those
+ * on vehicles on actual costs, which claim no mileage and don't count toward the 10,000 either).
  */
 final class MileageCalculator
 {
@@ -35,6 +37,9 @@ final class MileageCalculator
         $byJob = [];
 
         $rows = $trips->map(function (MileageTrip $trip) use ($rates, $scopeAll, &$used, &$total, &$miles, &$byJob) {
+            if (! $trip->counts()) {
+                return self::row($trip, 0, 'Personal: not counted');
+            }
             $vehicle = $trip->vehicle;
             $tripMiles = BigDecimal::of((string) $trip->miles);
             $miles = $miles->plus($tripMiles);
@@ -80,6 +85,7 @@ final class MileageCalculator
             'id' => $trip->id,
             'trip_on' => $trip->trip_on->format('Y-m-d'),
             'vehicle' => $trip->vehicle?->name,
+            'vehicle_id' => (int) $trip->vehicle_id,
             'job' => $trip->job ? ['id' => $trip->job->id, 'title' => $trip->job->title] : null,
             'from_place' => $trip->from_place,
             'to_place' => $trip->to_place,
@@ -87,6 +93,7 @@ final class MileageCalculator
             'purpose' => $trip->purpose,
             'claim_pence' => $pence,
             'note' => $note,
+            'decision' => $trip->decision,
         ];
     }
 }

@@ -32,6 +32,8 @@ use Throwable;
  *    still carries a job is yours: kept, and listed.
  *  - A phone entry on a job you said isn't a business cost: kept, and listed.
  *  - A locked tax year never changes (by the payment's year, else the stay's first day's): listed.
+ *  - Mileage trips need no step: every trip recorded before the rule has no decision, which counts as it always did
+ *    (MileageTrip::counts), so there's nothing to switch and nothing to list.
  *
  * What's listed is kept in settings job_costs_to_check (JobCostRule::flag) and shown on the to-do list, under "Records
  * to tidy", until it's a business expense or you mark it not relevant. Idempotent: what it changed is a business

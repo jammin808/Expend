@@ -79,7 +79,8 @@ final class TravelDoubleClaim implements Detector
     {
         $this->coverage = Coverage::Failed;
         $this->checked = null;
-        $trips = MileageTrip::query()->whereNotNull('work_job_id')->with(['vehicle:id,name,type,method', 'job:id,title,postcode,location'])->orderBy('trip_on')->orderBy('id')
+        // A trip you marked personal claims nothing, so it can't be claimed twice.
+        $trips = MileageTrip::query()->whereNotNull('work_job_id')->counted()->with(['vehicle:id,name,type,method', 'job:id,title,postcode,location'])->orderBy('trip_on')->orderBy('id')
             ->get(['id', 'vehicle_id', 'work_job_id', 'trip_on', 'tax_year', 'from_place', 'to_place', 'miles']);
         $usable = fn ($q) => $q->where('status', '!=', 'cancelled')->where(fn ($q) => $q->whereNull('decision')->orWhere('decision', '!=', 'personal'));
         $travel = $trips->isEmpty() ? collect() : TravelItem::query()->whereIn('work_job_id', $trips->pluck('work_job_id')->unique()->values()->all())->where($usable)
@@ -178,16 +179,20 @@ final class TravelDoubleClaim implements Detector
 
     /**
      * Fuel recorded as a business cost while every vehicle uses simplified mileage: one finding per tax year, less fuel
-     * on a day you had a hire car (or for a job you hired one for).
+     * on a day you had a hire car (or for a job you hired one for). With some vehicles on actual costs, fuel can be for
+     * one of those, so only fuel on a job whose counted mileage trips were all in a vehicle on simplified mileage is
+     * listed, as possible (a suggestion: it changes nothing).
      *
      * @return list<FindingDraft>
      */
     private function fuel(): array
     {
         $vehicles = Vehicle::query()->get(['id', 'method', 'type']);
-        if ($vehicles->isEmpty() || $vehicles->contains(fn (Vehicle $v) => $v->method !== 'simplified')) {
+        $simplified = $vehicles->where('method', 'simplified')->pluck('id')->flip();
+        if ($simplified->isEmpty()) {
             return [];
         }
+        $mixed = $simplified->count() !== $vehicles->count();
         $fuel = Category::query()->where('code', 'travel_fuel')->value('id');
         if (! $fuel) {
             return [];
@@ -197,6 +202,13 @@ final class TravelDoubleClaim implements Detector
             ->where(fn ($q) => $q->whereNotNull('bank_transaction_id')->orWhereNotNull('manual_expense_id'))
             ->with(['transaction:id,posted_on,transaction_on,amount_pence,tax_year', 'manualExpense:id,spent_on'])->orderBy('id')
             ->get(['id', 'bank_transaction_id', 'manual_expense_id', 'tax_year', 'amount_pence', 'work_job_id']);
+        if ($mixed) {
+            // Some vehicles on actual costs: only fuel on a job whose counted trips were all on simplified mileage.
+            $jobIds = $lines->pluck('work_job_id')->filter()->unique()->values()->all();
+            $onSimplified = $jobIds === [] ? collect() : MileageTrip::query()->counted()->whereIn('work_job_id', $jobIds)->get(['work_job_id', 'vehicle_id'])
+                ->groupBy('work_job_id')->filter(fn ($ts) => $ts->every(fn (MileageTrip $t) => isset($simplified[$t->vehicle_id])))->keys()->flip();
+            $lines = $lines->filter(fn (Allocation $a) => $a->work_job_id !== null && isset($onSimplified[$a->work_job_id]))->values();
+        }
         if ($lines->isEmpty()) {
             return [];
         }
@@ -229,14 +241,18 @@ final class TravelDoubleClaim implements Detector
             if ($total >= 0) {
                 continue; // refunds as much as was spent
             }
+            $n = $as->count().' fuel '.($as->count() === 1 ? 'payment is' : 'payments are');
             $drafts[] = new FindingDraft(
                 key: 'double:fuel:'.$label, code: self::CODE, group: 'tax', priority: 2,
                 title: 'Fuel claimed as well as simplified mileage: '.Money::format(abs($total), 'GBP', false).' in '.$label,
-                detail: $as->count().' fuel '.($as->count() === 1 ? 'payment is' : 'payments are').' recorded as a business cost, but every vehicle you have uses simplified mileage, '
-                    .'which already covers fuel. Fuel for a hire car is fine (it’s left out here). Change the rest to personal, or move the vehicle to actual costs on the Mileage page.',
+                detail: $mixed
+                    ? $n.' recorded as a business cost on jobs whose mileage trips were all in a vehicle on simplified mileage, which already covers its fuel. '
+                        .'If the fuel was for that vehicle, change it to personal; if it was for a vehicle on actual costs, or a hire car, leave it.'
+                    : $n.' recorded as a business cost, but every vehicle you have uses simplified mileage, '
+                        .'which already covers fuel. Fuel for a hire car is fine (it’s left out here). Change the rest to personal, or move the vehicle to actual costs on the Mileage page.',
                 href: '/transactions?year='.$label.'&category='.$this->fuelCategory(), subjectRef: Ref::make('year', $label), scopeRef: Ref::make('year', $label),
                 evidence: $as->take(19)->map(fn (Allocation $a) => $a->bank_transaction_id !== null ? Ref::make('tx', $a->bank_transaction_id) : Ref::make('exp', $a->manual_expense_id))->all(),
-                amountPence: $total, direction: 'at_risk', grade: Grades::CERTAIN, detectorVersion: self::VERSION,
+                amountPence: $total, direction: 'at_risk', grade: $mixed ? Grades::POSSIBLE : Grades::CERTAIN, detectorVersion: self::VERSION,
             );
         }
 

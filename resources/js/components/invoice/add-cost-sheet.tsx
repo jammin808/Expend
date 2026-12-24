@@ -39,6 +39,7 @@ interface CostTrip {
     miles: string;
     purpose: string | null;
     on_job_id: number | null;
+    decision?: 'business' | 'personal' | null;
 }
 
 interface Costs {
@@ -280,13 +281,14 @@ export function AddCostSheet({
                                                 <p className="truncate text-sm">{t.purpose || 'A trip'}</p>
                                                 <p className="text-muted-foreground text-xs">
                                                     {day(t.date)} · {t.miles} miles{t.on_job_id ? ' · on another job' : ''}
+                                                    {t.decision === 'personal' ? ' · Personal' : ''}
                                                 </p>
                                             </div>
                                         </li>
                                     ))}
                                 </ul>
                                 <Button variant="outline" className="h-11" asChild>
-                                    <Link href="/mileage">Link trips on the Mileage page</Link>
+                                    <Link href="/mileage">Put trips on this job on the Mileage page</Link>
                                 </Button>
                             </section>
                         )}

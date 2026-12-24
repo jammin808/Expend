@@ -2,6 +2,7 @@
 
 namespace App\Domain\Mileage;
 
+use App\Domain\Audit\AuditLog;
 use App\Domain\Intel\Vetoes;
 use App\Domain\Travel\Places;
 use App\Models\Allocation;
@@ -14,6 +15,7 @@ use App\Support\UkTaxYear;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Mileage from your jobs: a return trip from home to each venue you drove to. The distance is an estimate (the
@@ -179,8 +181,21 @@ final class JobTrips
             ->map(fn (WorkJob $j) => ['job_id' => $j->id, 'title' => $j->title, 'starts_on' => $j->starts_on->format('Y-m-d'), 'postcode' => $j->postcode])->all();
     }
 
-    /** Add the trips for the jobs you ticked. Days in a locked tax year are never added. @return int trips added */
+    /**
+     * Add the trips for the jobs you ticked, each audited. Days in a locked tax year are never added.
+     *
+     * @return int trips added
+     */
     public static function add(string $taxYear, int $vehicleId, array $jobIds): int
+    {
+        return DB::transaction(function () use ($taxYear, $vehicleId, $jobIds) {
+            AuditLog::lockHead();
+
+            return self::addTrips($taxYear, $vehicleId, $jobIds);
+        });
+    }
+
+    private static function addTrips(string $taxYear, int $vehicleId, array $jobIds): int
     {
         $locked = self::lockedYears();
         $added = 0;
@@ -194,11 +209,14 @@ final class JobTrips
                 if (in_array($label, $locked, true)) {
                     continue;
                 }
-                MileageTrip::query()->create([
+                $trip = MileageTrip::query()->create([
                     'vehicle_id' => $vehicleId, 'work_job_id' => $p['job_id'], 'trip_on' => $day->format('Y-m-d'), 'tax_year' => $label,
                     'from_place' => 'Home', 'to_place' => trim(($p['venue'] ?? '').' '.$p['postcode']), 'miles' => number_format($p['one_way'] * 2, 1, '.', ''),
                     'purpose' => 'Return trip to '.($p['venue'] ?: $p['postcode']).' for '.$p['title'].' (estimated from postcodes: check against your route)',
+                    // You ticked it for the job: a business trip, as your decision (a cost on a job is a business expense).
+                    'decision' => 'business', 'decided_by' => 'you', 'decided_at' => now(),
                 ]);
+                AuditLog::record('mileage.created', $trip, null, $trip->toArray(), 'Added from your jobs: you ticked '.$p['title']);
                 $added++;
             }
         }

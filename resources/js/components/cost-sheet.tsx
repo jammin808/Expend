@@ -311,13 +311,16 @@ function ExpenseBox({ expense, onSaved }: { expense: CostExpense; onSaved: () =>
  * Expend only suggested for the job isn't decided yet, so it says so.
  */
 export function businessWords(c: CostRow): string | null {
+    // A mileage trip on the sheet is a business trip on its job (one you marked personal isn't a cost of the job).
+    if (c.job_title && c.kind === 'trip') return `Business: it’s on ${c.job_title}.`;
     if (!c.job_title || !['cost', 'credit', 'booking'].includes(c.kind)) return null;
     if (c.kind !== 'booking' && !c.confirmed) return `Suggested for ${c.job_title}, not decided yet.`;
     return `Business: it’s on ${c.job_title}.`;
 }
 
-/** What to do to change it: open the payment (or the expense you added), or the stay on Stays and travel. */
+/** What to do to change it: open the payment (or the expense you added), the stay on Stays and travel, or the trip on Mileage. */
 function changeWords(c: CostRow, payment: { source: 'bank' | 'manual' } | null): string {
+    if (c.kind === 'trip') return 'To change that, open Mileage.';
     if (!payment) return 'To change that, open Stays and travel and take it off the job.';
     const what = payment.source === 'manual' ? 'the expense' : 'the payment';
     return c.kind !== 'booking' && !c.confirmed ? `To accept it or change it, open ${what}.` : `To change that, open ${what}.`;

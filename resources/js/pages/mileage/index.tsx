@@ -1,3 +1,4 @@
+import { ResponsiveSheet, SheetBody, SheetFooter } from '@/components/calendar-pick/responsive-sheet';
 import { askFirst } from '@/components/confirm-sheet';
 import { NativeSelect } from '@/components/native-select';
 import { Button } from '@/components/ui/button';
@@ -7,13 +8,14 @@ import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
 import { day, londonToday, money } from '@/lib/format';
 import { Head, Link, router, useForm } from '@inertiajs/react';
-import { Lock, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Lock, Pencil, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 
 interface Trip {
     id: number;
     trip_on: string;
     vehicle: string;
+    vehicle_id: number;
     job: { id: number; title: string } | null;
     from_place: string;
     to_place: string;
@@ -21,7 +23,11 @@ interface Trip {
     purpose: string | null;
     claim_pence: number;
     note: string;
+    /** Business or personal as you said; null is as before (counted, shown as Business). */
+    decision: 'business' | 'personal' | null;
 }
+
+type JobOption = { id: number; title: string; starts_on: string; location: string | null };
 
 interface Vehicle {
     id: number;
@@ -39,7 +45,7 @@ interface Props {
     total_pence: number;
     total_miles: string;
     vehicles: Vehicle[];
-    jobs: { id: number; title: string; starts_on: string; location: string | null }[];
+    jobs: JobOption[];
     fromJobs: {
         job_id: number;
         title: string;
@@ -94,6 +100,8 @@ export default function Mileage({
         purpose: '',
     });
     const vehicle = useForm({ name: '', type: 'car_van', method: 'simplified' });
+    const [editing, setEditing] = useState<Trip | null>(null);
+    const decide = (t: Trip, decision: 'business' | 'personal') => router.post(`/mileage/${t.id}/decide`, { decision }, { preserveScroll: true });
 
     return (
         <AppLayout breadcrumbs={[{ title: 'Mileage', href: '/mileage' }]}>
@@ -349,42 +357,214 @@ export default function Mileage({
                 )}
 
                 <ul className="divide-y rounded-xl border text-sm">
-                    {trips.map((t) => (
-                        <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
-                            <span className="min-w-0">
-                                <span className="block">
-                                    {t.from_place} → {t.to_place} · {t.miles} miles
-                                </span>
-                                <span className="text-muted-foreground text-xs">
-                                    {day(t.trip_on)} · {t.vehicle} · {t.job ? t.job.title : 'General business'} · {t.note}
-                                </span>
-                            </span>
-                            <span className="flex items-center gap-2">
-                                <span className="font-medium tabular-nums">{money(t.claim_pence)}</span>
-                                {!locked && (
-                                    <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        aria-label="Remove trip"
-                                        onClick={() =>
-                                            askFirst({
-                                                title: 'Remove this trip?',
-                                                description: `${t.from_place} → ${t.to_place}, ${day(t.trip_on)}: ${money(t.claim_pence)} comes off your mileage.`,
-                                                confirm: 'Remove trip',
-                                                destructive: true,
-                                                send: (_, on) => router.delete(`/mileage/${t.id}`, { preserveScroll: true, ...on }),
-                                            })
+                    {trips.map((t) => {
+                        const personal = t.decision === 'personal';
+                        return (
+                            <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
+                                <span className="min-w-0">
+                                    <span className="block">
+                                        {t.from_place} → {t.to_place} · {t.miles} miles
+                                    </span>
+                                    <span className="text-muted-foreground text-xs">
+                                        {day(t.trip_on)} · {t.vehicle} · {t.job ? t.job.title : personal ? 'No job' : 'General business'}
+                                        {personal ? '' : ` · ${t.note}`}
+                                    </span>
+                                    <span
+                                        className={
+                                            personal ? 'block text-xs font-medium text-amber-700 dark:text-amber-400' : 'block text-xs font-medium'
                                         }
                                     >
-                                        <Trash2 />
-                                    </Button>
-                                )}
-                            </span>
-                        </li>
-                    ))}
+                                        {personal
+                                            ? t.job
+                                                ? `Personal: not counted in your mileage claim, but it’s on ${t.job.title}.`
+                                                : 'Personal: not counted in your mileage claim.'
+                                            : t.job
+                                              ? `Business: it’s on ${t.job.title}.`
+                                              : 'Business'}
+                                    </span>
+                                </span>
+                                <span className="flex flex-wrap items-center gap-2">
+                                    <span className="font-medium tabular-nums">{money(t.claim_pence)}</span>
+                                    {!locked && (
+                                        <>
+                                            <Button variant="outline" className="h-11" onClick={() => decide(t, personal ? 'business' : 'personal')}>
+                                                {personal ? 'Mark business' : 'Mark personal'}
+                                            </Button>
+                                            <Button
+                                                size="icon"
+                                                variant="ghost"
+                                                className="size-11"
+                                                aria-label="Change trip"
+                                                onClick={() => setEditing(t)}
+                                            >
+                                                <Pencil />
+                                            </Button>
+                                            <Button
+                                                size="icon"
+                                                variant="ghost"
+                                                className="size-11"
+                                                aria-label="Remove trip"
+                                                onClick={() =>
+                                                    askFirst({
+                                                        title: 'Remove this trip?',
+                                                        description: `${t.from_place} → ${t.to_place}, ${day(t.trip_on)}: up to ${money(t.claim_pence)} comes off your mileage.`,
+                                                        confirm: 'Remove trip',
+                                                        destructive: true,
+                                                        send: (_, on) => router.delete(`/mileage/${t.id}`, { preserveScroll: true, ...on }),
+                                                    })
+                                                }
+                                            >
+                                                <Trash2 />
+                                            </Button>
+                                        </>
+                                    )}
+                                </span>
+                            </li>
+                        );
+                    })}
                     {trips.length === 0 && <li className="text-muted-foreground p-4">No trips in {year} yet.</li>}
                 </ul>
             </div>
+            <TripSheet trip={editing} onClose={() => setEditing(null)} jobs={jobs} vehicles={vehicles} />
         </AppLayout>
+    );
+}
+
+/**
+ * Change a trip: its date, places, miles, vehicle and job. Putting it on a job makes it a business trip (your rule: a
+ * cost on a job is a business expense); taking it off puts it back as it was before, unless you changed it since.
+ */
+function TripSheet({ trip, onClose, jobs, vehicles }: { trip: Trip | null; onClose: () => void; jobs: JobOption[]; vehicles: Vehicle[] }) {
+    const form = useForm({
+        vehicle_id: '',
+        work_job_id: '',
+        trip_on: '',
+        from_place: '',
+        to_place: '',
+        miles: '',
+        purpose: '',
+        return_trip: false as boolean,
+    });
+    useEffect(() => {
+        if (!trip) return;
+        form.setData({
+            vehicle_id: String(trip.vehicle_id),
+            work_job_id: trip.job ? String(trip.job.id) : '',
+            trip_on: trip.trip_on,
+            from_place: trip.from_place,
+            to_place: trip.to_place,
+            miles: trip.miles,
+            purpose: trip.purpose ?? '',
+            return_trip: false,
+        });
+        form.clearErrors();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [trip]);
+    // The trip's own job is offered even when it's older than the jobs listed.
+    const options =
+        trip?.job && !jobs.some((j) => j.id === trip.job?.id) ? [{ ...trip.job, starts_on: trip.trip_on, location: null }, ...jobs] : jobs;
+
+    return (
+        <ResponsiveSheet open={trip !== null} onOpenChange={(o) => !o && onClose()} title="Change this trip">
+            <SheetBody className="space-y-3">
+                <div className="space-y-1.5">
+                    <Label htmlFor="trip-job">Job</Label>
+                    <NativeSelect
+                        id="trip-job"
+                        className="h-11"
+                        value={form.data.work_job_id}
+                        onChange={(e) => form.setData('work_job_id', e.target.value)}
+                    >
+                        <option value="">No job</option>
+                        {options.map((j) => (
+                            <option key={j.id} value={j.id}>
+                                {j.title} · {j.starts_on}
+                            </option>
+                        ))}
+                    </NativeSelect>
+                    <p className="text-muted-foreground text-xs">
+                        Put on a job, it’s a business trip. Taken off again, it goes back to how it was before you put it on (one added on the job
+                        stays business). One you marked personal stays personal.
+                    </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                        <Label htmlFor="trip-date">Date</Label>
+                        <Input
+                            id="trip-date"
+                            type="date"
+                            className="h-11"
+                            value={form.data.trip_on}
+                            onChange={(e) => form.setData('trip_on', e.target.value)}
+                        />
+                    </div>
+                    <div className="space-y-1.5">
+                        <Label htmlFor="trip-miles">Miles (the whole trip)</Label>
+                        <Input
+                            id="trip-miles"
+                            inputMode="decimal"
+                            className="h-11"
+                            value={form.data.miles}
+                            onChange={(e) => form.setData('miles', e.target.value)}
+                        />
+                    </div>
+                    <div className="space-y-1.5">
+                        <Label htmlFor="trip-from">From</Label>
+                        <Input
+                            id="trip-from"
+                            className="h-11"
+                            value={form.data.from_place}
+                            onChange={(e) => form.setData('from_place', e.target.value)}
+                        />
+                    </div>
+                    <div className="space-y-1.5">
+                        <Label htmlFor="trip-to">To</Label>
+                        <Input id="trip-to" className="h-11" value={form.data.to_place} onChange={(e) => form.setData('to_place', e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                        <Label htmlFor="trip-vehicle">Vehicle</Label>
+                        <NativeSelect
+                            id="trip-vehicle"
+                            className="h-11"
+                            value={form.data.vehicle_id}
+                            onChange={(e) => form.setData('vehicle_id', e.target.value)}
+                        >
+                            {vehicles.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                    {v.name}
+                                    {v.method === 'actual' ? ' (actual costs)' : ''}
+                                </option>
+                            ))}
+                        </NativeSelect>
+                    </div>
+                    <div className="space-y-1.5">
+                        <Label htmlFor="trip-purpose">What it was for</Label>
+                        <Input
+                            id="trip-purpose"
+                            className="h-11"
+                            value={form.data.purpose}
+                            onChange={(e) => form.setData('purpose', e.target.value)}
+                        />
+                    </div>
+                </div>
+                {Object.values(form.errors).map((e) => (
+                    <p key={e} className="text-sm text-rose-700 dark:text-rose-400" role="alert">
+                        {e}
+                    </p>
+                ))}
+            </SheetBody>
+            <SheetFooter className="flex gap-2">
+                <Button
+                    className="h-11 flex-1"
+                    disabled={form.processing || !trip}
+                    onClick={() => trip && form.patch(`/mileage/${trip.id}`, { preserveScroll: true, onSuccess: () => onClose() })}
+                >
+                    Save
+                </Button>
+                <Button variant="ghost" className="h-11" onClick={onClose}>
+                    Cancel
+                </Button>
+            </SheetFooter>
+        </ResponsiveSheet>
     );
 }

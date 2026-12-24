@@ -614,7 +614,7 @@ act records live in the audit `after` payload, so no further audit columns are n
 | `findings` | M3 | Sets `code`, `subject_ref`, `scope_ref` and `direction` from the key prefix (the table in 4.4, the same parsing as migration `2026_11_29_000901`). `state` comes from `resolved_at`/`resolution`. Writes a `detected` event at `first_seen_at` and a closing event at `resolved_at`. Unparsable keys stay null. |
 | `allocations.confirmed_by` | M6 | Set where `decided_by = you` (`you`), or `decided_by = rule` confirmed when it was made (`confirmed_at = created_at`, with no later `allocation.confirmed` event) (`rule`). A rule's suggestion confirmed later stays null: the tap may have been yours. Everything else stays null. `method` is not backfilled: the `Methods` legacy recogniser reads the reason at query time. |
 | `travel_prices` | Dec 2026 | Journeys with no price (or £0) whose stored email states one: Trainline's "Total amount" (or its order lines and fees) read from the email's text, free, onto the order's first journey, its other journeys marked paid with it (`price_with_id`). Never a price you set (`amount_by` `you`), nor one another email's payment details gave (a different total is noted to check, `travel.price_differs`). A paid-with journey lets go of a payment the matcher found for it (`travel.payment_unlinked`). Audited `travel.priced`, actor system. Keeps its place in settings `travel_prices_backfill_after`. By hand: `ledger:travel-prices` (a dry run; `--apply`). |
-| `job_business` | Dec 2026 | Your rule "a cost linked to a job is a business expense", for what was linked before it (`Jobs\JobBusinessSweep`). Stays and journeys you linked (`job_linked_by` `you`) that are undecided, or decided personal before the link (the last `travel.job_linked` onto the job is later than the last `travel.decided`), are decided Business on the job with their payment: `travel.decided` actor `system`, reason naming your rule; the payment as `allocation.suggested` by `policy` (method `jobs.business`), confirmed. What they were is kept in `job_link_restores`. Never changed, and listed for you in settings `job_costs_to_check` (to-do "Records to tidy", `job_cost:{ref}:j{job}`): a locked year (by the payment's year, else the first day's); a stay you decided personal after linking it, or whose payment you decided personal yourself (what the stay's own personal decision wrote on its payment goes with the stay: cleared as `system`, then written as above); a hotel stay with nights away from the job's days (how many were for work is yours); ledger lines you decided or confirmed as personal (or a transfer, a loan…) that carry a job, unless part business on that job; phone entries on a job you said aren't a business cost; money in never. Receipts you linked (`documents.job_linked_by` `you`): the cost each is tied to (its phone entry's expense or bank line) is made business on the job (`JobCostRule::linkCostBySystem`: `policy`, method `jobs.business`, what it replaces cleared as `system`) when undecided, a suggestion, or personal from before the receipt's link; one you decided personal after the link, a transfer or loan, one needing a category, or in a locked year is listed (with the receipt); one that's a business expense already keeps its job as you set it. Suggestions are left alone. Idempotent: what it changed is never picked again; listing again changes nothing. Keeps its place in settings `job_business_backfill_after`. By hand: `ledger:job-business` (a dry run; `--apply`). |
+| `job_business` | Dec 2026 | Your rule "a cost linked to a job is a business expense", for what was linked before it (`Jobs\JobBusinessSweep`). Stays and journeys you linked (`job_linked_by` `you`) that are undecided, or decided personal before the link (the last `travel.job_linked` onto the job is later than the last `travel.decided`), are decided Business on the job with their payment: `travel.decided` actor `system`, reason naming your rule; the payment as `allocation.suggested` by `policy` (method `jobs.business`), confirmed. What they were is kept in `job_link_restores`. Never changed, and listed for you in settings `job_costs_to_check` (to-do "Records to tidy", `job_cost:{ref}:j{job}`): a locked year (by the payment's year, else the first day's); a stay you decided personal after linking it, or whose payment you decided personal yourself (what the stay's own personal decision wrote on its payment goes with the stay: cleared as `system`, then written as above); a hotel stay with nights away from the job's days (how many were for work is yours); ledger lines you decided or confirmed as personal (or a transfer, a loan…) that carry a job, unless part business on that job; phone entries on a job you said aren't a business cost; money in never. Receipts you linked (`documents.job_linked_by` `you`): the cost each is tied to (its phone entry's expense or bank line) is made business on the job (`JobCostRule::linkCostBySystem`: `policy`, method `jobs.business`, what it replaces cleared as `system`) when undecided, a suggestion, or personal from before the receipt's link; one you decided personal after the link, a transfer or loan, one needing a category, or in a locked year is listed (with the receipt); one that's a business expense already keeps its job as you set it. Suggestions are left alone. Idempotent: what it changed is never picked again; listing again changes nothing. Keeps its place in settings `job_business_backfill_after`. By hand: `ledger:job-business` (a dry run; `--apply`). Trips need no backfill: all existing trips already count (`mileage_trips.decision` null); `ledger:job-business` changes none (4.8). |
 | `proposal_outcomes` backtests | M10 | Replays `transfer.pair`, `suggest.hmrc` and `suggest.invoice` over the owner's catch-up decisions (`allocation.decided` with an empty `before`, actor `you`), using only inputs created before the decision. |
 
 ---
@@ -1209,6 +1209,48 @@ its phone entry was added as). Quick-add expenses with a job are already busines
     suggested for a receipt, on its page, applies the rule.
   - *Editing a hand-added expense* refuses a minus ("Type the amount you paid, without a minus") and a date in the
     future. A covered or invoiced cost row opens its sheet when its expense can be changed.
+- **Mileage trips (Dec 2026, "add mileage to the job business rule").** A trip has a decision now
+  (`mileage_trips.decision` business | personal, with `decided_by` you | system and `decided_at`; migration
+  `2026_12_30_000001`, additive). **Null is as before: counted.** Every trip already recorded is null, so nothing is
+  reclassified and no figure changes; there's no backfill (`ledger:job-business` changes no trip, and
+  `JobBusinessSweep` has no trip step: on live it would change 0 and list 0).
+  - *Counted.* A personal trip claims nothing and its miles don't count toward the 10,000 business miles
+    (`MileageCalculator::forYear`: "Personal: not counted"; `total_miles` leaves personal trips out). Everything reading the
+    calculator follows (ReturnSummary, TaxPot, year exports, job and client figures, the job timeline, the assistant,
+    `travel.double_claim`'s amounts); the direct readers use `MileageTrip::counted()` (TaxSavings' journeys and
+    travel days, TravelUnclaimed's miles already used, TravelDoubleClaim's trips, `CostUnits`: a personal trip is not
+    a cost of its job, so it isn't charged and leaves drafts at the next sync, as a personal booking does).
+  - *Linking.* A trip you add on a job, or accept from Expend's list for the job (`JobTrips::add`, from the Mileage
+    page or the to-do list's `trips_add`), is created business, as yours, each audited (`mileage.created`, reason
+    "Added from your jobs: you ticked …", beside the batch's `mileage.from_jobs`). Putting an existing trip on a job (the
+    Mileage page's "Change this trip", `PATCH /mileage/{trip}`) makes it business (`JobCostRule::linkedTrip`,
+    `mileage.decided` as you), remembered in `job_link_restores` as `trip:{id}`; taking it off (`unlinkedTrip`) puts
+    it back (personal, or no decision) with the reason "Taken off …: back to how it was before it was linked", only
+    while it's still the decision the link wrote (by `decided_at`): yours since stands. Moving it to another job
+    (`movedTrip`) moves the restore row and keeps the trip as it is: business stays business, one you marked
+    personal stays personal (a move says which job, not whether it was for work) and is listed against the new job,
+    one with no decision is made business by the link. "Mark business" on a trip that's business already deletes its
+    restore rows: business is then your word, so taking it off the job leaves it business. Expend never links a trip by itself:
+    its mileage proposals (`JobTrips::proposals`, `travel.unclaimed`) are not trips until you accept them.
+  - *Personal on a job.* "Mark personal" on the Mileage page (`POST /mileage/{trip}/decide`, `mileage.decided` as
+    you) keeps your choice; a trip still on a job is listed (CHECK, why `personal`; to-do "Records to tidy",
+    `job_cost:trip:{id}:j{job}`, opening `/mileage?year=…`) until it's business again or off the job. "Mark business"
+    settles it. Removing a trip clears its restore rows and its entry. Editing a listed trip but leaving it on its job
+    refreshes its entry (`JobCostRule::relistTrip`: new date, miles and year, so the item opens the right year).
+    `open()` reads listed trips in one query, joined to `tax_years`: a personal one whose year is locked now says
+    so ("… is locked now, so it stays as it is"); one listed by a locked year stays while it isn't business.
+  - *Locked years* never change: deciding a trip there is refused in words, editing one is refused as before;
+    `linkedTrip` itself lists a locked trip rather than change it.
+  - *Fuel and mileage.* Under simplified mileage you can't also claim fuel or running costs for that vehicle. That's
+    already checked: `travel.double_claim`'s fuel finding (`double:fuel:{year}`: confirmed business `travel_fuel`
+    while every vehicle is on simplified mileage, hire-car days and jobs left out), the cost sheet's fuel note
+    (`CostUnits::fuel`) and the Explainer's note. With some vehicles on actual costs, the same finding covers only fuel
+    on a job whose counted trips were all in a vehicle on simplified mileage, graded possible, with words that say to
+    leave it if the fuel was for a vehicle on actual costs or a hire car (one more query, only then). A suggestion:
+    it changes nothing.
+  - *Screens.* The Mileage page shows each trip as "Business: it's on {job}.", "Business", or "Personal: …", with
+    "Mark personal" / "Mark business" and "Change this trip" (h-11). The job's Details and Timeline say a personal
+    trip on the job isn't counted; the cost sheet says "Business: it's on {job}. To change that, open Mileage."
 
 ---
 

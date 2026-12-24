@@ -271,7 +271,7 @@ class ConnectionsController extends Controller
         }
         foreach (MileageTrip::query()->whereIn('work_job_id', $jobIds)->get() as $trip) {
             $id = 'mileage:'.$trip->id;
-            $nodes[$id] = ['id' => $id, 'type' => 'expense', 'label' => 'Mileage: '.$trip->to_place, 'sub' => $trip->miles.' miles', 'date' => $trip->trip_on->format('Y-m-d'),
+            $nodes[$id] = ['id' => $id, 'type' => 'expense', 'label' => 'Mileage: '.$trip->to_place, 'sub' => $trip->miles.' miles'.($trip->decision === 'personal' ? ' · Personal' : ''), 'date' => $trip->trip_on->format('Y-m-d'),
                 'href' => '/mileage?year='.$trip->tax_year, 'flags' => [], 'data' => ['mileage' => true]];
             $edge($id, 'job:'.$trip->work_job_id, 'confirmed');
         }

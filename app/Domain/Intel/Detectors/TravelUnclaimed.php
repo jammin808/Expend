@@ -217,7 +217,7 @@ final class TravelUnclaimed implements Detector
                 // Miles already on cars and vans this year come first towards the threshold (as MileageCalculator counts
                 // them): on all of them together, or with a threshold for each vehicle, on the one these would go on.
                 $on = $perVehicle ? $vans->first() : null;
-                $already = $perVehicle && ! $on ? 0.0 : (float) MileageTrip::query()->where('tax_year', $label)
+                $already = $perVehicle && ! $on ? 0.0 : (float) MileageTrip::query()->where('tax_year', $label)->counted()
                     ->whereHas('vehicle', fn ($q) => $q->where('type', 'car_van')->where('method', 'simplified')->when($on, fn ($q) => $q->whereKey($on->id)))->sum('miles');
                 $first = max(0.0, min($miles, $rates['threshold_miles'] - $already));
                 $value = (int) round($first * $rates['car_van_first'] + ($miles - $first) * $rates['car_van_after']);

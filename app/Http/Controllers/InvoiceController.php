@@ -512,7 +512,7 @@ class InvoiceController extends Controller
                 'amount_minor' => $t->amount_minor, 'currency' => $t->currency, 'on_job_id' => $t->work_job_id])->values();
         $trips = MileageTrip::query()->whereBetween('trip_on', [$from, $to])->where(fn ($w) => $w->whereNull('work_job_id')->orWhere('work_job_id', '!=', $job->id))
             ->orderBy('trip_on')->limit(30)->get()
-            ->map(fn (MileageTrip $t) => ['id' => $t->id, 'date' => $t->trip_on->format('Y-m-d'), 'miles' => (string) $t->miles, 'purpose' => $t->purpose, 'on_job_id' => $t->work_job_id])->values();
+            ->map(fn (MileageTrip $t) => ['id' => $t->id, 'date' => $t->trip_on->format('Y-m-d'), 'miles' => (string) $t->miles, 'purpose' => $t->purpose, 'on_job_id' => $t->work_job_id, 'decision' => $t->decision])->values();
 
         return response()->json(['job' => ['id' => $job->id, 'title' => $job->title], 'payments' => $payments, 'bookings' => $bookings, 'trips' => $trips]);
     }

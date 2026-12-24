@@ -1232,6 +1232,19 @@ final class TodoList
             $jobs = $open === [] ? collect() : WorkJob::query()->whereKey(array_column($open, 'job_id'))->pluck('title', 'id');
             foreach ($open as $e) {
                 $title = $jobs[$e['job_id']] ?? 'a job';
+                if (str_starts_with((string) $e['ref'], 'trip:')) {
+                    // A mileage trip: decided on the Mileage page, for its year.
+                    $detail = match (true) {
+                        $e['why'] === 'locked' => ($e['year'] ?? 'Its tax year').' is locked, so it was left as it was. Unlock the year to make it a business trip, or take it off the job.',
+                        ! empty($e['year_locked']) => 'You marked this trip personal. '.($e['year'] ?? 'Its tax year').' is locked now, so it stays as it is; '
+                            .'if it was for the job, unlock the year to mark it Business on the Mileage page.',
+                        default => 'You marked this trip personal. If it was for the job, mark it Business on the Mileage page; if not, take it off the job.',
+                    };
+                    $add('records', 3, 'job_cost:'.$e['ref'].':j'.$e['job_id'], 'On '.$title.' but not a business trip: '.$e['what'], $detail,
+                        '/mileage'.(isset($e['year']) ? '?year='.$e['year'] : ''));
+
+                    continue;
+                }
                 $detail = match ($e['why']) {
                     'locked' => ($e['year'] ?? 'Its tax year').' is locked, so it was left as it was. Unlock the year to make it a business expense, or take it off the job.',
                     'personal' => 'You marked it personal. If it was for the job, make it a business expense; if not, take it off the job.',

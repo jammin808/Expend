@@ -384,7 +384,9 @@ final class Fingerprints
             'tx' => self::tx($parsed['id']),
             'exp' => SourceState::ofExpense($parsed['id']),
             'travel' => TravelItem::query()->find($parsed['id'])?->only(['status', 'decision', 'work_job_id', 'bank_transaction_id', 'amount_minor', 'currency']),
-            'trip' => ($t = MileageTrip::query()->find($parsed['id'])) ? ['job' => $t->work_job_id, 'miles' => (string) $t->miles, 'on' => $t->trip_on?->format('Y-m-d')] : null,
+            // Its decision only when there is one, so a trip as before (null) keeps the fingerprint it had.
+            'trip' => ($t = MileageTrip::query()->find($parsed['id'])) ? ['job' => $t->work_job_id, 'miles' => (string) $t->miles, 'on' => $t->trip_on?->format('Y-m-d')]
+                + ($t->decision !== null ? ['decision' => $t->decision] : []) : null,
             default => ['ref' => $ref],
         };
         if ($subject === null) {

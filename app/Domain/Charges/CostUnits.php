@@ -112,7 +112,8 @@ final class CostUnits
         $pairs = CostCharges::pairs(collect($out)->flatten(1)->pluck('ref')->all());
         $bookings = self::bookings($ids);
         $order = self::orders($bookings);
-        $trips = MileageTrip::query()->whereIn('work_job_id', $ids ?: [0])->orderBy('trip_on')->orderBy('id')->get();
+        // A trip you marked personal isn't a cost of the job (as a personal booking isn't): not charged, off drafts.
+        $trips = MileageTrip::query()->whereIn('work_job_id', $ids ?: [0])->counted()->orderBy('trip_on')->orderBy('id')->get();
         $terms ??= ChargeTerms::forJobs($jobs);
         $fuelRules = null;
         $simplifiedOnly = function () use (&$fuelRules): bool {
